@@ -165,3 +165,9 @@ A Hub localfolder adapter, for Hub micro tests without MinIO, would be its own i
   - Sandbox: B's first fetch in `sibling_devices.py` goes through B's own Hub backend instead of A's.
     `manager_b` there is still built on `http_a`, so its later calls reach A's backend; not changed.
   - Seen, not caused by this branch: `test_publication_retry_after_resolution_keeps_the_choice[*-a]` (3 sandbox scenarios) fails with `UnsignedCommitError` on 23824c4 too.
+- 2026-11-28: review fixes to the pending join.
+  - Each attempt has a random secret, created at the end of `prepare_identity_bootstrap` and kept in memory; the pending row stores its SHA-256 (device-local schema 17 -> 18, table replaced).
+    A decrypting session needs the participant and the secret; the participant ID alone is refused even while a join is pending.
+  - The token keeps the hash (Hub schema 54 -> 55, table replaced), and each read requires the pending row to still carry it, so an earlier attempt's token stays refused after a retry.
+    Cleanup deletes only its own attempt's row, so an overlapping attempt's cleanup leaves the retry pending.
+  - The row is now written after Git initialization, the last step that can fail before the caller's cleanup takes over.

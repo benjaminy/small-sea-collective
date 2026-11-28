@@ -1,5 +1,6 @@
 # Top Matter
 
+import hmac
 import logging
 import os
 import pathlib
@@ -53,6 +54,7 @@ from small_sea_hub.crypto import (ExpectedPublisherUnavailableExn,
 from small_sea_note_to_self.bootstrap_status import (
     IdentityBootstrapBlockedError,
     assert_identity_bootstrap_trusted,
+    attempt_secret_hash,
     load_pending_identity_bootstrap,
 )
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
@@ -191,6 +193,7 @@ class BootstrapSession(Base):
     url = Column(String, nullable=True)
     bucket = Column(String, nullable=True)
     participant_hex = Column(String, nullable=True)
+    attempt_secret_hash = Column(LargeBinary, nullable=True)
     created_at = Column(String, nullable=False)
     expires_at = Column(String, nullable=False)
 
@@ -254,7 +257,7 @@ class SmallSeaBackend:
     small-sea-manager package (provisioning.py).
     """
 
-    hub_schema_version: int = 54
+    hub_schema_version: int = 55
 
     def __init__(self, root_dir, auto_approve_sessions: bool = False,
                  sandbox_mode: bool = False, log_level: str = "INFO",
@@ -398,6 +401,17 @@ class SmallSeaBackend:
                 cursor.execute(schema[start:schema.index(";", start) + 1])
                 user_version = 54
                 print("Hub DB migrated to v54.")
+
+            if user_version == 54:
+                # As for v54: replace the table of minutes-long sessions.
+                cursor.execute("DROP TABLE bootstrap_session")
+                schema = (
+                    pathlib.Path(__file__).parent / "sql" / "hub_local_schema.sql"
+                ).read_text()
+                start = schema.index("CREATE TABLE IF NOT EXISTS bootstrap_session (")
+                cursor.execute(schema[start:schema.index(";", start) + 1])
+                user_version = 55
+                print("Hub DB migrated to v55.")
 
             cursor.execute(
                 f"PRAGMA user_version = {SmallSeaBackend.hub_schema_version}"
@@ -1134,30 +1148,40 @@ class SmallSeaBackend:
         bucket: str | None = None,
         expires_at_iso: str | None = None,
         participant_hex: str | None = None,
+        attempt_secret: bytes | None = None,
     ) -> bytes:
         """Create a token that reads one cloud location during identity bootstrap.
 
         Give either a location, whose bytes every read returns as stored, or
-        only `participant_hex`. A participant session works only while this
-        installation is preparing an identity join for that participant: on
-        every read, the Hub takes the location, publication context and expiry
-        from that pending join and decrypts with the key staged for it. An
+        `participant_hex` with `attempt_secret`. A participant session works
+        only while this installation is preparing an identity join attempt for
+        that participant, and only for a caller holding that attempt's secret,
+        which the Manager keeps in memory. The participant ID is public, so it
+        alone gets nothing. On every read, the Hub takes the location,
+        publication context and expiry from that attempt, refuses once another
+        attempt has replaced it, and decrypts with the key staged for it. An
         installation that already holds the participant has no pending join,
         so it cannot read NoteToSelf in plaintext this way.
         """
         now = datetime.now(timezone.utc)
+        secret_hash = None
         if participant_hex is not None:
             if (protocol, url, bucket, expires_at_iso) != (None, None, None, None):
                 raise SmallSeaBackendExn(
                     "A decrypting bootstrap session takes its location and expiry from the pending join"
                 )
-            pending = self._pending_identity_bootstrap(participant_hex)
+            if attempt_secret is None:
+                raise SmallSeaBackendExn("A decrypting bootstrap session needs the join attempt's secret")
+            secret_hash = attempt_secret_hash(attempt_secret)
+            pending = self._pending_identity_bootstrap(participant_hex, secret_hash)
             if pending["remote_protocol"] != "s3":
                 raise SmallSeaBackendExn(
                     f"Unsupported bootstrap protocol: {pending['remote_protocol']}"
                 )
             expires_at = datetime.fromisoformat(pending["expires_at"])
         else:
+            if attempt_secret is not None:
+                raise SmallSeaBackendExn("Only a decrypting bootstrap session takes an attempt secret")
             if protocol != "s3":
                 raise SmallSeaBackendExn(
                     f"Unsupported bootstrap protocol: {protocol}"
@@ -1186,6 +1210,7 @@ class SmallSeaBackend:
                     created_at=now.isoformat(),
                     expires_at=expires_at.isoformat(),
                     participant_hex=participant_hex,
+                    attempt_secret_hash=secret_hash,
                 )
             )
             sess.commit()
@@ -1213,10 +1238,11 @@ class SmallSeaBackend:
             session.expunge(bootstrap)
         return bootstrap
 
-    def _pending_identity_bootstrap(self, participant_hex: str) -> dict:
-        """The identity join this installation is preparing for this participant.
+    def _pending_identity_bootstrap(self, participant_hex: str, secret_hash: bytes) -> dict:
+        """The identity join attempt this installation is preparing for this participant.
 
-        Raises SmallSeaNotFoundExn if there is none or it has expired.
+        Raises SmallSeaNotFoundExn if there is none, if it is not the attempt
+        whose secret hashes to `secret_hash`, or if it has expired.
         """
         # The participant directory name comes from the request; refuse
         # anything that is not a plain participant ID.
@@ -1228,8 +1254,10 @@ class SmallSeaBackend:
         pending = load_pending_identity_bootstrap(
             device_local_db_path(self.root_dir, participant_hex)
         )
-        if pending is None:
-            raise SmallSeaNotFoundExn("No identity join is pending for this participant")
+        # Not finding the join and finding another attempt's join give the
+        # same answer, so a caller without the secret learns nothing.
+        if pending is None or not hmac.compare_digest(pending["attempt_secret_hash"], secret_hash):
+            raise SmallSeaNotFoundExn("No identity join attempt is pending for this secret")
         expires_at = datetime.fromisoformat(pending["expires_at"])
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
@@ -1931,7 +1959,9 @@ class SmallSeaBackend:
         pending = None
         if bootstrap.participant_hex is not None:
             # Checked on every read, so access ends when the join does.
-            pending = self._pending_identity_bootstrap(bootstrap.participant_hex)
+            pending = self._pending_identity_bootstrap(
+                bootstrap.participant_hex, bootstrap.attempt_secret_hash
+            )
             protocol = pending["remote_protocol"]
             url, bucket = pending["remote_url"], pending["remote_bucket"]
         else:

@@ -34,12 +34,15 @@ CREATE TABLE IF NOT EXISTS bootstrap_session (
     protocol TEXT,
     url TEXT,
     bucket TEXT,
-    -- A decrypting session names only the participant. The Hub takes the
-    -- location and publication context from that participant's pending
-    -- identity join on every read, and decrypts with its staged key.
+    -- A decrypting session names the participant and the hash of the join
+    -- attempt's secret. On every read, the Hub takes the location and
+    -- publication context from that participant's pending identity join,
+    -- refuses unless it is still this attempt, and decrypts with its staged key.
     participant_hex TEXT,
+    attempt_secret_hash BLOB,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
+    CHECK ((participant_hex IS NULL) = (attempt_secret_hash IS NULL)),
     CHECK ((participant_hex IS NULL) = (protocol IS NOT NULL AND url IS NOT NULL AND bucket IS NOT NULL))
 );
 

@@ -216,17 +216,19 @@ async def create_bootstrap_session(
     bucket: str | None = None,
     expires_at: str | None = None,
     participant_hex: str | None = None,
+    attempt_secret_hex: str | None = None,
 ) -> str:
     """Ask the Hub for a token that reads one cloud location during bootstrap.
 
     Give either the location (`protocol`, `url`, `bucket`), whose bytes the
-    Hub returns as stored, or only `participant_hex`. With the participant,
-    the Hub takes the location, publication context and expiry from the
-    identity join this installation is preparing for that participant, and
-    decrypts each read with the NoteToSelf key staged for it.
+    Hub returns as stored, or `participant_hex` with the secret of the
+    identity join attempt this installation is preparing for that
+    participant. With the participant, the Hub takes the location,
+    publication context and expiry from that attempt, and decrypts each read
+    with the NoteToSelf key staged for it.
     """
     if participant_hex is not None:
-        payload = {"participant_hex": participant_hex}
+        payload = {"participant_hex": participant_hex, "attempt_secret": attempt_secret_hex}
     else:
         payload = {"protocol": protocol, "url": url, "bucket": bucket}
         if expires_at is not None:

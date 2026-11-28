@@ -222,10 +222,12 @@ CREATE TABLE IF NOT EXISTS note_to_self_epoch_key (
 
 -- The identity join this installation is preparing, written when it opens the
 -- welcome bundle. While the row exists, the Hub may decrypt bootstrap reads for
--- this participant, at this remote and publication context, until expires_at.
--- Removed when the join succeeds or fails.
+-- this participant, at this remote and publication context, until expires_at,
+-- but only for a caller holding the attempt's secret, whose hash is stored here.
+-- A retry replaces the row. Removed when its attempt succeeds or fails.
 CREATE TABLE IF NOT EXISTS pending_identity_bootstrap (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    attempt_secret_hash BLOB NOT NULL,
     remote_protocol TEXT NOT NULL,
     remote_url TEXT NOT NULL,
     remote_bucket TEXT,

@@ -2548,20 +2548,26 @@ def prepare_identity_bootstrap(root_dir, welcome_bundle_b64):
     # untrusted, so no ordinary session can use it, until
     # finalize_identity_bootstrap verifies the bundle signature.
     save_epoch_key(local_db_path, bytes.fromhex(bundle.note_to_self_epoch_key_hex))
-    # The Hub decrypts bootstrap reads only for a join recorded here, and takes
-    # the remote, publication context and expiry from this record.
-    save_pending_identity_bootstrap(
-        local_db_path,
-        remote_descriptor=bundle.remote_descriptor,
-        note_to_self_team_id=bytes.fromhex(bundle.note_to_self_team_id_hex),
-        note_to_self_berth_id=bytes.fromhex(bundle.note_to_self_berth_id_hex),
-        expires_at=bundle.expires_at,
-    )
 
     sync_dir = participant_dir / "NoteToSelf" / "Sync"
     repo = _Repo(sync_dir / ".git", sync_dir)
     if not repo.git_dir.exists():
         _Repo.init(repo.git_dir)
+
+    # Recorded last, after every step that can fail, because the caller ends
+    # the attempt only once this returns. The Hub decrypts bootstrap reads
+    # only for this attempt, only for a caller holding its secret, and takes
+    # the remote, publication context and expiry from this record. The secret
+    # stays in memory.
+    attempt_secret = secrets.token_bytes(32)
+    save_pending_identity_bootstrap(
+        local_db_path,
+        attempt_secret=attempt_secret,
+        remote_descriptor=bundle.remote_descriptor,
+        note_to_self_team_id=bytes.fromhex(bundle.note_to_self_team_id_hex),
+        note_to_self_berth_id=bytes.fromhex(bundle.note_to_self_berth_id_hex),
+        expires_at=bundle.expires_at,
+    )
 
     return {
         "participant_hex": bundle.participant_hex,
@@ -2571,12 +2577,18 @@ def prepare_identity_bootstrap(root_dir, welcome_bundle_b64):
         "signed_bundle": signed_bundle,
         "pending_artifact": pending_artifact,
         "pending_state": state,
+        "attempt_secret": attempt_secret,
     }
 
 
-def end_pending_identity_bootstrap(root_dir, participant_hex: str) -> None:
-    """Stop the Hub from decrypting bootstrap reads for this join attempt."""
-    clear_pending_identity_bootstrap(device_local_db_path(root_dir, participant_hex))
+def end_pending_identity_bootstrap(root_dir, participant_hex: str, attempt_secret: bytes) -> None:
+    """Stop the Hub from decrypting bootstrap reads for this join attempt.
+
+    A later attempt that already replaced this one stays pending.
+    """
+    clear_pending_identity_bootstrap(
+        device_local_db_path(root_dir, participant_hex), attempt_secret
+    )
 
 
 def finalize_identity_bootstrap(root_dir, prepared: dict):

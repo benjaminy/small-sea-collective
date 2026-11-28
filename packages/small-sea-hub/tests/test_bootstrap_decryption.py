@@ -2,9 +2,9 @@
 
 A joining device reads its participant's NoteToSelf before it holds the
 database that names the publication context. The Hub decrypts such reads only
-while this installation is preparing an identity join for that participant,
-and takes the location, context and expiry from that pending join. The
-provider is a dict standing in for an unsigned S3 bucket; the decryption is
+while this installation is preparing an identity join attempt for that
+participant, only for a caller holding the attempt's secret, and takes the
+location, context and expiry from that attempt. The provider is a dict standing in for an unsigned S3 bucket; the decryption is
 real.
 """
 
@@ -40,11 +40,13 @@ TEAM_ID = b"t" * 16
 BERTH_ID = b"b" * 16
 PATH = "latest-link.yaml"
 REMOTE = {"protocol": "s3", "url": "http://provider.invalid", "bucket": "alice"}
+SECRET = b"s" * 32
 
 
-def _pend(local_db, *, expires_in=timedelta(minutes=10)):
+def _pend(local_db, *, secret=SECRET, expires_in=timedelta(minutes=10)):
     save_pending_identity_bootstrap(
         local_db,
+        attempt_secret=secret,
         remote_descriptor=REMOTE,
         note_to_self_team_id=TEAM_ID,
         note_to_self_berth_id=BERTH_ID,
@@ -75,7 +77,7 @@ def env(tmp_path, monkeypatch):
 
 
 def _session(env, **fields):
-    fields = fields or {"participant_hex": PARTICIPANT}
+    fields = fields or {"participant_hex": PARTICIPANT, "attempt_secret": SECRET}
     return env.backend.create_bootstrap_session(**fields).hex()
 
 
@@ -125,10 +127,34 @@ def test_a_decrypting_session_without_the_staged_key_is_pending(env):
 
 def test_an_installation_with_no_pending_join_cannot_open_a_decrypting_session(env):
     """An installation that already holds the participant has its key but no pending join."""
-    clear_pending_identity_bootstrap(env.local_db)
+    clear_pending_identity_bootstrap(env.local_db, SECRET)
 
     with pytest.raises(SmallSeaNotFoundExn):
         _session(env)
+
+
+def test_the_participant_id_alone_opens_nothing_while_a_join_is_pending(env):
+    """The participant ID is public; only the Manager holds the attempt's secret."""
+    with pytest.raises(SmallSeaBackendExn):
+        _session(env, participant_hex=PARTICIPANT)
+    with pytest.raises(SmallSeaNotFoundExn):
+        _session(env, participant_hex=PARTICIPANT, attempt_secret=b"x" * 32)
+
+
+def test_a_retry_keeps_the_earlier_attempts_token_refused(env):
+    _publish(env, PATH, b"Alice's link")
+    first = _session(env)
+    retry_secret = b"r" * 32
+    _pend(env.local_db, secret=retry_secret)
+    retry = _session(env, participant_hex=PARTICIPANT, attempt_secret=retry_secret)
+
+    with pytest.raises(SmallSeaNotFoundExn):
+        env.backend.bootstrap_cloud_file(first, PATH)
+    assert env.backend.bootstrap_cloud_file(retry, PATH)[1] == b"Alice's link"
+
+    # The earlier attempt's cleanup leaves the retry pending.
+    clear_pending_identity_bootstrap(env.local_db, SECRET)
+    assert env.backend.bootstrap_cloud_file(retry, PATH)[1] == b"Alice's link"
 
 
 def test_a_decrypting_session_stops_reading_when_the_join_ends(env):
@@ -136,7 +162,7 @@ def test_a_decrypting_session_stops_reading_when_the_join_ends(env):
     token = _session(env)
     assert env.backend.bootstrap_cloud_file(token, PATH)[1] == b"Alice's link"
 
-    clear_pending_identity_bootstrap(env.local_db)
+    clear_pending_identity_bootstrap(env.local_db, SECRET)
 
     with pytest.raises(SmallSeaNotFoundExn):
         env.backend.bootstrap_cloud_file(token, PATH)
@@ -159,10 +185,12 @@ def test_a_plain_session_still_returns_raw_bytes(env):
 
 
 @pytest.mark.parametrize("fields", [
-    {"participant_hex": PARTICIPANT, **REMOTE},
-    {"participant_hex": PARTICIPANT, "expires_at_iso": "2999-01-01T00:00:00+00:00"},
-    {"participant_hex": "../" + "ab" * 15},
-    {"participant_hex": "ab" * 15},
+    {"participant_hex": PARTICIPANT, "attempt_secret": SECRET, **REMOTE},
+    {"participant_hex": PARTICIPANT, "attempt_secret": SECRET,
+     "expires_at_iso": "2999-01-01T00:00:00+00:00"},
+    {"participant_hex": "../" + "ab" * 15, "attempt_secret": SECRET},
+    {"participant_hex": "ab" * 15, "attempt_secret": SECRET},
+    {"attempt_secret": SECRET, **REMOTE},
 ])
 def test_a_decrypting_session_takes_nothing_but_a_plain_participant_id(env, fields):
     with pytest.raises(SmallSeaBackendExn):

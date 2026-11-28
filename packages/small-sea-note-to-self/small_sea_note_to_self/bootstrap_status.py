@@ -1,4 +1,5 @@
 """Keep incomplete identity bootstraps outside normal application access."""
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -30,24 +31,30 @@ def assert_identity_bootstrap_trusted(root_dir, participant_hex: str) -> None:
         )
 
 
-def save_pending_identity_bootstrap(
-    local_db_path, *, remote_descriptor: dict, note_to_self_team_id: bytes,
-    note_to_self_berth_id: bytes, expires_at: str,
-) -> None:
-    """Record the identity join this installation is preparing.
+def attempt_secret_hash(attempt_secret: bytes) -> bytes:
+    """What the pending row and the Hub keep instead of an attempt's secret."""
+    return hashlib.sha256(attempt_secret).digest()
 
-    Replaces any earlier record, so a retried join with a new welcome bundle
-    takes over.
+
+def save_pending_identity_bootstrap(
+    local_db_path, *, attempt_secret: bytes, remote_descriptor: dict,
+    note_to_self_team_id: bytes, note_to_self_berth_id: bytes, expires_at: str,
+) -> None:
+    """Record the identity join attempt this installation is preparing.
+
+    Replaces any earlier attempt, so a retry takes over and the earlier
+    attempt's secret stops working.
     """
     with closing(sqlite3.connect(local_db_path)) as conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO pending_identity_bootstrap (
-                id, remote_protocol, remote_url, remote_bucket,
+                id, attempt_secret_hash, remote_protocol, remote_url, remote_bucket,
                 note_to_self_team_id, note_to_self_berth_id, expires_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?)
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                attempt_secret_hash(attempt_secret),
                 remote_descriptor['protocol'], remote_descriptor['url'],
                 remote_descriptor.get('bucket'), note_to_self_team_id,
                 note_to_self_berth_id, expires_at,
@@ -57,7 +64,7 @@ def save_pending_identity_bootstrap(
 
 
 def load_pending_identity_bootstrap(local_db_path) -> dict | None:
-    """The identity join this installation is preparing, or None.
+    """The identity join attempt this installation is preparing, or None.
 
     Never creates the database: an installation without one has no pending join.
     """
@@ -67,7 +74,7 @@ def load_pending_identity_bootstrap(local_db_path) -> dict | None:
         try:
             row = conn.execute(
                 """
-                SELECT remote_protocol, remote_url, remote_bucket,
+                SELECT attempt_secret_hash, remote_protocol, remote_url, remote_bucket,
                        note_to_self_team_id, note_to_self_berth_id, expires_at
                 FROM pending_identity_bootstrap
                 """
@@ -77,14 +84,18 @@ def load_pending_identity_bootstrap(local_db_path) -> dict | None:
             return None
     if row is None:
         return None
-    keys = ('remote_protocol', 'remote_url', 'remote_bucket',
+    keys = ('attempt_secret_hash', 'remote_protocol', 'remote_url', 'remote_bucket',
             'note_to_self_team_id', 'note_to_self_berth_id', 'expires_at')
     return dict(zip(keys, row))
 
 
-def clear_pending_identity_bootstrap(local_db_path) -> None:
+def clear_pending_identity_bootstrap(local_db_path, attempt_secret: bytes) -> None:
+    """End this attempt, leaving any later attempt that replaced it in place."""
     if not Path(local_db_path).exists():
         return
     with closing(sqlite3.connect(local_db_path)) as conn:
-        conn.execute('DELETE FROM pending_identity_bootstrap')
+        conn.execute(
+            'DELETE FROM pending_identity_bootstrap WHERE attempt_secret_hash = ?',
+            (attempt_secret_hash(attempt_secret),),
+        )
         conn.commit()

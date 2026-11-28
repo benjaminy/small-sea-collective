@@ -829,23 +829,30 @@ async def confirm_session(req: SessionConfirmReq):
 
 
 class BootstrapSessionCreateReq(pydantic.BaseModel):
-    # Either a location, or only the participant whose pending identity join
-    # supplies the location and context for decrypted reads.
+    # Either a location, or the participant and the secret of its pending
+    # identity join attempt, which supplies the location and context for
+    # decrypted reads.
     protocol: Optional[str] = None
     url: Optional[str] = None
     bucket: Optional[str] = None
     expires_at: Optional[str] = None
     participant_hex: Optional[str] = None
+    attempt_secret: Optional[str] = None
 
 
 @app.post("/bootstrap/sessions")
 async def create_bootstrap_session(req: BootstrapSessionCreateReq):
+    try:
+        attempt_secret = None if req.attempt_secret is None else bytes.fromhex(req.attempt_secret)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="attempt_secret must be hex") from None
     token = app.state.backend.create_bootstrap_session(
         protocol=req.protocol,
         url=req.url,
         bucket=req.bucket,
         expires_at_iso=req.expires_at,
         participant_hex=req.participant_hex,
+        attempt_secret=attempt_secret,
     )
     return {"token": token.hex()}
 

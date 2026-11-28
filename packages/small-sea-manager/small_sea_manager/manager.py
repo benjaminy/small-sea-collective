@@ -236,7 +236,9 @@ async def bootstrap_existing_identity(root_dir, welcome_bundle_b64, hub_port=114
         )
     finally:
         # Whatever the outcome, this attempt is over; a retry prepares again.
-        provisioning.end_pending_identity_bootstrap(root_dir, bundle.participant_hex)
+        provisioning.end_pending_identity_bootstrap(
+            root_dir, bundle.participant_hex, prepared["attempt_secret"]
+        )
 
 
 async def _fetch_and_finalize_identity_bootstrap(root_dir, prepared, *, hub_port, _http_client):
@@ -267,9 +269,12 @@ async def _fetch_and_finalize_identity_bootstrap(root_dir, prepared, *, hub_port
         ) as http:
             if encrypted:
                 # The Hub takes the remote, publication context and expiry
-                # from the pending join prepare_identity_bootstrap recorded.
+                # from the pending join prepare_identity_bootstrap recorded,
+                # and requires this attempt's secret.
                 bootstrap_token = await _hub_client.create_bootstrap_session(
-                    http, participant_hex=bundle.participant_hex
+                    http,
+                    participant_hex=bundle.participant_hex,
+                    attempt_secret_hex=prepared["attempt_secret"].hex(),
                 )
             else:
                 bootstrap_token = await _hub_client.create_bootstrap_session(

@@ -320,7 +320,9 @@ def test_cloud_bootstrap_sends_hub_requests_through_the_injected_transport(
     sync_dir = pathlib.Path(playground_dir) / "Sync"
     monkeypatch.setattr(
         provisioning, "prepare_identity_bootstrap",
-        lambda root_dir, welcome: {"bundle": bundle, "sync_dir": str(sync_dir)},
+        lambda root_dir, welcome: {
+            "bundle": bundle, "sync_dir": str(sync_dir), "attempt_secret": b"s" * 32,
+        },
     )
 
     with pytest.raises(CodSync.NoPublishedHeadError):
