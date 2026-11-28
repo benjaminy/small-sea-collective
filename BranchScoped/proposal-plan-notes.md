@@ -34,6 +34,13 @@ Team berths still need a decision about which history a newly admitted teammate 
   The Hub uses the remote and expiry from this session and returns the downloaded bytes directly.
   The localfolder bootstrap helpers publish and fetch directly through a local store.
   Changing ordinary Hub uploads and downloads alone would miss both bootstrap routes.
+- **Nobody on A confirms the join request before A issues the bundle.**
+  B computes and shows the auth string when it creates the join request (`create_identity_join_request`).
+  A computes it only inside `issue_welcome_bundle`, after `authorize_identity_join` has already admitted B, and admission and issuance happen in one call.
+  Outside tests, only `provisioning.py` and the `small_sea_note_to_self` package touch the auth string; no Manager UI shows it to A.
+  Today a wrongly issued bundle reveals nothing secret.
+  With the epoch key inside, whoever wrote the admitted join request could read all of Alice's NoteToSelf history.
+  Step 3's check does not close this: the admitted row came from the same request.
 - **The key cannot live in NoteToSelf's synced database.**
   That database is what the key encrypts.
   It belongs in device-local storage, beside the other device secrets.
@@ -85,6 +92,10 @@ Team berths still need a decision about which history a newly admitted teammate 
   Rotation is out of scope for the first experiment, but the format should leave room for an epoch number.
 - **Forward secrecy.**
   Anyone who later obtains the epoch key can read any ciphertext retained from that epoch, including old versions of deleted or overwritten records.
+- **Confirm the auth string before issuing the bundle?**
+  A real fix splits authorization in two: A shows the auth string, and issues the bundle only after the person confirms it matches what B shows.
+  The experiment can auto-confirm in tests, as `open_session` already does, provided these notes name that as a cheat.
+  Is building the confirmation step in scope for this branch?
 - **Does the welcome bundle's lifetime matter?**
   The bundle expires after 10 minutes by default; the key inside it does not.
   Anyone who captures the sealed bundle still needs B's private key.
