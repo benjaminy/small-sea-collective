@@ -861,6 +861,76 @@ def test_identity_bootstrap_via_hub_bootstrap_transport(playground_dir, minio_se
     assert head
 
 
+def test_encrypted_bootstrap_whose_signature_fails_blocks_the_installation_and_its_token(
+    playground_dir, minio_server_gen, monkeypatch
+):
+    """B decrypts A's history, but the bundle signature does not verify.
+
+    The installation stays blocked, and the bootstrap token reads nothing more.
+    """
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "encrypted")
+    workspace = pathlib.Path(playground_dir)
+    root1 = workspace / "install-a"
+    root2 = workspace / "install-b"
+    root1.mkdir()
+    root2.mkdir()
+    minio = minio_server_gen()
+
+    alice_hex = create_new_participant(root1, "Alice")
+    backend_a = SmallSea.SmallSeaBackend(root_dir=str(root1), auto_approve_sessions=True)
+    app.state.backend = backend_a
+    http_a = TestClient(app)
+    nts_token = _open_session(http_a, "Alice", "NoteToSelf", mode="encrypted")
+    cloud_storage_id = add_cloud_storage(
+        root1, alice_hex, protocol="s3", url=minio["endpoint"],
+        access_key=minio["access_key"], secret_key=minio["secret_key"],
+    )
+    add_berth_cloud_allocation_by_berth_id(
+        root1, alice_hex, backend_a._lookup_session(nts_token).berth_id, cloud_storage_id
+    )
+
+    join_request = create_identity_join_request(root2)
+    welcome = anyio.run(
+        TeamManager(root1, alice_hex, _http_client=http_a).authorize_identity_join,
+        join_request["join_request_artifact"],
+        join_request["auth_string"],
+    )
+    tampered_bundle = _rewrite_welcome_bundle(
+        root2,
+        welcome["welcome_bundle"],
+        lambda signed: dataclasses.replace(signed, authorizing_device_id_hex="ff" * 16),
+    )
+
+    backend_b = SmallSea.SmallSeaBackend(root_dir=str(root2), auto_approve_sessions=True)
+    app.state.backend = backend_b
+    http_b = TestClient(app)
+    tokens = []
+    create_bootstrap_session = manager_module._hub_client.create_bootstrap_session
+
+    async def _recording_create(*args, **kwargs):
+        tokens.append(await create_bootstrap_session(*args, **kwargs))
+        return tokens[-1]
+
+    monkeypatch.setattr(manager_module._hub_client, "create_bootstrap_session", _recording_create)
+
+    with pytest.raises(ValueError, match="signature verification failed"):
+        anyio.run(functools.partial(
+            bootstrap_existing_identity, root2, tampered_bundle, _http_client=http_b
+        ))
+
+    # B did decrypt the history: the fetched database names both devices.
+    assert _count_rows(note_to_self_sync_db_path(root2, alice_hex), "SELECT COUNT(*) FROM user_device") == 2
+    with pytest.raises(ValueError, match="blocked"):
+        TeamManager(root2, alice_hex)
+    assert len(tokens) == 1
+    resp = http_b.get(
+        "/bootstrap/cloud_file",
+        params={"path": "latest-link.yaml"},
+        headers={"Authorization": f"Bearer {tokens[0]}"},
+    )
+    assert resp.status_code == 404, resp.text
+
+
 def test_bootstrap_transport_token_is_rejected_by_normal_routes(playground_dir, minio_server_gen):
     workspace = pathlib.Path(playground_dir)
     root = workspace / "install-a"

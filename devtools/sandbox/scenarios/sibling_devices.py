@@ -89,7 +89,13 @@ def _two_installations(workspace, minio, http_a_holder):
 
     join_request = create_identity_join_request(root_b)
     welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
-    anyio.run(partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
+    # B's first fetch goes through B's own Hub, which holds only the key from
+    # the welcome bundle and only for B's pending join.
+    app.state.backend = SmallSea.SmallSeaBackend(root_dir=str(root_b), auto_approve_sessions=True)
+    anyio.run(partial(
+        bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=TestClient(app)
+    ))
+    app.state.backend = backend_a
 
     manager_b_local = TeamManager(root_b, alice_hex)
     accounts = manager_b_local.list_cloud_storage()

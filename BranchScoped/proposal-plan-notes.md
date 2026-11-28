@@ -110,6 +110,12 @@ Team berths still need a decision about which history a newly admitted teammate 
 This branch will require confirmation before admission and exercise both approval and cancellation.
 The capstone can supply Alice's decision explicitly in the test while the Manager UI is deferred.
 
+Localfolder stays outside the Hub, as a test-only backend that encrypted NoteToSelf refuses.
+The Hub has never executed localfolder, and ordinary NoteToSelf sync over it already fails; only identity bootstrap uses it, reading and writing the folder directly.
+Encrypting it would protect no real user setup.
+When encryption becomes the default, localfolder bootstrap tests choose passthrough explicitly; MinIO tests and the capstone cover the encrypted path.
+A Hub localfolder adapter, for Hub micro tests without MinIO, would be its own issue.
+
 ## Log
 
 - 2026-11-27: notes started. Read `issue_welcome_bundle` and `WelcomeBundle`; no code changed.
@@ -153,3 +159,9 @@ The capstone can supply Alice's decision explicitly in the test while the Manage
     Hub schema 53 -> 54 replaces the `bootstrap_session` table (the context columns are gone; a session has either a location or a participant).
   - Overlap: `identity_bootstrap_status.json` also marks the join as unfinished, but distinguishes pending from failed only by its free-text reason.
     Left as it is for now.
+- 2026-11-28: localfolder decision (see Decisions), and two steps toward the default switch.
+  - Encrypted signature failure, over MinIO: B decrypts A's history, the bundle signature fails, the installation stays blocked and the bootstrap token gets a 404 on its next read.
+    Checked that the token assertion fails if the pending join is not ended.
+  - Sandbox: B's first fetch in `sibling_devices.py` goes through B's own Hub backend instead of A's.
+    `manager_b` there is still built on `http_a`, so its later calls reach A's backend; not changed.
+  - Seen, not caused by this branch: `test_publication_retry_after_resolution_keeps_the_choice[*-a]` (3 sandbox scenarios) fails with `UnsignedCommitError` on 23824c4 too.
