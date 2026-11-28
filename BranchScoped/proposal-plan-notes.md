@@ -8,7 +8,8 @@ Messy on purpose; delete before merging to main.
 Can Alice's NoteToSelf objects reach the provider only as ciphertext, with a newly linked device B able to read them, using one shared key per epoch instead of per-device sender keys?
 
 This is #270, run as the first experiment with epoch keys.
-The answer should inform #264 and #280: whether team berths should switch from per-device Sender Keys to shared epoch keys.
+For #264 and #280, this tests whether Small Sea can give a new device access to earlier history.
+Team berths still need a decision about which history a newly admitted teammate may read.
 
 ## Why NoteToSelf first
 
@@ -24,13 +25,15 @@ The answer should inform #264 and #280: whether team berths should switch from p
 - **Encrypted NoteToSelf uploads fail today.**
   A NoteToSelf session can open in encrypted mode, but NoteToSelf has no `team_device` table, no `team_device_key` row and no group sender key, so the Hub cannot prepare an encrypted upload (#270).
   #261 made the gap explicit: an encrypted-mode read of passthrough bytes is refused as an unreadable envelope.
-- **The welcome bundle is already an authenticated channel from A to B.**
-  `issue_welcome_bundle` (`packages/small-sea-manager/small_sea_manager/provisioning.py`) signs the bundle with A's device signing key and seals it to B's encryption public key from the join request, with associated data binding B's device ID and the bundle version.
-  It carries no secrets today: participant, B's device ID and public key, label, remote descriptor, issue and expiry times, A's device label (`WelcomeBundle` in `packages/small-sea-note-to-self/small_sea_note_to_self/bootstrap.py`).
-  B opens it before its first NoteToSelf fetch, so a key in the bundle arrives in time.
-- **The Hub encrypts and decrypts, not the Manager.**
-  Team berth uploads go through `prepare_encrypted_upload` in the Hub's `upload_to_cloud` (`packages/small-sea-hub/small_sea_hub/backend.py`).
-  So the Hub must be able to read the NoteToSelf key.
+- **B can open the welcome bundle before it can verify A's signature.**
+  `issue_welcome_bundle` signs the bundle and seals it to the encryption public key in the join request.
+  Today it looks up A's device record and relies on its caller to have admitted B.
+  After the first fetch, `finalize_identity_bootstrap` reads A's signing key from NoteToSelf, checks the bundle signature and matches B's fetched device keys to its pending join request.
+- **B's first fetch takes a different route from an ordinary refresh.**
+  For MinIO, `bootstrap_existing_identity` opens a read-only Hub session before B has storage credentials.
+  The Hub uses the remote and expiry from this session and returns the downloaded bytes directly.
+  The localfolder bootstrap helpers publish and fetch directly through a local store.
+  Changing ordinary Hub uploads and downloads alone would miss both bootstrap routes.
 - **The key cannot live in NoteToSelf's synced database.**
   That database is what the key encrypts.
   It belongs in device-local storage, beside the other device secrets.
@@ -40,20 +43,37 @@ The answer should inform #264 and #280: whether team berths should switch from p
 
 ## Sketch (not decided)
 
-1. When a participant is created, generate a random NoteToSelf epoch key and store it in device-local storage.
-2. The Hub encrypts NoteToSelf uploads with that key, bound to the publication context the way #261 binds team berths (berth, path).
-3. `issue_welcome_bundle` adds the key to the bundle; B stores it when it opens the bundle.
-4. B's first NoteToSelf fetch decrypts the whole chain with that one key.
-5. Passthrough for NoteToSelf becomes an error.
-   Existing passthrough objects: start clean (no installed base), and say so.
+1. Create one random NoteToSelf key when A creates the participant, before the first publication.
+   Keep it with the device secrets and reuse it across restarts and admission retries.
+2. Have the Hub encrypt each NoteToSelf sync object and authenticate its publication context on read, including the participant's NoteToSelf berth and the exact object path.
+   Preserve the existing signed-history checks so devices can still verify who signed a change.
+3. After A publishes B's admission, have the Manager check B's device ID and both public keys against the admitted row before issuing the bundle.
+   Include the epoch key in the signed and sealed contents.
+4. On B, stage the key locally while bootstrap is pending.
+   Bind the read-only Hub bootstrap session to that pending participant so the Hub can find the key and reconstruct A's publication context for each requested path.
+   Allow ordinary use only after bootstrap passes the existing signature and device-record checks.
+5. Start with a fresh MinIO berth and reject passthrough for NoteToSelf.
+   Before enabling this by default, route localfolder bootstrap through the same Hub encryption and decryption or return an explicit unsupported-mode error.
+   Use fresh test data and leave existing developer berths intact.
 
-## Validation (from #270)
+## Validation
 
-- A fresh NoteToSelf berth publishes an object and reads it back through the ordinary encrypted path, with #261's publication-context binding.
-- A second device of the same participant reads that object after linking, and a device outside the participant does not.
-- Cross-path and cross-berth substitution within NoteToSelf are refused, each with a passing control.
-- The Files capstone's step 8 (B refreshes NoteToSelf) works with encryption on, and the provider never sees plaintext.
-  Open: how to check "never sees plaintext" cheaply. Maybe grep the MinIO bucket for a known string such as the team name.
+- **Make the first fetch the capstone.**
+  In step 6 of `tests/test_files_two_device_capstone.py`, have B recover a specific NoteToSelf change A published before B requested admission, plus the later admission itself.
+  This must work on a blank device before B enrolls storage credentials in step 7.
+  Keep step 8 as a separate check of ordinary encrypted refresh.
+- **Check what reaches MinIO.**
+  Capture the NoteToSelf object bodies at the provider boundary during publication, including the admission push.
+  For every expected sync write, authenticate and decrypt the captured body with the expected key and path and compare the result with the bytes submitted for that write.
+  Account for any other observed writes before claiming coverage for signals or runtime artifacts.
+- **Exercise the trust boundaries.**
+  Issue a bundle for a matching admitted request.
+  Refuse an unknown device and a request with a mismatched public key.
+  A third device cannot open B's bundle.
+  If B can decrypt the history but the bundle signature fails verification, the participant stays untrusted and ordinary use remains blocked.
+- **Check publication context independently of key choice.**
+  Read a valid object at its original location, then change only the path or only the berth while holding the key fixed.
+  Require both substitutions and a passthrough object to fail.
 
 ## Open questions
 
@@ -64,8 +84,7 @@ The answer should inform #264 and #280: whether team berths should switch from p
   Removing a lost device should rotate (the device keeps what it already read).
   Rotation is out of scope for the first experiment, but the format should leave room for an epoch number.
 - **Forward secrecy.**
-  We give it up for NoteToSelf, as every shared-store project does.
-  It matters mainly for deleted or overwritten data whose old ciphertext stays at the provider.
+  Anyone who later obtains the epoch key can read any ciphertext retained from that epoch, including old versions of deleted or overwritten records.
 - **Does the welcome bundle's lifetime matter?**
   The bundle expires after 10 minutes by default; the key inside it does not.
   Anyone who captures the sealed bundle still needs B's private key.
