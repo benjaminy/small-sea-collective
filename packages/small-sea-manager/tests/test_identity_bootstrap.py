@@ -1,4 +1,5 @@
 import dataclasses
+from contextlib import closing
 import functools
 import pathlib
 import sqlite3
@@ -41,6 +42,7 @@ from small_sea_note_to_self.bootstrap import (
     serialize_signed_welcome_bundle_plaintext,
     welcome_bundle_aad,
 )
+from small_sea_note_to_self.bootstrap_status import load_pending_identity_bootstrap
 from small_sea_note_to_self.db import device_local_db_path, note_to_self_sync_db_path
 from test_support import publish_main
 
@@ -160,6 +162,8 @@ def test_localfolder_identity_bootstrap_roundtrip(playground_dir):
     assert _count_rows(shared2, "SELECT COUNT(*) FROM user_device") == 2
     assert _count_rows(local2, "SELECT COUNT(*) FROM cloud_storage_credential") == 0
     assert _count_rows(local2, "SELECT COUNT(*) FROM note_to_self_device_key_secret") == 1
+    # The join is over, so the Hub no longer decrypts bootstrap reads for it.
+    assert load_pending_identity_bootstrap(local2) is None
 
     joined_device_id = bytes.fromhex(bootstrap["joining_device_id_hex"])
     with sqlite3.connect(local2) as conn:
@@ -502,6 +506,8 @@ def test_identity_bootstrap_rejects_unknown_signer_and_blocks_installation(playg
         assert False, "Expected unknown signer bootstrap to fail"
     except ValueError as exn:
         assert "signature verification failed" in str(exn).lower()
+    # A failed join ends too, so its bootstrap reads stop.
+    assert load_pending_identity_bootstrap(device_local_db_path(root2, alice_hex)) is None
 
     try:
         TeamManager(root2, alice_hex)
@@ -600,6 +606,36 @@ def test_a_join_request_without_its_own_confirmed_auth_string_admits_nothing(
     )
     assert welcome["welcome_bundle"]
     assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 2
+
+
+def test_a_participant_without_a_note_to_self_key_admits_nothing(playground_dir):
+    """A participant upgraded from before NoteToSelf keys cannot issue a bundle.
+
+    So the join is refused before any device is recorded or published.
+    """
+    workspace = pathlib.Path(playground_dir)
+    root1, root2, alice_hex = _localfolder_participant(workspace)
+    cloud_dir = workspace / "cloud"
+    with closing(sqlite3.connect(device_local_db_path(root1, alice_hex))) as conn:
+        conn.execute("DELETE FROM note_to_self_epoch_key")
+        conn.commit()
+    join_request = create_identity_join_request(root2)
+
+    shared1 = note_to_self_sync_db_path(root1, alice_hex)
+    sync_dir = root1 / "Participants" / alice_hex / "NoteToSelf" / "Sync"
+    head_before = gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip()
+    cloud_before = sorted(p.relative_to(cloud_dir) for p in cloud_dir.rglob("*"))
+
+    with pytest.raises(ValueError, match="no NoteToSelf key"):
+        anyio.run(
+            TeamManager(root1, alice_hex).authorize_identity_join,
+            join_request["join_request_artifact"],
+            join_request["auth_string"],
+        )
+
+    assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 1
+    assert gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip() == head_before
+    assert sorted(p.relative_to(cloud_dir) for p in cloud_dir.rglob("*")) == cloud_before
 
 
 def test_encrypted_mode_refuses_a_localfolder_join_before_admitting(playground_dir, monkeypatch):

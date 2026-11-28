@@ -211,26 +211,26 @@ async def resend_notification(http: httpx.AsyncClient, pending_id: str) -> None:
 async def create_bootstrap_session(
     http: httpx.AsyncClient,
     *,
-    protocol: str,
-    url: str,
-    bucket: str,
+    protocol: str | None = None,
+    url: str | None = None,
+    bucket: str | None = None,
     expires_at: str | None = None,
     participant_hex: str | None = None,
-    note_to_self_team_id_hex: str | None = None,
-    note_to_self_berth_id_hex: str | None = None,
 ) -> str:
     """Ask the Hub for a token that reads one cloud location during bootstrap.
 
-    With the participant and NoteToSelf IDs, the Hub decrypts each read with
-    that pending participant's staged NoteToSelf key.
+    Give either the location (`protocol`, `url`, `bucket`), whose bytes the
+    Hub returns as stored, or only `participant_hex`. With the participant,
+    the Hub takes the location, publication context and expiry from the
+    identity join this installation is preparing for that participant, and
+    decrypts each read with the NoteToSelf key staged for it.
     """
-    payload = {"protocol": protocol, "url": url, "bucket": bucket}
-    if expires_at is not None:
-        payload["expires_at"] = expires_at
     if participant_hex is not None:
-        payload["participant_hex"] = participant_hex
-        payload["note_to_self_team_id"] = note_to_self_team_id_hex
-        payload["note_to_self_berth_id"] = note_to_self_berth_id_hex
+        payload = {"participant_hex": participant_hex}
+    else:
+        payload = {"protocol": protocol, "url": url, "bucket": bucket}
+        if expires_at is not None:
+            payload["expires_at"] = expires_at
     return (await _hub_post(http, "/bootstrap/sessions", payload))["token"]
 
 

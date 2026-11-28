@@ -51,7 +51,9 @@ def _sqlite_engine(db_path) -> object:
 
 from small_sea_note_to_self.bootstrap_status import (
     assert_identity_bootstrap_trusted,
+    clear_pending_identity_bootstrap,
     identity_bootstrap_status_path as _identity_bootstrap_status_path,
+    save_pending_identity_bootstrap,
 )
 
 from cod_sync.protocol import CodSync as _AsyncCodSync
@@ -2303,6 +2305,11 @@ async def admit_identity_join_device(
     device_id = bytes.fromhex(artifact.device_id_hex)
     encryption_public_key = bytes.fromhex(artifact.device_encryption_public_key_hex)
     signing_public_key = bytes.fromhex(artifact.device_signing_public_key_hex)
+    # The welcome bundle carries the NoteToSelf key. Without one, no bundle can
+    # follow, so admitting and publishing the device would leave Alice's device
+    # list naming a device that can never join.
+    if load_current_epoch_key(device_local_db_path(root_dir, participant_hex)) is None:
+        raise ValueError("This device holds no NoteToSelf key to hand to the joining device")
 
     with attached_note_to_self_connection(root_dir, participant_hex) as conn:
         existing = conn.execute(
@@ -2541,6 +2548,15 @@ def prepare_identity_bootstrap(root_dir, welcome_bundle_b64):
     # untrusted, so no ordinary session can use it, until
     # finalize_identity_bootstrap verifies the bundle signature.
     save_epoch_key(local_db_path, bytes.fromhex(bundle.note_to_self_epoch_key_hex))
+    # The Hub decrypts bootstrap reads only for a join recorded here, and takes
+    # the remote, publication context and expiry from this record.
+    save_pending_identity_bootstrap(
+        local_db_path,
+        remote_descriptor=bundle.remote_descriptor,
+        note_to_self_team_id=bytes.fromhex(bundle.note_to_self_team_id_hex),
+        note_to_self_berth_id=bytes.fromhex(bundle.note_to_self_berth_id_hex),
+        expires_at=bundle.expires_at,
+    )
 
     sync_dir = participant_dir / "NoteToSelf" / "Sync"
     repo = _Repo(sync_dir / ".git", sync_dir)
@@ -2556,6 +2572,11 @@ def prepare_identity_bootstrap(root_dir, welcome_bundle_b64):
         "pending_artifact": pending_artifact,
         "pending_state": state,
     }
+
+
+def end_pending_identity_bootstrap(root_dir, participant_hex: str) -> None:
+    """Stop the Hub from decrypting bootstrap reads for this join attempt."""
+    clear_pending_identity_bootstrap(device_local_db_path(root_dir, participant_hex))
 
 
 def finalize_identity_bootstrap(root_dir, prepared: dict):

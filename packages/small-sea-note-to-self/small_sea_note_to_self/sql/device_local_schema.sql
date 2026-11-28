@@ -219,3 +219,17 @@ CREATE TABLE IF NOT EXISTS note_to_self_epoch_key (
     key BLOB NOT NULL,
     created_at TEXT NOT NULL
 );
+
+-- The identity join this installation is preparing, written when it opens the
+-- welcome bundle. While the row exists, the Hub may decrypt bootstrap reads for
+-- this participant, at this remote and publication context, until expires_at.
+-- Removed when the join succeeds or fails.
+CREATE TABLE IF NOT EXISTS pending_identity_bootstrap (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    remote_protocol TEXT NOT NULL,
+    remote_url TEXT NOT NULL,
+    remote_bucket TEXT,
+    note_to_self_team_id BLOB NOT NULL,
+    note_to_self_berth_id BLOB NOT NULL,
+    expires_at TEXT NOT NULL
+);

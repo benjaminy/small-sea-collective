@@ -829,31 +829,23 @@ async def confirm_session(req: SessionConfirmReq):
 
 
 class BootstrapSessionCreateReq(pydantic.BaseModel):
-    protocol: str
-    url: str
-    bucket: str
+    # Either a location, or only the participant whose pending identity join
+    # supplies the location and context for decrypted reads.
+    protocol: Optional[str] = None
+    url: Optional[str] = None
+    bucket: Optional[str] = None
     expires_at: Optional[str] = None
-    # Set together to have the Hub decrypt NoteToSelf reads for a pending participant.
     participant_hex: Optional[str] = None
-    note_to_self_team_id: Optional[str] = None
-    note_to_self_berth_id: Optional[str] = None
 
 
 @app.post("/bootstrap/sessions")
 async def create_bootstrap_session(req: BootstrapSessionCreateReq):
-    try:
-        team_id = None if req.note_to_self_team_id is None else bytes.fromhex(req.note_to_self_team_id)
-        berth_id = None if req.note_to_self_berth_id is None else bytes.fromhex(req.note_to_self_berth_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="NoteToSelf IDs must be hex") from None
     token = app.state.backend.create_bootstrap_session(
         protocol=req.protocol,
         url=req.url,
         bucket=req.bucket,
         expires_at_iso=req.expires_at,
         participant_hex=req.participant_hex,
-        note_to_self_team_id=team_id,
-        note_to_self_berth_id=berth_id,
     )
     return {"token": token.hex()}
 

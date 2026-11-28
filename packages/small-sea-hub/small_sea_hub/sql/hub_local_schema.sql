@@ -30,17 +30,17 @@ CREATE TABLE IF NOT EXISTS pending_session (
 CREATE TABLE IF NOT EXISTS bootstrap_session (
     id BLOB PRIMARY KEY,
     token BLOB NOT NULL,
-    protocol TEXT NOT NULL,
-    url TEXT NOT NULL,
-    bucket TEXT NOT NULL,
+    -- A plain session reads this location and returns the stored bytes.
+    protocol TEXT,
+    url TEXT,
+    bucket TEXT,
+    -- A decrypting session names only the participant. The Hub takes the
+    -- location and publication context from that participant's pending
+    -- identity join on every read, and decrypts with its staged key.
+    participant_hex TEXT,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
-    -- Set when the session reads a NoteToSelf the Hub must decrypt: the
-    -- pending participant whose device-local key decrypts it, and the
-    -- publication context IDs from the welcome bundle.
-    participant_hex TEXT,
-    note_to_self_team_id BLOB,
-    note_to_self_berth_id BLOB
+    CHECK ((participant_hex IS NULL) = (protocol IS NOT NULL AND url IS NOT NULL AND bucket IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS unknown_app_sighting (

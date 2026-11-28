@@ -53,6 +53,7 @@ from small_sea_hub.crypto import (ExpectedPublisherUnavailableExn,
 from small_sea_note_to_self.bootstrap_status import (
     IdentityBootstrapBlockedError,
     assert_identity_bootstrap_trusted,
+    load_pending_identity_bootstrap,
 )
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
 from small_sea_note_to_self.db import attached_note_to_self_connection, device_local_db_path
@@ -186,14 +187,12 @@ class BootstrapSession(Base):
 
     id = Column(LargeBinary, primary_key=True)
     token = Column(LargeBinary, nullable=False)
-    protocol = Column(String, nullable=False)
-    url = Column(String, nullable=False)
-    bucket = Column(String, nullable=False)
+    protocol = Column(String, nullable=True)
+    url = Column(String, nullable=True)
+    bucket = Column(String, nullable=True)
+    participant_hex = Column(String, nullable=True)
     created_at = Column(String, nullable=False)
     expires_at = Column(String, nullable=False)
-    participant_hex = Column(String, nullable=True)
-    note_to_self_team_id = Column(LargeBinary, nullable=True)
-    note_to_self_berth_id = Column(LargeBinary, nullable=True)
 
 
 class GrantedApp(Base):
@@ -255,7 +254,7 @@ class SmallSeaBackend:
     small-sea-manager package (provisioning.py).
     """
 
-    hub_schema_version: int = 53
+    hub_schema_version: int = 54
 
     def __init__(self, root_dir, auto_approve_sessions: bool = False,
                  sandbox_mode: bool = False, log_level: str = "INFO",
@@ -387,6 +386,18 @@ class SmallSeaBackend:
                     cursor.execute(f"ALTER TABLE bootstrap_session ADD COLUMN {column}")
                 user_version = 53
                 print("Hub DB migrated to v53.")
+
+            if user_version == 53:
+                # Bootstrap sessions last minutes, so replace the table
+                # rather than migrate its rows.
+                cursor.execute("DROP TABLE bootstrap_session")
+                schema = (
+                    pathlib.Path(__file__).parent / "sql" / "hub_local_schema.sql"
+                ).read_text()
+                start = schema.index("CREATE TABLE IF NOT EXISTS bootstrap_session (")
+                cursor.execute(schema[start:schema.index(";", start) + 1])
+                user_version = 54
+                print("Hub DB migrated to v54.")
 
             cursor.execute(
                 f"PRAGMA user_version = {SmallSeaBackend.hub_schema_version}"
@@ -1118,48 +1129,49 @@ class SmallSeaBackend:
     def create_bootstrap_session(
         self,
         *,
-        protocol: str,
-        url: str,
-        bucket: str,
+        protocol: str | None = None,
+        url: str | None = None,
+        bucket: str | None = None,
         expires_at_iso: str | None = None,
         participant_hex: str | None = None,
-        note_to_self_team_id: bytes | None = None,
-        note_to_self_berth_id: bytes | None = None,
     ) -> bytes:
         """Create a token that reads one cloud location during identity bootstrap.
 
-        With `participant_hex` and the two NoteToSelf IDs, every read is
-        decrypted with that pending participant's staged NoteToSelf key and
-        authenticated against that publication context. The participant is
-        still untrusted, so no ordinary session can open for it.
+        Give either a location, whose bytes every read returns as stored, or
+        only `participant_hex`. A participant session works only while this
+        installation is preparing an identity join for that participant: on
+        every read, the Hub takes the location, publication context and expiry
+        from that pending join and decrypts with the key staged for it. An
+        installation that already holds the participant has no pending join,
+        so it cannot read NoteToSelf in plaintext this way.
         """
-        if protocol != "s3":
-            raise SmallSeaBackendExn(
-                f"Unsupported bootstrap protocol: {protocol}"
-            )
-        context_fields = (participant_hex, note_to_self_team_id, note_to_self_berth_id)
-        if any(f is not None for f in context_fields) and any(f is None for f in context_fields):
-            raise SmallSeaBackendExn(
-                "A decrypting bootstrap session needs the participant and both NoteToSelf IDs"
-            )
-        if participant_hex is not None:
-            # The participant directory name comes from the request; refuse
-            # anything that is not a plain participant ID.
-            try:
-                if len(bytes.fromhex(participant_hex)) != 16:
-                    raise ValueError
-            except ValueError:
-                raise SmallSeaBackendExn("participant_hex must be 32 hex digits") from None
-
         now = datetime.now(timezone.utc)
-        if expires_at_iso is None:
-            expires_at = now + timedelta(minutes=5)
+        if participant_hex is not None:
+            if (protocol, url, bucket, expires_at_iso) != (None, None, None, None):
+                raise SmallSeaBackendExn(
+                    "A decrypting bootstrap session takes its location and expiry from the pending join"
+                )
+            pending = self._pending_identity_bootstrap(participant_hex)
+            if pending["remote_protocol"] != "s3":
+                raise SmallSeaBackendExn(
+                    f"Unsupported bootstrap protocol: {pending['remote_protocol']}"
+                )
+            expires_at = datetime.fromisoformat(pending["expires_at"])
         else:
-            expires_at = datetime.fromisoformat(expires_at_iso)
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at <= now:
-                raise SmallSeaBackendExn("Bootstrap session expiry must be in the future")
+            if protocol != "s3":
+                raise SmallSeaBackendExn(
+                    f"Unsupported bootstrap protocol: {protocol}"
+                )
+            if url is None or bucket is None:
+                raise SmallSeaBackendExn("A bootstrap session needs a url and bucket")
+            if expires_at_iso is None:
+                expires_at = now + timedelta(minutes=5)
+            else:
+                expires_at = datetime.fromisoformat(expires_at_iso)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= now:
+            raise SmallSeaBackendExn("Bootstrap session expiry must be in the future")
 
         token = secrets.token_bytes(32)
         engine_local = create_engine(f"sqlite:///{self.path_local_db}")
@@ -1174,8 +1186,6 @@ class SmallSeaBackend:
                     created_at=now.isoformat(),
                     expires_at=expires_at.isoformat(),
                     participant_hex=participant_hex,
-                    note_to_self_team_id=note_to_self_team_id,
-                    note_to_self_berth_id=note_to_self_berth_id,
                 )
             )
             sess.commit()
@@ -1202,6 +1212,30 @@ class SmallSeaBackend:
                 raise SmallSeaBackendExn("Bootstrap session expired")
             session.expunge(bootstrap)
         return bootstrap
+
+    def _pending_identity_bootstrap(self, participant_hex: str) -> dict:
+        """The identity join this installation is preparing for this participant.
+
+        Raises SmallSeaNotFoundExn if there is none or it has expired.
+        """
+        # The participant directory name comes from the request; refuse
+        # anything that is not a plain participant ID.
+        try:
+            if len(bytes.fromhex(participant_hex)) != 16:
+                raise ValueError
+        except ValueError:
+            raise SmallSeaBackendExn("participant_hex must be 32 hex digits") from None
+        pending = load_pending_identity_bootstrap(
+            device_local_db_path(self.root_dir, participant_hex)
+        )
+        if pending is None:
+            raise SmallSeaNotFoundExn("No identity join is pending for this participant")
+        expires_at = datetime.fromisoformat(pending["expires_at"])
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            raise SmallSeaNotFoundExn("The pending identity join has expired")
+        return pending
 
     def all_session_tokens(self) -> list[str]:
         """Return hex tokens for all confirmed sessions."""
@@ -1894,9 +1928,17 @@ class SmallSeaBackend:
     def bootstrap_cloud_file(self, token_hex: str, path: str):
         """Download a bootstrap file from a descriptor-scoped cloud location."""
         bootstrap = self._lookup_bootstrap_session(token_hex)
-        if bootstrap.protocol != "s3":
+        pending = None
+        if bootstrap.participant_hex is not None:
+            # Checked on every read, so access ends when the join does.
+            pending = self._pending_identity_bootstrap(bootstrap.participant_hex)
+            protocol = pending["remote_protocol"]
+            url, bucket = pending["remote_url"], pending["remote_bucket"]
+        else:
+            protocol, url, bucket = bootstrap.protocol, bootstrap.url, bootstrap.bucket
+        if protocol != "s3":
             raise SmallSeaBackendExn(
-                f"Unsupported bootstrap protocol: {bootstrap.protocol}"
+                f"Unsupported bootstrap protocol: {protocol}"
             )
 
         import boto3
@@ -1905,12 +1947,12 @@ class SmallSeaBackend:
 
         s3_client = boto3.client(
             "s3",
-            endpoint_url=bootstrap.url,
+            endpoint_url=url,
             config=BotoConfig(signature_version=UNSIGNED),
             region_name="us-east-1",
         )
         try:
-            response = s3_client.get_object(Bucket=bootstrap.bucket, Key=path)
+            response = s3_client.get_object(Bucket=bucket, Key=path)
             data_bytes = response["Body"].read()
             etag = response["ETag"].strip('"')
         except ClientError as e:
@@ -1918,12 +1960,12 @@ class SmallSeaBackend:
             return False, None, _classify_s3_download_error(
                 code, f"Bootstrap download failed: {code}"
             )
-        if bootstrap.participant_hex is not None:
+        if pending is not None:
             data_bytes = decrypt_epoch_payload(
                 device_local_db_path(self.root_dir, bootstrap.participant_hex),
                 data_bytes,
                 expected_context=publication_context(
-                    bootstrap.note_to_self_team_id, bootstrap.note_to_self_berth_id, path
+                    pending["note_to_self_team_id"], pending["note_to_self_berth_id"], path
                 ),
             )
         return True, data_bytes, etag

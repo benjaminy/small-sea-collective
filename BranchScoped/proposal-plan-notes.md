@@ -142,3 +142,14 @@ The capstone can supply Alice's decision explicitly in the test while the Manage
     The bucket's only other object is `signals.yaml`, plaintext, outside this scope.
   - Not yet covered in encrypted mode: a bundle whose signature fails after B decrypts the history.
     The passthrough tests of that path still pass; an encrypted version needs MinIO.
+- 2026-11-28: review fixes.
+  - A participant with no NoteToSelf key (upgraded from device-local schema 15) is refused in `admit_identity_join_device`, before anything is recorded or published.
+    The issue-time recipient check stays.
+  - The Hub decrypts bootstrap reads only for a pending join.
+    `prepare_identity_bootstrap` records the remote, the two NoteToSelf IDs and the bundle expiry in a device-local `pending_identity_bootstrap` row (schema 16 -> 17).
+    A decrypting bootstrap session names only the participant; on every read the Hub takes location, context and expiry from that row and refuses if it is gone or expired.
+    `bootstrap_existing_identity` removes the row when the attempt ends, whether it succeeds or fails; a retry prepares again.
+    An installation that already holds the participant has no row, so it cannot read plaintext this way.
+    Hub schema 53 -> 54 replaces the `bootstrap_session` table (the context columns are gone; a session has either a location or a participant).
+  - Overlap: `identity_bootstrap_status.json` also marks the join as unfinished, but distinguishes pending from failed only by its free-text reason.
+    Left as it is for now.

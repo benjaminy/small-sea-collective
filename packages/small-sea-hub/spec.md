@@ -59,6 +59,13 @@ sessions.
 - `GET /bootstrap/cloud_file` uses that token to read NoteToSelf bootstrap
   artifacts from the bound location.
 
+A token can instead name only a participant (`participant_hex`).
+The Hub then decrypts NoteToSelf reads for a joining device.
+It does so only while this installation is preparing an identity join for that participant, which the Manager records in the participant's device-local database when it opens the welcome bundle.
+On every read, the Hub takes the location, publication context and expiry from that record, and decrypts with the key staged with it.
+The Manager removes the record when the join succeeds or fails, which ends the token's access.
+An installation that already holds the participant has no pending join, so it cannot use this route to read NoteToSelf in plaintext.
+
 These bootstrap tokens are intentionally **not** normal berth sessions:
 
 - they do not rely on participant/team/app lookup

@@ -1,5 +1,7 @@
 """Keep incomplete identity bootstraps outside normal application access."""
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 
@@ -26,3 +28,63 @@ def assert_identity_bootstrap_trusted(root_dir, participant_hex: str) -> None:
             'Installation is blocked because identity bootstrap did not verify cleanly: '
             f"{reason}"
         )
+
+
+def save_pending_identity_bootstrap(
+    local_db_path, *, remote_descriptor: dict, note_to_self_team_id: bytes,
+    note_to_self_berth_id: bytes, expires_at: str,
+) -> None:
+    """Record the identity join this installation is preparing.
+
+    Replaces any earlier record, so a retried join with a new welcome bundle
+    takes over.
+    """
+    with closing(sqlite3.connect(local_db_path)) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO pending_identity_bootstrap (
+                id, remote_protocol, remote_url, remote_bucket,
+                note_to_self_team_id, note_to_self_berth_id, expires_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                remote_descriptor['protocol'], remote_descriptor['url'],
+                remote_descriptor.get('bucket'), note_to_self_team_id,
+                note_to_self_berth_id, expires_at,
+            ),
+        )
+        conn.commit()
+
+
+def load_pending_identity_bootstrap(local_db_path) -> dict | None:
+    """The identity join this installation is preparing, or None.
+
+    Never creates the database: an installation without one has no pending join.
+    """
+    if not Path(local_db_path).exists():
+        return None
+    with closing(sqlite3.connect(local_db_path)) as conn:
+        try:
+            row = conn.execute(
+                """
+                SELECT remote_protocol, remote_url, remote_bucket,
+                       note_to_self_team_id, note_to_self_berth_id, expires_at
+                FROM pending_identity_bootstrap
+                """
+            ).fetchone()
+        except sqlite3.OperationalError:
+            # A database from before this table existed has no pending join.
+            return None
+    if row is None:
+        return None
+    keys = ('remote_protocol', 'remote_url', 'remote_bucket',
+            'note_to_self_team_id', 'note_to_self_berth_id', 'expires_at')
+    return dict(zip(keys, row))
+
+
+def clear_pending_identity_bootstrap(local_db_path) -> None:
+    if not Path(local_db_path).exists():
+        return
+    with closing(sqlite3.connect(local_db_path)) as conn:
+        conn.execute('DELETE FROM pending_identity_bootstrap')
+        conn.commit()

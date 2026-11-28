@@ -1,22 +1,33 @@
 """Micro tests for the Hub's decrypting identity-bootstrap session (#270).
 
 A joining device reads its participant's NoteToSelf before it holds the
-database that names the publication context, so the session carries the
-participant and the NoteToSelf IDs from the welcome bundle. The provider is a
-dict standing in for an unsigned S3 bucket; the decryption is real.
+database that names the publication context. The Hub decrypts such reads only
+while this installation is preparing an identity join for that participant,
+and takes the location, context and expiry from that pending join. The
+provider is a dict standing in for an unsigned S3 bucket; the decryption is
+real.
 """
 
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import boto3
 import pytest
-from small_sea_hub.backend import SmallSeaBackend, SmallSeaBackendExn
+from small_sea_hub.backend import (
+    SmallSeaBackend,
+    SmallSeaBackendExn,
+    SmallSeaNotFoundExn,
+)
 from small_sea_hub.crypto import (
     EpochKeyUnavailableExn,
     PublicationNotAuthenticExn,
     encrypt_epoch_payload,
     publication_context,
+)
+from small_sea_note_to_self.bootstrap_status import (
+    clear_pending_identity_bootstrap,
+    save_pending_identity_bootstrap,
 )
 from small_sea_note_to_self.db import (
     device_local_db_path,
@@ -28,44 +39,57 @@ PARTICIPANT = "ab" * 16
 TEAM_ID = b"t" * 16
 BERTH_ID = b"b" * 16
 PATH = "latest-link.yaml"
+REMOTE = {"protocol": "s3", "url": "http://provider.invalid", "bucket": "alice"}
+
+
+def _pend(local_db, *, expires_in=timedelta(minutes=10)):
+    save_pending_identity_bootstrap(
+        local_db,
+        remote_descriptor=REMOTE,
+        note_to_self_team_id=TEAM_ID,
+        note_to_self_berth_id=BERTH_ID,
+        expires_at=(datetime.now(UTC) + expires_in).isoformat(),
+    )
 
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
-    """A joining device's root with a staged key, and a fake bucket."""
+    """A joining device's root with a staged key and a pending join, and a fake bucket."""
     backend = SmallSeaBackend(root_dir=str(tmp_path))
     initialize_bootstrap_local_state(tmp_path, PARTICIPANT)
     local_db = device_local_db_path(tmp_path, PARTICIPANT)
-    key = generate_epoch_key()
-    save_epoch_key(local_db, key)
-    bucket = {}
+    save_epoch_key(local_db, generate_epoch_key())
+    _pend(local_db)
+    objects = {}
 
     class FakeS3:
+        def __init__(self, endpoint_url):
+            self.endpoint_url = endpoint_url
+
         def get_object(self, Bucket, Key):
-            data = bucket[Key]
+            data = objects[(self.endpoint_url, Bucket, Key)]
             return {"Body": SimpleNamespace(read=lambda: data), "ETag": '"etag"'}
 
-    monkeypatch.setattr(boto3, "client", lambda *a, **k: FakeS3())
-    return SimpleNamespace(backend=backend, local_db=local_db, bucket=bucket)
+    monkeypatch.setattr(boto3, "client", lambda *a, endpoint_url, **k: FakeS3(endpoint_url))
+    return SimpleNamespace(backend=backend, local_db=local_db, objects=objects)
 
 
-def _session(env, **overrides):
-    fields = {
-        "protocol": "s3", "url": "http://provider.invalid", "bucket": "alice",
-        "participant_hex": PARTICIPANT,
-        "note_to_self_team_id": TEAM_ID, "note_to_self_berth_id": BERTH_ID,
-    }
-    fields.update(overrides)
+def _session(env, **fields):
+    fields = fields or {"participant_hex": PARTICIPANT}
     return env.backend.create_bootstrap_session(**fields).hex()
 
 
+def _put(env, path, data):
+    env.objects[(REMOTE["url"], REMOTE["bucket"], path)] = data
+
+
 def _publish(env, path, plaintext, context_path=None):
-    env.bucket[path] = encrypt_epoch_payload(
+    _put(env, path, encrypt_epoch_payload(
         env.local_db, plaintext, publication_context(TEAM_ID, BERTH_ID, context_path or path)
-    )
+    ))
 
 
-def test_a_decrypting_session_returns_the_plaintext(env):
+def test_a_decrypting_session_reads_the_pending_joins_location_and_returns_the_plaintext(env):
     _publish(env, PATH, b"Alice's link")
 
     ok, data, _etag = env.backend.bootstrap_cloud_file(_session(env), PATH)
@@ -82,7 +106,7 @@ def test_a_decrypting_session_refuses_an_object_moved_from_another_path(env):
 
 
 def test_a_decrypting_session_refuses_raw_bytes(env):
-    env.bucket[PATH] = b"raw NoteToSelf bytes"
+    _put(env, PATH, b"raw NoteToSelf bytes")
 
     with pytest.raises(PublicationNotAuthenticExn) as refused:
         env.backend.bootstrap_cloud_file(_session(env), PATH)
@@ -91,27 +115,55 @@ def test_a_decrypting_session_refuses_raw_bytes(env):
 
 def test_a_decrypting_session_without_the_staged_key_is_pending(env):
     _publish(env, PATH, b"Alice's link")
-    envelope = json.loads(env.bucket[PATH])
+    envelope = json.loads(env.objects[(REMOTE["url"], REMOTE["bucket"], PATH)])
     envelope["key_id"] = "00" * 16
-    env.bucket[PATH] = json.dumps(envelope).encode()
+    _put(env, PATH, json.dumps(envelope).encode())
 
     with pytest.raises(EpochKeyUnavailableExn):
         env.backend.bootstrap_cloud_file(_session(env), PATH)
 
 
+def test_an_installation_with_no_pending_join_cannot_open_a_decrypting_session(env):
+    """An installation that already holds the participant has its key but no pending join."""
+    clear_pending_identity_bootstrap(env.local_db)
+
+    with pytest.raises(SmallSeaNotFoundExn):
+        _session(env)
+
+
+def test_a_decrypting_session_stops_reading_when_the_join_ends(env):
+    _publish(env, PATH, b"Alice's link")
+    token = _session(env)
+    assert env.backend.bootstrap_cloud_file(token, PATH)[1] == b"Alice's link"
+
+    clear_pending_identity_bootstrap(env.local_db)
+
+    with pytest.raises(SmallSeaNotFoundExn):
+        env.backend.bootstrap_cloud_file(token, PATH)
+
+
+def test_a_decrypting_session_stops_reading_when_the_pending_join_expires(env):
+    _publish(env, PATH, b"Alice's link")
+    token = _session(env)
+    _pend(env.local_db, expires_in=timedelta(seconds=-1))
+
+    with pytest.raises(SmallSeaNotFoundExn):
+        env.backend.bootstrap_cloud_file(token, PATH)
+
+
 def test_a_plain_session_still_returns_raw_bytes(env):
-    env.bucket[PATH] = b"raw NoteToSelf bytes"
-    token = _session(env, participant_hex=None, note_to_self_team_id=None, note_to_self_berth_id=None)
+    _put(env, PATH, b"raw NoteToSelf bytes")
+    token = _session(env, **REMOTE)
 
     assert env.backend.bootstrap_cloud_file(token, PATH)[1] == b"raw NoteToSelf bytes"
 
 
-@pytest.mark.parametrize("overrides", [
-    {"note_to_self_berth_id": None},
-    {"participant_hex": None},
+@pytest.mark.parametrize("fields", [
+    {"participant_hex": PARTICIPANT, **REMOTE},
+    {"participant_hex": PARTICIPANT, "expires_at_iso": "2999-01-01T00:00:00+00:00"},
     {"participant_hex": "../" + "ab" * 15},
     {"participant_hex": "ab" * 15},
 ])
-def test_an_incomplete_or_malformed_context_is_refused(env, overrides):
+def test_a_decrypting_session_takes_nothing_but_a_plain_participant_id(env, fields):
     with pytest.raises(SmallSeaBackendExn):
-        _session(env, **overrides)
+        _session(env, **fields)

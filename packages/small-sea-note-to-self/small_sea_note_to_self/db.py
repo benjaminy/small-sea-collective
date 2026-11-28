@@ -6,7 +6,7 @@ from pathlib import Path
 SHARED_DB_FILENAME = "core.db"
 LOCAL_DB_FILENAME = "device_local.db"
 SHARED_SCHEMA_VERSION = 59
-LOCAL_SCHEMA_VERSION = 16
+LOCAL_SCHEMA_VERSION = 17
 
 
 class FutureNoteToSelfDatabaseVersionError(Exception):
@@ -103,7 +103,7 @@ def initialize_device_local_db(local_db_path: str | Path) -> None:
 
 def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> None:
     """Preserve local keys and credentials while upgrading the device's tables."""
-    if current_version not in (13, 14, 15):
+    if current_version not in (13, 14, 15, 16):
         raise NotImplementedError(
             "Pre-alpha NoteToSelf device-local DB migrations are not supported "
             f"from schema {current_version} to {LOCAL_SCHEMA_VERSION}. "
@@ -125,6 +125,9 @@ def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> 
         "CREATE TABLE IF NOT EXISTS note_to_self_epoch_key "
         "(key_id BLOB PRIMARY KEY, key BLOB NOT NULL, created_at TEXT NOT NULL)"
     )
+    schema = (_sql_dir() / "device_local_schema.sql").read_text()
+    start = schema.index("CREATE TABLE IF NOT EXISTS pending_identity_bootstrap (")
+    conn.execute(schema[start:schema.index(";", start) + 1])
 
 
 def initialize_bootstrap_local_state(root_dir: str | Path, participant_hex: str) -> Path:

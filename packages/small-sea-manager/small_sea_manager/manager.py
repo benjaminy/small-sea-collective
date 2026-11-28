@@ -230,9 +230,19 @@ async def bootstrap_existing_identity(root_dir, welcome_bundle_b64, hub_port=114
     """Bootstrap a blank installation into an existing identity."""
     prepared = provisioning.prepare_identity_bootstrap(root_dir, welcome_bundle_b64)
     bundle = prepared["bundle"]
+    try:
+        return await _fetch_and_finalize_identity_bootstrap(
+            root_dir, prepared, hub_port=hub_port, _http_client=_http_client
+        )
+    finally:
+        # Whatever the outcome, this attempt is over; a retry prepares again.
+        provisioning.end_pending_identity_bootstrap(root_dir, bundle.participant_hex)
+
+
+async def _fetch_and_finalize_identity_bootstrap(root_dir, prepared, *, hub_port, _http_client):
+    bundle = prepared["bundle"]
     sync_dir = pathlib.Path(prepared["sync_dir"])
     fetch_repo = _AsyncRepo(sync_dir / ".git", sync_dir)
-
     remote = bundle.remote_descriptor
     encrypted = NOTE_TO_SELF_SESSION_MODE == "encrypted"
     if remote["protocol"] == "localfolder" and encrypted:
@@ -255,21 +265,20 @@ async def bootstrap_existing_identity(root_dir, welcome_bundle_b64, hub_port=114
         async with httpx.AsyncClient(
             base_url=base_url, transport=transport, timeout=_HUB_TIMEOUT
         ) as http:
-            context = {}
             if encrypted:
-                context = {
-                    "participant_hex": bundle.participant_hex,
-                    "note_to_self_team_id_hex": bundle.note_to_self_team_id_hex,
-                    "note_to_self_berth_id_hex": bundle.note_to_self_berth_id_hex,
-                }
-            bootstrap_token = await _hub_client.create_bootstrap_session(
-                http,
-                protocol=remote["protocol"],
-                url=remote["url"],
-                bucket=remote["bucket"],
-                expires_at=bundle.expires_at,
-                **context,
-            )
+                # The Hub takes the remote, publication context and expiry
+                # from the pending join prepare_identity_bootstrap recorded.
+                bootstrap_token = await _hub_client.create_bootstrap_session(
+                    http, participant_hex=bundle.participant_hex
+                )
+            else:
+                bootstrap_token = await _hub_client.create_bootstrap_session(
+                    http,
+                    protocol=remote["protocol"],
+                    url=remote["url"],
+                    bucket=remote["bucket"],
+                    expires_at=bundle.expires_at,
+                )
             store = AsyncBootstrapProxyStore(bootstrap_token, http)
             result = await _AsyncCodSync(fetch_repo, store).fetch()
 
