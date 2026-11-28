@@ -34,13 +34,13 @@ Team berths still need a decision about which history a newly admitted teammate 
   The Hub uses the remote and expiry from this session and returns the downloaded bytes directly.
   The localfolder bootstrap helpers publish and fetch directly through a local store.
   Changing ordinary Hub uploads and downloads alone would miss both bootstrap routes.
-- **Nobody on A confirms the join request before A issues the bundle.**
-  B computes and shows the auth string when it creates the join request (`create_identity_join_request`).
-  A computes it only inside `issue_welcome_bundle`, after `authorize_identity_join` has already admitted B, and admission and issuance happen in one call.
-  Outside tests, only `provisioning.py` and the `small_sea_note_to_self` package touch the auth string; no Manager UI shows it to A.
-  Today a wrongly issued bundle reveals nothing secret.
-  With the epoch key inside, whoever wrote the admitted join request could read all of Alice's NoteToSelf history.
-  Step 3's check does not close this: the admitted row came from the same request.
+- **A admits the device before Alice has a chance to compare auth strings.**
+  On B, `create_identity_join_request` computes and returns the auth string.
+  The Manager has no UI for showing it on either device.
+  On A, `authorize_identity_join` records and publishes the admission before `issue_welcome_bundle` computes the string.
+  Today's bundle gives its recipient the participant label and storage location.
+  Adding the epoch key would also let the recipient read any NoteToSelf history encrypted with that key.
+  A request for the wrong device can still match the admitted row because A created the row from that request.
 - **The key cannot live in NoteToSelf's synced database.**
   That database is what the key encrypts.
   It belongs in device-local storage, beside the other device secrets.
@@ -54,7 +54,9 @@ Team berths still need a decision about which history a newly admitted teammate 
    Keep it with the device secrets and reuse it across restarts and admission retries.
 2. Have the Hub encrypt each NoteToSelf sync object and authenticate its publication context on read, including the participant's NoteToSelf berth and the exact object path.
    Preserve the existing signed-history checks so devices can still verify who signed a change.
-3. After A publishes B's admission, have the Manager check B's device ID and both public keys against the admitted row before issuing the bundle.
+3. Have A compute the auth string from the received request and ask Alice to compare it with B's string.
+   Only after Alice confirms a match may the Manager record and publish the device named in that exact request.
+   Before issuing the bundle, check its recipient's device ID and both public keys against the admitted row.
    Include the epoch key in the signed and sealed contents.
 4. On B, stage the key locally while bootstrap is pending.
    Bind the read-only Hub bootstrap session to that pending participant so the Hub can find the key and reconstruct A's publication context for each requested path.
@@ -74,6 +76,9 @@ Team berths still need a decision about which history a newly admitted teammate 
   For every expected sync write, authenticate and decrypt the captured body with the expected key and path and compare the result with the bytes submitted for that write.
   Account for any other observed writes before claiming coverage for signals or runtime artifacts.
 - **Exercise the trust boundaries.**
+  Simulate Alice cancelling after an auth string mismatch.
+  Verify that A records no new device, publishes no admission and issues no bundle.
+  Confirming one request must not authorize a different request.
   Issue a bundle for a matching admitted request.
   Refuse an unknown device and a request with a mismatched public key.
   A third device cannot open B's bundle.
@@ -92,10 +97,6 @@ Team berths still need a decision about which history a newly admitted teammate 
   Rotation is out of scope for the first experiment, but the format should leave room for an epoch number.
 - **Forward secrecy.**
   Anyone who later obtains the epoch key can read any ciphertext retained from that epoch, including old versions of deleted or overwritten records.
-- **Confirm the auth string before issuing the bundle?**
-  A real fix splits authorization in two: A shows the auth string, and issues the bundle only after the person confirms it matches what B shows.
-  The experiment can auto-confirm in tests, as `open_session` already does, provided these notes name that as a cheat.
-  Is building the confirmation step in scope for this branch?
 - **Does the welcome bundle's lifetime matter?**
   The bundle expires after 10 minutes by default; the key inside it does not.
   Anyone who captures the sealed bundle still needs B's private key.
@@ -106,7 +107,8 @@ Team berths still need a decision about which history a newly admitted teammate 
 
 ## Decisions
 
-(none yet)
+This branch will require confirmation before admission and exercise both approval and cancellation.
+The capstone can supply Alice's decision explicitly in the test while the Manager UI is deferred.
 
 ## Log
 
