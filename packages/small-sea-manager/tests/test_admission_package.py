@@ -127,6 +127,7 @@ def test_bob_sees_his_own_admission_after_import(playground_dir):
     assert _bob_state(root, bob_hex) == (head_after, db_after)
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_invited_member_can_bootstrap_a_sibling_after_import(playground_dir):
     from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
 

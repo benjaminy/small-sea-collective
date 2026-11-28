@@ -66,7 +66,7 @@ def _request_files_session(client):
     )
 
 
-def _open_session(client, app_name, team_name):
+def _open_session(client, app_name, team_name, mode="passthrough"):
     resp = client.post(
         "/sessions/request",
         json={
@@ -74,7 +74,7 @@ def _open_session(client, app_name, team_name):
             "app": app_name,
             "team": team_name,
             "client": "Smoke Tests",
-            "mode": "passthrough",
+            "mode": mode,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -88,7 +88,7 @@ def _open_session(client, app_name, team_name):
 
 
 def _open_core_session(client):
-    return _open_session(client, _CORE_APP, "NoteToSelf")
+    return _open_session(client, _CORE_APP, "NoteToSelf", mode="encrypted")
 
 
 def _sighting_rows(backend):
@@ -253,7 +253,7 @@ def test_manager_refreshes_sightings_and_applies_local_disposition(playground_di
     assert resp.status_code == 409
     token = _open_core_session(client)
     manager = TeamManager(backend.root_dir, participant_hex, _http_client=client)
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
 
     sightings = anyio.run(manager.refresh_app_sightings)
 
@@ -274,7 +274,7 @@ def test_manager_participant_app_disposition_suppresses_sighting(playground_dir)
     assert resp.status_code == 409
     token = _open_core_session(client)
     manager = TeamManager(backend.root_dir, participant_hex, _http_client=client)
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
 
     manager.dismiss_participant_app_sighting(_FILES_APP)
 

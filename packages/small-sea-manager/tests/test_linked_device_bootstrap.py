@@ -38,6 +38,10 @@ from small_sea_note_to_self.sender_keys import (
 from wrasse_trust.identity import issue_membership_cert
 from wrasse_trust.keys import key_id_from_public
 
+# Every test here bootstraps over localfolder, which encrypted NoteToSelf
+# refuses (#270).
+pytestmark = pytest.mark.usefixtures("note_to_self_passthrough")
+
 
 def _copy_team_baseline(
     src_root,

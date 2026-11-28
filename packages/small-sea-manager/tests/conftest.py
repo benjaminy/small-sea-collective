@@ -36,3 +36,16 @@ def playground_dir():
         shutil.rmtree(dir_name)
     except FileNotFoundError:
         print(f"Temp directory disappeared ({dir_name})")
+
+
+@pytest.fixture()
+def note_to_self_passthrough(monkeypatch):
+    """Keep NoteToSelf in passthrough mode for a test that bootstraps over localfolder.
+
+    Localfolder is the local testing backend. The Hub never handles it, so
+    encrypted NoteToSelf, the default, refuses it (#270). The MinIO tests and
+    the Files capstone cover the encrypted path.
+    """
+    import small_sea_manager.manager as manager_module
+
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "passthrough")

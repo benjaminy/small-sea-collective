@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 
 import anyio
+import pytest
 from sqlalchemy import create_engine
 
 from cod_sync.repo import Repo
@@ -73,6 +74,7 @@ def _append_event(root, participant_hex: str, sync: pathlib.Path, label: str):
     return event
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_linked_device_preserves_concurrent_work(playground_dir):
     workspace = pathlib.Path(playground_dir)
     root1 = workspace / "install-a"

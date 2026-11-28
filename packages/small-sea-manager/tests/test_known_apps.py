@@ -31,10 +31,10 @@ def _setup(root):
     return backend, participant_hex, hub, manager, TestClient(web_app)
 
 
-def _confirm(hub, app_name, team_name):
+def _confirm(hub, app_name, team_name, mode="passthrough"):
     response = hub.post("/sessions/request", json={
         "participant": "alice", "app": app_name, "team": team_name,
-        "client": "Known apps test", "mode": "passthrough",
+        "client": "Known apps test", "mode": mode,
     })
     assert response.status_code == 200, response.text
     pending = response.json()
@@ -50,8 +50,8 @@ def _confirm(hub, app_name, team_name):
 
 
 def _activate_note_to_self(manager, hub):
-    token = _confirm(hub, _CORE, "NoteToSelf")
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    token = _confirm(hub, _CORE, "NoteToSelf", mode="encrypted")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
 
 
 def _seed_grant(backend, participant_hex, app_name):

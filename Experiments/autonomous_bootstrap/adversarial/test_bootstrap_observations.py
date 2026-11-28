@@ -4,6 +4,7 @@ import sqlite3
 import anyio
 import pytest
 
+import small_sea_manager.manager as manager_module
 from small_sea_manager import provisioning
 from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
 from small_sea_note_to_self.db import note_to_self_sync_db_path
@@ -16,6 +17,9 @@ def prepared_pair(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "commit.gpgsign")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+    # These observations bootstrap over localfolder, which encrypted NoteToSelf
+    # refuses (#270).
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "passthrough")
     source, target, cloud = [tmp_path / name for name in ('source', 'target', 'cloud')]
     for path in (source, target, cloud):
         path.mkdir()

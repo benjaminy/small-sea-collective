@@ -59,9 +59,10 @@ _CORE_APP = "SmallSeaCollectiveCore"
 #: The mode of every NoteToSelf Hub session the Manager opens (#270).
 #: "encrypted" makes the Hub encrypt NoteToSelf with the participant's shared
 #: key, and makes identity bootstrap read through a decrypting Hub session.
-#: Still "passthrough" by default until encrypted bootstrap covers every
-#: provider; tests switch it per run.
-NOTE_TO_SELF_SESSION_MODE = "passthrough"
+#: Encrypted mode refuses localfolder, the local testing backend, because the
+#: Hub never handles it; tests that bootstrap over localfolder switch this to
+#: "passthrough".
+NOTE_TO_SELF_SESSION_MODE = "encrypted"
 
 #: Timeouts for the Manager's async Hub calls. Generous on reads and writes,
 #: because the Hub answers an upload or download only after the cloud

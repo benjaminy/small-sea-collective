@@ -129,6 +129,7 @@ def _open_session(http, participant, team, mode="passthrough"):
     return resp.json()
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_localfolder_identity_bootstrap_roundtrip(playground_dir):
     workspace = pathlib.Path(playground_dir)
     root1 = workspace / "install-a"
@@ -219,6 +220,7 @@ def test_an_invalid_welcome_lifetime_admits_nothing(playground_dir):
     assert not any(cloud_dir.iterdir())
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_finishing_a_bootstrap_keeps_a_join_request_made_during_its_fetch(
     playground_dir, monkeypatch
 ):
@@ -334,6 +336,7 @@ def test_cloud_bootstrap_sends_hub_requests_through_the_injected_transport(
     assert seen[:2] == ["/bootstrap/sessions", "/bootstrap/cloud_file"]
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_identity_bootstrap_refuses_a_corrupt_fetched_database(playground_dir):
     workspace = pathlib.Path(playground_dir)
     root1 = workspace / "install-a"
@@ -403,6 +406,7 @@ def test_localfolder_identity_bootstrap_preserves_an_unresolved_push(
     assert exc.value.observed_absent is True
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_a_retried_authorization_publishes_before_welcoming(playground_dir, monkeypatch):
     """An earlier attempt may admit the device and then fail to publish."""
     root1, root2, alice_hex = _localfolder_participant(pathlib.Path(playground_dir))
@@ -423,6 +427,7 @@ def test_a_retried_authorization_publishes_before_welcoming(playground_dir, monk
     assert bootstrap["participant_hex"] == alice_hex
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_reissuing_a_welcome_adds_no_commit_for_unchanged_rows(playground_dir):
     """A VACUUM rewrites core.db's bytes but none of its rows."""
     root1, root2, alice_hex = _localfolder_participant(pathlib.Path(playground_dir))
@@ -441,6 +446,7 @@ def test_reissuing_a_welcome_adds_no_commit_for_unchanged_rows(playground_dir):
     assert bootstrap["participant_hex"] == alice_hex
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_identity_bootstrap_bundle_expiry_and_reissue(playground_dir):
     workspace = pathlib.Path(playground_dir)
     root1 = workspace / "install-a"
@@ -476,6 +482,7 @@ def test_identity_bootstrap_bundle_expiry_and_reissue(playground_dir):
     assert bootstrap["participant_hex"] == alice_hex
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_identity_bootstrap_rejects_unknown_signer_and_blocks_installation(playground_dir):
     workspace = pathlib.Path(playground_dir)
     root1 = workspace / "install-a"
@@ -557,6 +564,7 @@ def test_authorize_rejects_unsupported_join_request_version_before_admitting(pla
     assert head_after == head_before
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 @pytest.mark.parametrize("confirmed", ["other_request", "typo", "empty"])
 def test_a_join_request_without_its_own_confirmed_auth_string_admits_nothing(
     playground_dir, confirmed
@@ -610,6 +618,7 @@ def test_a_join_request_without_its_own_confirmed_auth_string_admits_nothing(
     assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 2
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_a_participant_without_a_note_to_self_key_admits_nothing(playground_dir):
     """A participant upgraded from before NoteToSelf keys cannot issue a bundle.
 
@@ -679,6 +688,7 @@ def test_encrypted_mode_refuses_a_localfolder_join_before_admitting(playground_d
         anyio.run(bootstrap_existing_identity, root2, welcome["welcome_bundle"])
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_bootstrap_rejects_unsupported_payload_version_after_decryption(playground_dir):
     """A well-sealed bundle claiming an unsupported payload version is still refused.
 
@@ -711,6 +721,7 @@ def test_bootstrap_rejects_unsupported_payload_version_after_decryption(playgrou
     assert not (root2 / "Participants" / alice_hex).exists()
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_bootstrap_rejects_unsupported_signed_wrapper_version(playground_dir):
     root1, root2, alice_hex = _localfolder_participant(pathlib.Path(playground_dir))
 
@@ -738,6 +749,7 @@ def test_bootstrap_rejects_unsupported_signed_wrapper_version(playground_dir):
     assert not (root2 / "Participants" / alice_hex).exists()
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_welcome_bundle_aad_binds_the_expected_payload_version(playground_dir):
     """A bundle sealed under a different payload version will not open at all.
 
@@ -763,6 +775,7 @@ def test_welcome_bundle_aad_binds_the_expected_payload_version(playground_dir):
     assert not (root2 / "Participants" / alice_hex).exists()
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_identity_bootstrap_rejects_wrong_known_signing_key(playground_dir):
     workspace = pathlib.Path(playground_dir)
     root1 = workspace / "install-a"

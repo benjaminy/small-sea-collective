@@ -64,20 +64,20 @@ def test_manager_web_pin_flow_updates_cached_session_state(playground_dir, monke
 
     response = client.post("/session/request")
     assert response.status_code == 200
-    assert manager.session_state("NoteToSelf", mode="passthrough") == "pending"
-    assert manager.get_pending_id("NoteToSelf", mode="passthrough") == "pending-123"
+    assert manager.session_state("NoteToSelf", mode="encrypted") == "pending"
+    assert manager.get_pending_id("NoteToSelf", mode="encrypted") == "pending-123"
     assert captured["start"] == (
         participant_hex,
         _CORE_APP,
         "NoteToSelf",
         "ManagerUI",
-        "passthrough",
+        "encrypted",
     )
 
     response = client.post("/session/confirm", data={"pin": "321"})
     assert response.status_code == 200
-    assert manager.session_state("NoteToSelf", mode="passthrough") == "active"
-    assert manager.get_pending_id("NoteToSelf", mode="passthrough") is None
+    assert manager.session_state("NoteToSelf", mode="encrypted") == "active"
+    assert manager.get_pending_id("NoteToSelf", mode="encrypted") is None
     assert captured["confirm"] == ("pending-123", "321")
 
 

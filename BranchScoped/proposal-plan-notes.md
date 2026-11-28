@@ -171,3 +171,10 @@ A Hub localfolder adapter, for Hub micro tests without MinIO, would be its own i
   - The token keeps the hash (Hub schema 54 -> 55, table replaced), and each read requires the pending row to still carry it, so an earlier attempt's token stays refused after a retry.
     Cleanup deletes only its own attempt's row, so an overlapping attempt's cleanup leaves the retry pending.
   - The row is now written after Git initialization, the last step that can fail before the caller's cleanup takes over.
+- 2026-11-28: encrypted NoteToSelf is the default (`NOTE_TO_SELF_SESSION_MODE = "encrypted"`).
+  - Localfolder bootstrap tests choose passthrough through a `note_to_self_passthrough` fixture in the Manager's `conftest.py`: per test, or file-wide in `test_linked_device_bootstrap.py`, which has no MinIO tests.
+    The adversarial bootstrap experiment sets passthrough in its own fixture.
+  - Tests that sent B's first fetch through A's Hub now use `test_support.bootstrap_on_own_hub`, which points the shared Hub app at B's backend for the bootstrap.
+    These had passed only because A's Hub decrypted with A's own key; the pending-join binding now refuses that.
+  - Tests that pinned a passthrough NoteToSelf session in the Manager's cache (UI, app sightings, known apps, Hub app bootstrap) pin an encrypted one.
+  - Left in place: the explicit `"encrypted"` monkeypatches in the capstone and two identity bootstrap tests are now redundant with the default.

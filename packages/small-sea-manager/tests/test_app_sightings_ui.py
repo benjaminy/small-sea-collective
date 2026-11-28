@@ -75,7 +75,7 @@ def _request_app_session(client, app_name=_APP, team_name=_TEAM):
     )
 
 
-def _open_session(client, app_name, team_name):
+def _open_session(client, app_name, team_name, mode="passthrough"):
     resp = client.post(
         "/sessions/request",
         json={
@@ -83,7 +83,7 @@ def _open_session(client, app_name, team_name):
             "app": app_name,
             "team": team_name,
             "client": "Smoke Tests",
-            "mode": "passthrough",
+            "mode": mode,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -97,13 +97,13 @@ def _open_session(client, app_name, team_name):
 
 
 def _open_core_session(client):
-    return _open_session(client, _CORE_APP, "NoteToSelf")
+    return _open_session(client, _CORE_APP, "NoteToSelf", mode="encrypted")
 
 
 def _manager_web(root, participant_hex, hub_client):
     app = create_app(root, participant_hex)
     manager = TeamManager(root, participant_hex, _http_client=hub_client)
-    manager.set_session("NoteToSelf", _open_core_session(hub_client), mode="passthrough")
+    manager.set_session("NoteToSelf", _open_core_session(hub_client), mode="encrypted")
     app.state.manager = manager
     return TestClient(app), manager
 
@@ -224,7 +224,7 @@ def test_app_sightings_fragment_renders_exact_actions_by_reason(
 ):
     participant_hex = Provisioning.create_new_participant(playground_dir, "alice")
     app = create_app(playground_dir, participant_hex)
-    app.state.manager.set_session("NoteToSelf", "token", mode="passthrough")
+    app.state.manager.set_session("NoteToSelf", "token", mode="encrypted")
     async def _refresh():
         return [_sighting(reason)]
 
@@ -240,7 +240,7 @@ def test_app_sightings_fragment_renders_exact_actions_by_reason(
 def test_app_sightings_fragment_hides_team_actions_for_edge_rows(playground_dir, monkeypatch):
     participant_hex = Provisioning.create_new_participant(playground_dir, "alice")
     app = create_app(playground_dir, participant_hex)
-    app.state.manager.set_session("NoteToSelf", "token", mode="passthrough")
+    app.state.manager.set_session("NoteToSelf", "token", mode="encrypted")
     async def _refresh():
         return [
             {**_sighting("app_unknown", team_name="PhoneTeam"), "team_unavailable": True, "team_available": False},
@@ -337,7 +337,7 @@ def test_manager_current_prompt_recheck_matches_hub_predicates(
     hub_resp = _request_app_session(hub_client)
     token = _open_core_session(hub_client)
     manager = TeamManager(root, participant_hex, _http_client=hub_client)
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
     prompts = anyio.run(manager.refresh_app_sightings)
 
     if expected_reason is None:
@@ -360,7 +360,7 @@ def test_unknown_team_sighting_stays_visible_and_conservative(playground_dir):
     )
     token = _open_core_session(hub_client)
     manager = TeamManager(backend.root_dir, participant_hex, _http_client=hub_client)
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
 
     prompts = anyio.run(manager.refresh_app_sightings)
 
@@ -439,7 +439,7 @@ def test_app_sighting_dismissal_scope_across_teams(playground_dir):
         )
     token = _open_core_session(hub_client)
     manager = TeamManager(backend.root_dir, participant_hex, _http_client=hub_client)
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
 
     assert {prompt["team_name"] for prompt in anyio.run(manager.refresh_app_sightings)} == {
         _TEAM,

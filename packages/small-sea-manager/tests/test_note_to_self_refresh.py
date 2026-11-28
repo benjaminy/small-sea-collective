@@ -27,12 +27,12 @@ from small_sea_client import client as hub_client
 from small_sea_hub.server import app
 from small_sea_manager.manager import (
     TeamManager,
-    bootstrap_existing_identity,
     create_identity_join_request,
 )
 from small_sea_manager import note_to_self_sync
 from small_sea_manager.provisioning import add_cloud_storage, create_new_participant
 from small_sea_note_to_self.db import note_to_self_sync_db_path
+from test_support import bootstrap_on_own_hub
 
 
 
@@ -206,7 +206,7 @@ def test_identity_join_retry_publishes_the_admission_an_earlier_call_did_not(
     workspace = pathlib.Path(playground_dir)
     root_b = workspace / "install-b"
     root_b.mkdir()
-    alice_hex, http_a, manager_a = _s3_device(workspace / "install-a", minio_server_gen())
+    alice_hex, _http_a, manager_a = _s3_device(workspace / "install-a", minio_server_gen())
     join_request = create_identity_join_request(root_b)
 
     async def fail(self, *args, **kwargs):
@@ -219,7 +219,7 @@ def test_identity_join_retry_publishes_the_admission_an_earlier_call_did_not(
 
     welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
-    anyio.run(functools.partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
+    bootstrap_on_own_hub(root_b, welcome["welcome_bundle"])
     with sqlite3.connect(str(note_to_self_sync_db_path(root_b, alice_hex))) as conn:
         [(devices,)] = conn.execute("SELECT COUNT(*) FROM user_device").fetchall()
     assert devices == 2
@@ -232,7 +232,7 @@ def test_a_slow_publication_does_not_use_up_the_welcome_bundle_lifetime(
     workspace = pathlib.Path(playground_dir)
     root_b = workspace / "install-b"
     root_b.mkdir()
-    alice_hex, http_a, manager_a = _s3_device(workspace / "install-a", minio_server_gen())
+    alice_hex, _http_a, manager_a = _s3_device(workspace / "install-a", minio_server_gen())
     join_request = create_identity_join_request(root_b)
     publish = AsyncCodSync.publish
 
@@ -251,7 +251,7 @@ def test_a_slow_publication_does_not_use_up_the_welcome_bundle_lifetime(
     )
     monkeypatch.undo()
 
-    anyio.run(functools.partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
+    bootstrap_on_own_hub(root_b, welcome["welcome_bundle"])
     with sqlite3.connect(str(note_to_self_sync_db_path(root_b, alice_hex))) as conn:
         [(devices,)] = conn.execute("SELECT COUNT(*) FROM user_device").fetchall()
     assert devices == 2
@@ -371,9 +371,8 @@ def test_refresh_note_to_self_two_device_team_discovery(playground_dir, minio_se
     # --- Bootstrap device B ---
     join_request = create_identity_join_request(root_b)
     welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
-    # bootstrap_existing_identity uses the Hub bootstrap transport for S3
-    from small_sea_manager.manager import bootstrap_existing_identity as _bootstrap
-    anyio.run(functools.partial(_bootstrap, root_b, welcome["welcome_bundle"], _http_client=http_a))
+    # B's own Hub decrypts its first fetch from S3.
+    bootstrap_on_own_hub(root_b, welcome["welcome_bundle"])
 
     # Sanity: device B has shared NoteToSelf
     shared_b = note_to_self_sync_db_path(root_b, alice_hex)
@@ -460,8 +459,7 @@ def test_refresh_does_not_sync_device_local_state(playground_dir, minio_server_g
 
     join_request = create_identity_join_request(root_b)
     welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
-    from small_sea_manager.manager import bootstrap_existing_identity as _bootstrap
-    anyio.run(functools.partial(_bootstrap, root_b, welcome["welcome_bundle"], _http_client=http_a))
+    bootstrap_on_own_hub(root_b, welcome["welcome_bundle"])
     _wire_device_b_credentials(root_b, alice_hex, minio)
 
     backend_b = SmallSea.SmallSeaBackend(root_dir=str(root_b), auto_approve_sessions=True)
@@ -579,7 +577,7 @@ def _diverge_two_devices(workspace, minio):
 
     join_request = create_identity_join_request(root_b)
     welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
-    anyio.run(functools.partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
+    bootstrap_on_own_hub(root_b, welcome["welcome_bundle"])
     _wire_device_b_credentials(root_b, alice_hex, minio)
 
     # Device A publishes a team device B has not seen.

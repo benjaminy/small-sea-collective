@@ -17,11 +17,11 @@ from fastapi.testclient import TestClient
 from small_sea_manager import note_to_self_sync
 from small_sea_manager.manager import TeamManager
 from small_sea_manager.provisioning import create_new_participant
+import small_sea_manager.manager as manager_module
 from small_sea_manager.web import create_app
 from small_sea_note_to_self.db import note_to_self_sync_db_path
 
 _NTS = "NoteToSelf"
-_PASSTHROUGH = "passthrough"
 
 
 def _install(root):
@@ -35,8 +35,8 @@ def _install(root):
 
 
 def _connect(manager):
-    """Mark the passthrough Hub session active without contacting a Hub."""
-    manager.set_session(_NTS, "test-token", mode=_PASSTHROUGH)
+    """Mark the NoteToSelf Hub session active without contacting a Hub."""
+    manager.set_session(_NTS, "test-token", mode=manager_module.NOTE_TO_SELF_SESSION_MODE)
 
 
 def _park_source(root, participant_hex, repo, statements, uid="uid-a"):

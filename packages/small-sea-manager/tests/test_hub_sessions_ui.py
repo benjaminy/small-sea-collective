@@ -52,8 +52,8 @@ def _open_session(hub_client, app_name, team_name, client_name="Smoke Tests", mo
 def _manager_web(root, participant_hex, hub_client):
     app = create_app(root, participant_hex)
     manager = TeamManager(root, participant_hex, _http_client=hub_client)
-    token = _open_session(hub_client, _CORE_APP, "NoteToSelf", client_name="ManagerUI")
-    manager.set_session("NoteToSelf", token, mode="passthrough")
+    token = _open_session(hub_client, _CORE_APP, "NoteToSelf", client_name="ManagerUI", mode="encrypted")
+    manager.set_session("NoteToSelf", token, mode="encrypted")
     app.state.manager = manager
     return TestClient(app), manager
 

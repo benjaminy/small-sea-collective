@@ -76,6 +76,31 @@ def async_hub_client(test_client):
     )
 
 
+def bootstrap_on_own_hub(root_dir, welcome_bundle_b64):
+    """Bootstrap a joining installation through its own Hub backend.
+
+    The Hub's FastAPI app holds one backend at a time. Only the joining
+    installation's Hub can decrypt its first fetch, because only it has the
+    pending join and the key from the welcome bundle. This points the app at
+    a backend for `root_dir`, then restores the previous backend.
+    """
+    import functools
+
+    from fastapi.testclient import TestClient
+    from small_sea_hub.backend import SmallSeaBackend
+    from small_sea_hub.server import app
+    from small_sea_manager.manager import bootstrap_existing_identity
+
+    previous = getattr(app.state, "backend", None)
+    app.state.backend = SmallSeaBackend(root_dir=str(root_dir), auto_approve_sessions=True)
+    try:
+        return anyio.run(functools.partial(
+            bootstrap_existing_identity, root_dir, welcome_bundle_b64, _http_client=TestClient(app)
+        ))
+    finally:
+        app.state.backend = previous
+
+
 def local_files_signer(context):
     """Sign Files micro test commits with an on-disk SSH key.
 

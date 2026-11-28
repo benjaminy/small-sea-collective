@@ -46,7 +46,7 @@ def _open_core_session(client):
             "app": _CORE_APP,
             "team": "NoteToSelf",
             "client": "Smoke Tests",
-            "mode": "passthrough",
+            "mode": "encrypted",
         },
     )
     body = resp.json()
@@ -72,7 +72,7 @@ def _request_files_session(client):
 def _make_manager(backend, participant_hex, client):
     mgr = TeamManager(backend.root_dir, participant_hex, _http_client=client)
     token = _open_core_session(client)
-    mgr.set_session("NoteToSelf", token, mode="passthrough")
+    mgr.set_session("NoteToSelf", token, mode="encrypted")
     return mgr
 
 

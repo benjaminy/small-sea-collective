@@ -131,6 +131,7 @@ def test_device_label_does_not_reach_team_device(playground_dir):
     assert "label" not in columns
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_joining_device_label_reaches_both_note_to_self_clones(playground_dir):
     """The authorizer records the label the joiner chose, not one picked locally."""
     root1, root2, alice_hex = _two_installs(pathlib.Path(playground_dir))
@@ -148,6 +149,7 @@ def test_joining_device_label_reaches_both_note_to_self_clones(playground_dir):
     assert sorted(_device_labels(root1, alice_hex)) == ["Alice's laptop", "Alice's phone"]
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_authorizer_writes_the_artifacts_label_not_its_own(playground_dir):
     """The load-bearing assertion: a locally chosen label would be indistinguishable
     from the artifact's if the authorizer also had no label of its own."""
@@ -166,6 +168,7 @@ def test_authorizer_writes_the_artifacts_label_not_its_own(playground_dir):
     assert joined_label != "Alice"  # nor the participant nickname
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_omitted_joining_device_label_stays_null(playground_dir):
     root1, root2, alice_hex = _two_installs(pathlib.Path(playground_dir))
 
@@ -188,6 +191,7 @@ def test_join_request_creation_rejects_a_non_string_label_without_side_effects(
     assert list(root.iterdir()) == []
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_reauthorizing_the_same_request_adds_no_row_and_no_commit(playground_dir):
     """Reissuing a welcome bundle is idempotent."""
     root1, root2, alice_hex = _two_installs(pathlib.Path(playground_dir))
@@ -206,6 +210,7 @@ def test_reauthorizing_the_same_request_adds_no_row_and_no_commit(playground_dir
     assert head_after == head_before
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_relabelling_an_admitted_device_is_refused(playground_dir):
     """Relabelling is a separate operation and must not ride along on a retry."""
     root1, root2, alice_hex = _two_installs(pathlib.Path(playground_dir))
@@ -227,6 +232,7 @@ def test_relabelling_an_admitted_device_is_refused(playground_dir):
     assert _device_labels(root1, alice_hex) == ["Alice's laptop", "Alice's phone"]
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_welcome_bundle_carries_the_authorizing_devices_own_label(playground_dir):
     root1, root2, alice_hex = _two_installs(
         pathlib.Path(playground_dir), authorizer_label="Authorizer laptop"
@@ -240,6 +246,7 @@ def test_welcome_bundle_carries_the_authorizing_devices_own_label(playground_dir
     assert bootstrap["authorizing_device_label"] == "Authorizer laptop"
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_unlabelled_authorizer_does_not_send_the_participant_nickname(playground_dir):
     """The defect this branch exists to fix.
 
@@ -261,6 +268,7 @@ def test_unlabelled_authorizer_does_not_send_the_participant_nickname(playground
     assert bootstrap["identity_label"] == "Alice"
 
 
+@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_authorizing_device_label_stays_present_in_the_signed_bytes(playground_dir):
     """A null value, not a dropped key: omitting it would change canonicalization."""
     root1, root2, alice_hex = _two_installs(
