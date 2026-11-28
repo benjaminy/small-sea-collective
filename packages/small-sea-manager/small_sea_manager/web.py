@@ -16,6 +16,7 @@ from cod_sync.protocol import (
     PublicationRetryableError,
 )
 from small_sea_client.client import SmallSeaCloudStorageRequired
+import small_sea_manager.manager as manager_module
 from small_sea_manager.manager import (
     ROUTE_REASON_BY_CLOUD_REASON,
     TeamManager,
@@ -76,7 +77,7 @@ _RECONCILABLE_ROUTE_REASONS = frozenset(
     }
 )
 
-#: NoteToSelf push and refresh both need the passthrough session; integration
+#: NoteToSelf push and refresh both need the NoteToSelf session; integration
 #: does not, because it reads only local refs and the local database.
 _CONNECT_TO_HUB_FIRST = "Connect to Hub above before pushing or refreshing NoteToSelf."
 
@@ -206,10 +207,12 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
 
     _NTS_TEAM = "NoteToSelf"
     _ENCRYPTED = "encrypted"
-    _PASSTHROUGH = "passthrough"
+    # Read when the app is created, so a test that switches the mode first
+    # gets a UI that opens the same NoteToSelf session as the Manager.
+    _NTS_MODE = manager_module.NOTE_TO_SELF_SESSION_MODE
 
     def _mode_badge(mode: str) -> str | None:
-        return "[unsafe]" if mode == _PASSTHROUGH else None
+        return "[unsafe]" if mode == "passthrough" else None
 
     def _mgr(request: Request) -> TeamManager:
         return request.app.state.manager
@@ -231,9 +234,9 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
             "fragments/hub_connection.html",
             {
                 "request": request,
-                "session_status": mgr.session_state(_NTS_TEAM, _PASSTHROUGH),
+                "session_status": mgr.session_state(_NTS_TEAM, _NTS_MODE),
                 "session_error": error,
-                "session_mode_badge": _mode_badge(_PASSTHROUGH),
+                "session_mode_badge": _mode_badge(_NTS_MODE),
                 "other_sessions": await _other_hub_sessions(mgr),
             },
         )
@@ -363,7 +366,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
                 "sightings": sightings,
                 "notice": notice,
                 "error": error,
-                "session_status": mgr.session_state(_NTS_TEAM, _PASSTHROUGH),
+                "session_status": mgr.session_state(_NTS_TEAM, _NTS_MODE),
             },
         )
 
@@ -380,7 +383,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
             "fragments/note_to_self_sync.html",
             {
                 "request": request,
-                "session_status": mgr.session_state(_NTS_TEAM, _PASSTHROUGH),
+                "session_status": mgr.session_state(_NTS_TEAM, _NTS_MODE),
                 # Read from refs on every render, so the offer survives a
                 # Manager restart and never depends on remembered state.
                 "nts_sources": mgr.note_to_self_conflict_status(),
@@ -437,7 +440,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
                 "nickname": mgr.get_nickname(),
                 "participant_short": mgr.participant_hex[:8],
                 "teams": _teams_with_status(mgr),
-                "session_status": mgr.session_state(_NTS_TEAM, _PASSTHROUGH),
+                "session_status": mgr.session_state(_NTS_TEAM, _NTS_MODE),
                 "session_error": None,
                 "other_sessions": await _other_hub_sessions(mgr),
                 "sightings": None,
@@ -458,7 +461,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
     async def session_request(request: Request):
         mgr = _mgr(request)
         try:
-            await mgr.request_session(_NTS_TEAM, _PASSTHROUGH, "ManagerUI")
+            await mgr.request_session(_NTS_TEAM, _NTS_MODE, "ManagerUI")
         except Exception as e:
             return await _hub_connection_ctx(request, error=str(e))
         return await _hub_connection_ctx(request)
@@ -467,7 +470,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
     async def session_confirm(request: Request, pin: str = Form(...)):
         mgr = _mgr(request)
         try:
-            await mgr.confirm_session(_NTS_TEAM, pin.strip(), mode=_PASSTHROUGH)
+            await mgr.confirm_session(_NTS_TEAM, pin.strip(), mode=_NTS_MODE)
         except Exception as e:
             return await _hub_connection_ctx(request, error=str(e))
         return await _hub_connection_ctx(request)
@@ -476,7 +479,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
     async def session_resend_notification(request: Request):
         mgr = _mgr(request)
         try:
-            await mgr.resend_notification(_NTS_TEAM, mode=_PASSTHROUGH)
+            await mgr.resend_notification(_NTS_TEAM, mode=_NTS_MODE)
         except Exception as e:
             return await _hub_connection_ctx(request, error=str(e))
         return await _hub_connection_ctx(request)
@@ -484,7 +487,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
     @app.post("/session/close", response_class=HTMLResponse)
     async def session_close(request: Request):
         mgr = _mgr(request)
-        mgr.clear_session(_NTS_TEAM, mode=_PASSTHROUGH)
+        mgr.clear_session(_NTS_TEAM, mode=_NTS_MODE)
         return await _hub_connection_ctx(request)
 
     @app.post("/session/other/{session_id}/delete", response_class=HTMLResponse)
@@ -505,7 +508,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
         mgr = _mgr(request)
         # Enforced here as well as hidden in the card: a stale page must not be
         # able to open a transport this installation has no session for.
-        if mgr.session_state(_NTS_TEAM, _PASSTHROUGH) != "active":
+        if mgr.session_state(_NTS_TEAM, _NTS_MODE) != "active":
             return _render_note_to_self_sync(request, error=_CONNECT_TO_HUB_FIRST)
         try:
             await mgr.push_note_to_self()
@@ -542,7 +545,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
     @app.post("/note-to-self/refresh", response_class=HTMLResponse)
     async def note_to_self_refresh(request: Request):
         mgr = _mgr(request)
-        if mgr.session_state(_NTS_TEAM, _PASSTHROUGH) != "active":
+        if mgr.session_state(_NTS_TEAM, _NTS_MODE) != "active":
             return _render_note_to_self_sync(request, error=_CONNECT_TO_HUB_FIRST)
         try:
             result = await mgr.refresh_note_to_self()
@@ -583,7 +586,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
     @app.post("/app-sightings/refresh", response_class=HTMLResponse)
     async def app_sightings_refresh(request: Request):
         mgr = _mgr(request)
-        if mgr.session_state(_NTS_TEAM, _PASSTHROUGH) != "active":
+        if mgr.session_state(_NTS_TEAM, _NTS_MODE) != "active":
             return _render_app_sightings(
                 request,
                 error="Connect to Hub to refresh sightings.",

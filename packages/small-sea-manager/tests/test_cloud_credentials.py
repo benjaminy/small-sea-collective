@@ -542,7 +542,7 @@ def test_linked_device_connects_credentials_to_the_inherited_account(
 
     # --- Device B: bootstrap this identity onto a second installation ---
     join_request = create_identity_join_request(root_b)
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     anyio.run(partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
 
     backend_b = SmallSea.SmallSeaBackend(root_dir=str(root_b), auto_approve_sessions=True)

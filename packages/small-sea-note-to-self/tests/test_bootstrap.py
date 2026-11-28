@@ -46,6 +46,9 @@ def _bundle(**overrides):
             issued_at="2026-01-01T00:00:00+00:00",
             expires_at="2026-01-01T00:10:00+00:00",
             authorizing_device_label="Alice",
+            note_to_self_team_id_hex="11" * 16,
+            note_to_self_berth_id_hex="22" * 16,
+            note_to_self_epoch_key_hex="33" * 32,
         ),
         **overrides,
     )

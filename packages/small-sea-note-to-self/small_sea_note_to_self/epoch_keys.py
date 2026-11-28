@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 EPOCH_KEY_BYTES = 32
+EPOCH_KEY_ID_BYTES = 16
 _KEY_ID_PURPOSE = b"small-sea/note-to-self-epoch-key/1"
 
 
@@ -22,7 +23,7 @@ def generate_epoch_key() -> bytes:
 
 def epoch_key_id(key: bytes) -> bytes:
     """A public name for a key, so a reader can pick the right one."""
-    return hashlib.sha256(_KEY_ID_PURPOSE + key).digest()[:16]
+    return hashlib.sha256(_KEY_ID_PURPOSE + key).digest()[:EPOCH_KEY_ID_BYTES]
 
 
 def save_epoch_key(local_db_path: str | Path, key: bytes) -> bytes:

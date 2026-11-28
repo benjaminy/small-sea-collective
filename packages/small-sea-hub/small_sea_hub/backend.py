@@ -191,6 +191,9 @@ class BootstrapSession(Base):
     bucket = Column(String, nullable=False)
     created_at = Column(String, nullable=False)
     expires_at = Column(String, nullable=False)
+    participant_hex = Column(String, nullable=True)
+    note_to_self_team_id = Column(LargeBinary, nullable=True)
+    note_to_self_berth_id = Column(LargeBinary, nullable=True)
 
 
 class GrantedApp(Base):
@@ -252,7 +255,7 @@ class SmallSeaBackend:
     small-sea-manager package (provisioning.py).
     """
 
-    hub_schema_version: int = 52
+    hub_schema_version: int = 53
 
     def __init__(self, root_dir, auto_approve_sessions: bool = False,
                  sandbox_mode: bool = False, log_level: str = "INFO",
@@ -374,6 +377,16 @@ class SmallSeaBackend:
                 self._create_granted_app_table(cursor)
                 user_version = 52
                 print("Hub DB migrated to v52.")
+
+            if user_version == 52:
+                for column in (
+                    "participant_hex TEXT",
+                    "note_to_self_team_id BLOB",
+                    "note_to_self_berth_id BLOB",
+                ):
+                    cursor.execute(f"ALTER TABLE bootstrap_session ADD COLUMN {column}")
+                user_version = 53
+                print("Hub DB migrated to v53.")
 
             cursor.execute(
                 f"PRAGMA user_version = {SmallSeaBackend.hub_schema_version}"
@@ -1109,11 +1122,34 @@ class SmallSeaBackend:
         url: str,
         bucket: str,
         expires_at_iso: str | None = None,
+        participant_hex: str | None = None,
+        note_to_self_team_id: bytes | None = None,
+        note_to_self_berth_id: bytes | None = None,
     ) -> bytes:
+        """Create a token that reads one cloud location during identity bootstrap.
+
+        With `participant_hex` and the two NoteToSelf IDs, every read is
+        decrypted with that pending participant's staged NoteToSelf key and
+        authenticated against that publication context. The participant is
+        still untrusted, so no ordinary session can open for it.
+        """
         if protocol != "s3":
             raise SmallSeaBackendExn(
                 f"Unsupported bootstrap protocol: {protocol}"
             )
+        context_fields = (participant_hex, note_to_self_team_id, note_to_self_berth_id)
+        if any(f is not None for f in context_fields) and any(f is None for f in context_fields):
+            raise SmallSeaBackendExn(
+                "A decrypting bootstrap session needs the participant and both NoteToSelf IDs"
+            )
+        if participant_hex is not None:
+            # The participant directory name comes from the request; refuse
+            # anything that is not a plain participant ID.
+            try:
+                if len(bytes.fromhex(participant_hex)) != 16:
+                    raise ValueError
+            except ValueError:
+                raise SmallSeaBackendExn("participant_hex must be 32 hex digits") from None
 
         now = datetime.now(timezone.utc)
         if expires_at_iso is None:
@@ -1137,6 +1173,9 @@ class SmallSeaBackend:
                     bucket=bucket,
                     created_at=now.isoformat(),
                     expires_at=expires_at.isoformat(),
+                    participant_hex=participant_hex,
+                    note_to_self_team_id=note_to_self_team_id,
+                    note_to_self_berth_id=note_to_self_berth_id,
                 )
             )
             sess.commit()
@@ -1874,12 +1913,20 @@ class SmallSeaBackend:
             response = s3_client.get_object(Bucket=bootstrap.bucket, Key=path)
             data_bytes = response["Body"].read()
             etag = response["ETag"].strip('"')
-            return True, data_bytes, etag
         except ClientError as e:
             code = e.response["Error"]["Code"]
             return False, None, _classify_s3_download_error(
                 code, f"Bootstrap download failed: {code}"
             )
+        if bootstrap.participant_hex is not None:
+            data_bytes = decrypt_epoch_payload(
+                device_local_db_path(self.root_dir, bootstrap.participant_hex),
+                data_bytes,
+                expected_context=publication_context(
+                    bootstrap.note_to_self_team_id, bootstrap.note_to_self_berth_id, path
+                ),
+            )
+        return True, data_bytes, etag
 
     def _download_peer_file(self, session_hex, teammate_id_hex, path):
         """Core of download_from_peer, factored out for reuse."""

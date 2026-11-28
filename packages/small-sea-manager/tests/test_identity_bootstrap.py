@@ -141,7 +141,7 @@ def test_localfolder_identity_bootstrap_roundtrip(playground_dir):
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     assert welcome["auth_string"] == join_request["auth_string"]
 
@@ -204,6 +204,7 @@ def test_an_invalid_welcome_lifetime_admits_nothing(playground_dir):
             functools.partial(
                 TeamManager(root1, alice_hex).authorize_identity_join,
                 join_request["join_request_artifact"],
+                join_request["auth_string"],
                 expires_in_seconds=0,
             )
         )
@@ -229,7 +230,7 @@ def test_finishing_a_bootstrap_keeps_a_join_request_made_during_its_fetch(
     add_cloud_storage(root1, alice_hex, protocol="localfolder", url=str(cloud_dir))
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     newer = []
 
@@ -342,6 +343,7 @@ def test_identity_bootstrap_refuses_a_corrupt_fetched_database(playground_dir):
     welcome = anyio.run(
         TeamManager(root1, alice_hex).authorize_identity_join,
         join_request["join_request_artifact"],
+        join_request["auth_string"],
     )
 
     repo_dir = root1 / "Participants" / alice_hex / "NoteToSelf" / "Sync"
@@ -407,10 +409,10 @@ def test_a_retried_authorization_publishes_before_welcoming(playground_dir, monk
 
     monkeypatch.setattr(provisioning, "_push_note_to_self_to_local_remote", failing_push)
     with pytest.raises(StoreProviderError):
-        anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+        anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     monkeypatch.setattr(provisioning, "_push_note_to_self_to_local_remote", real_push)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     bootstrap = anyio.run(bootstrap_existing_identity, root2, welcome["welcome_bundle"])
     assert bootstrap["participant_hex"] == alice_hex
 
@@ -420,13 +422,13 @@ def test_reissuing_a_welcome_adds_no_commit_for_unchanged_rows(playground_dir):
     root1, root2, alice_hex = _localfolder_participant(pathlib.Path(playground_dir))
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     repo_dir = root1 / "Participants" / alice_hex / "NoteToSelf" / "Sync"
     head = Repo(repo_dir / ".git", repo_dir).head()
 
     with sqlite3.connect(note_to_self_sync_db_path(root1, alice_hex)) as conn:
         conn.execute("VACUUM")
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     assert Repo(repo_dir / ".git", repo_dir).head() == head
     bootstrap = anyio.run(bootstrap_existing_identity, root2, welcome["welcome_bundle"])
@@ -451,6 +453,7 @@ def test_identity_bootstrap_bundle_expiry_and_reissue(playground_dir):
         functools.partial(
             alice_manager.authorize_identity_join,
             join_request["join_request_artifact"],
+            join_request["auth_string"],
             expires_in_seconds=1,
         )
     )
@@ -462,7 +465,7 @@ def test_identity_bootstrap_bundle_expiry_and_reissue(playground_dir):
     except ValueError as exn:
         assert "expired" in str(exn).lower()
 
-    fresh = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    fresh = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     bootstrap = anyio.run(bootstrap_existing_identity, root2, fresh["welcome_bundle"])
     assert bootstrap["participant_hex"] == alice_hex
 
@@ -481,7 +484,7 @@ def test_identity_bootstrap_rejects_unknown_signer_and_blocks_installation(playg
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     tampered_bundle = _rewrite_welcome_bundle(
         root2,
@@ -536,7 +539,7 @@ def test_authorize_rejects_unsupported_join_request_version_before_admitting(pla
 
     alice_manager = TeamManager(root1, alice_hex)
     try:
-        anyio.run(alice_manager.authorize_identity_join, bumped)
+        anyio.run(alice_manager.authorize_identity_join, bumped, join_request["auth_string"])
         assert False, "Expected unsupported join request version to be rejected"
     except ValueError as exn:
         assert "join request artifact" in str(exn)
@@ -544,6 +547,98 @@ def test_authorize_rejects_unsupported_join_request_version_before_admitting(pla
     assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 1
     head_after = gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip()
     assert head_after == head_before
+
+
+@pytest.mark.parametrize("confirmed", ["other_request", "typo", "empty"])
+def test_a_join_request_without_its_own_confirmed_auth_string_admits_nothing(
+    playground_dir, confirmed
+):
+    """Alice cancels or confirms the wrong string: no device, commit, publication or bundle.
+
+    "other_request" is a real auth string, but of a different request, so
+    confirming one request cannot authorize another.
+    """
+    workspace = pathlib.Path(playground_dir)
+    root1, root2, alice_hex = _localfolder_participant(workspace)
+    cloud_dir = workspace / "cloud"
+    root3 = workspace / "install-c"
+    root3.mkdir()
+    join_request = create_identity_join_request(root2)
+    other_request = create_identity_join_request(root3)
+    alice_manager = TeamManager(root1, alice_hex)
+    assert alice_manager.identity_join_auth_string(
+        join_request["join_request_artifact"]
+    ) == join_request["auth_string"]
+    confirmed_string = {
+        "other_request": other_request["auth_string"],
+        "typo": join_request["auth_string"][:-1] + "0",
+        "empty": "",
+    }[confirmed]
+    assert confirmed_string != join_request["auth_string"]
+
+    shared1 = note_to_self_sync_db_path(root1, alice_hex)
+    sync_dir = root1 / "Participants" / alice_hex / "NoteToSelf" / "Sync"
+    head_before = gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip()
+    cloud_before = sorted(p.relative_to(cloud_dir) for p in cloud_dir.rglob("*"))
+
+    with pytest.raises(provisioning.IdentityJoinNotConfirmedError):
+        anyio.run(
+            alice_manager.authorize_identity_join,
+            join_request["join_request_artifact"],
+            confirmed_string,
+        )
+
+    assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 1
+    assert gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip() == head_before
+    assert sorted(p.relative_to(cloud_dir) for p in cloud_dir.rglob("*")) == cloud_before
+
+    # The control: the same request with its own string is admitted.
+    welcome = anyio.run(
+        alice_manager.authorize_identity_join,
+        join_request["join_request_artifact"],
+        join_request["auth_string"],
+    )
+    assert welcome["welcome_bundle"]
+    assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 2
+
+
+def test_encrypted_mode_refuses_a_localfolder_join_before_admitting(playground_dir, monkeypatch):
+    """The localfolder admission push and first fetch go around the Hub, so they are refused.
+
+    The refusal comes before anything is recorded or published.
+    """
+    workspace = pathlib.Path(playground_dir)
+    root1, root2, alice_hex = _localfolder_participant(workspace)
+    cloud_dir = workspace / "cloud"
+    join_request = create_identity_join_request(root2)
+    alice_manager = TeamManager(root1, alice_hex)
+    shared1 = note_to_self_sync_db_path(root1, alice_hex)
+    sync_dir = root1 / "Participants" / alice_hex / "NoteToSelf" / "Sync"
+    head_before = gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip()
+    cloud_before = sorted(p.relative_to(cloud_dir) for p in cloud_dir.rglob("*"))
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "encrypted")
+
+    with pytest.raises(ValueError, match="localfolder"):
+        anyio.run(
+            alice_manager.authorize_identity_join,
+            join_request["join_request_artifact"],
+            join_request["auth_string"],
+        )
+
+    assert _count_rows(shared1, "SELECT COUNT(*) FROM user_device") == 1
+    assert gitCmd(["-C", str(sync_dir), "rev-parse", "HEAD"]).stdout.strip() == head_before
+    assert sorted(p.relative_to(cloud_dir) for p in cloud_dir.rglob("*")) == cloud_before
+
+    # A bundle issued before the switch is refused on the joining side too.
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "passthrough")
+    welcome = anyio.run(
+        alice_manager.authorize_identity_join,
+        join_request["join_request_artifact"],
+        join_request["auth_string"],
+    )
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "encrypted")
+    with pytest.raises(ValueError, match="localfolder"):
+        anyio.run(bootstrap_existing_identity, root2, welcome["welcome_bundle"])
 
 
 def test_bootstrap_rejects_unsupported_payload_version_after_decryption(playground_dir):
@@ -556,7 +651,7 @@ def test_bootstrap_rejects_unsupported_payload_version_after_decryption(playgrou
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     bumped_payload = _rewrite_welcome_bundle(
         root2,
@@ -583,7 +678,7 @@ def test_bootstrap_rejects_unsupported_signed_wrapper_version(playground_dir):
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     bumped_wrapper = _rewrite_welcome_bundle(
         root2,
@@ -615,7 +710,7 @@ def test_welcome_bundle_aad_binds_the_expected_payload_version(playground_dir):
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     wrong_aad = _rewrite_welcome_bundle(
         root2,
@@ -644,7 +739,7 @@ def test_identity_bootstrap_rejects_wrong_known_signing_key(playground_dir):
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     shared1 = note_to_self_sync_db_path(root1, alice_hex)
     with sqlite3.connect(shared1) as conn:
@@ -707,7 +802,7 @@ def test_identity_bootstrap_via_hub_bootstrap_transport(playground_dir, minio_se
 
     join_request = create_identity_join_request(root2)
     alice_manager = TeamManager(root1, alice_hex, _http_client=http_a)
-    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(alice_manager.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     signed = _open_signed_welcome_bundle(root2, welcome["welcome_bundle"])
     assert signed.bundle.remote_descriptor["protocol"] == "s3"
     assert signed.bundle.remote_descriptor["url"] == minio["endpoint"]

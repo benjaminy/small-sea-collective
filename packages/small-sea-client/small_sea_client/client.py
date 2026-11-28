@@ -215,11 +215,22 @@ async def create_bootstrap_session(
     url: str,
     bucket: str,
     expires_at: str | None = None,
+    participant_hex: str | None = None,
+    note_to_self_team_id_hex: str | None = None,
+    note_to_self_berth_id_hex: str | None = None,
 ) -> str:
-    """Ask the Hub for a token that reads one cloud location during bootstrap."""
+    """Ask the Hub for a token that reads one cloud location during bootstrap.
+
+    With the participant and NoteToSelf IDs, the Hub decrypts each read with
+    that pending participant's staged NoteToSelf key.
+    """
     payload = {"protocol": protocol, "url": url, "bucket": bucket}
     if expires_at is not None:
         payload["expires_at"] = expires_at
+    if participant_hex is not None:
+        payload["participant_hex"] = participant_hex
+        payload["note_to_self_team_id"] = note_to_self_team_id_hex
+        payload["note_to_self_berth_id"] = note_to_self_berth_id_hex
     return (await _hub_post(http, "/bootstrap/sessions", payload))["token"]
 
 

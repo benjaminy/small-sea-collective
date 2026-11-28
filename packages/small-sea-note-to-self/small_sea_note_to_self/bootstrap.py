@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
@@ -13,7 +13,7 @@ from typing import Any
 # wrapper fields. Neither has anything to do with the encryption-envelope version
 # in cuttlefish, which selects the sealed-envelope format instead.
 JOIN_REQUEST_ARTIFACT_VERSION = 2
-WELCOME_BUNDLE_VERSION = 2
+WELCOME_BUNDLE_VERSION = 3
 SIGNED_WELCOME_BUNDLE_VERSION = 1
 
 
@@ -49,6 +49,13 @@ class WelcomeBundle:
     # Never falls back to the participant's name: the joiner is checking which
     # device authorized the link, and a person's name cannot answer that.
     authorizing_device_label: str | None
+    # What the joining device needs to read NoteToSelf before it holds the
+    # database that names them: the publication context's team and berth IDs,
+    # and the participant's shared key. The bundle is sealed to the joining
+    # device, so only it can read the key.
+    note_to_self_team_id_hex: str
+    note_to_self_berth_id_hex: str
+    note_to_self_epoch_key_hex: str = field(repr=False)
 
     def __post_init__(self) -> None:
         _require_optional_string("authorizing_device_label", self.authorizing_device_label)

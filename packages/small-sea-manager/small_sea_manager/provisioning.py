@@ -11,6 +11,7 @@ import base64
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import pathlib
@@ -133,7 +134,11 @@ from small_sea_manager.constitution_projection import (
     record_workhorse_delegation,
     record_teammate_removal,
 )
-from small_sea_note_to_self.epoch_keys import generate_epoch_key, save_epoch_key
+from small_sea_note_to_self.epoch_keys import (
+    generate_epoch_key,
+    load_current_epoch_key,
+    save_epoch_key,
+)
 from small_sea_note_to_self.ids import uuid7
 from small_sea_note_to_self.sender_keys import (
     deserialize_distribution_message,
@@ -2337,6 +2342,33 @@ async def admit_identity_join_device(
         await _push_note_to_self_to_local_remote(root_dir, participant_hex, remote_descriptor)
 
 
+class IdentityJoinNotConfirmedError(ValueError):
+    """The person did not confirm the auth string of this exact join request."""
+
+
+def identity_join_auth_string(join_request_artifact_b64):
+    """The auth string A shows, computed from the request A received.
+
+    The person compares it with the string the joining device shows.
+    """
+    return join_request_auth_string(deserialize_join_request_artifact(join_request_artifact_b64))
+
+
+def require_confirmed_identity_join(join_request_artifact_b64, confirmed_auth_string):
+    """Refuse unless the confirmed string is this request's own auth string.
+
+    Recomputing it from the request means a confirmation of one request cannot
+    authorize another.
+    """
+    expected = identity_join_auth_string(join_request_artifact_b64)
+    if not isinstance(confirmed_auth_string, str) or not hmac.compare_digest(
+        expected.encode("utf-8"), confirmed_auth_string.encode("utf-8")
+    ):
+        raise IdentityJoinNotConfirmedError(
+            "The confirmed auth string does not match this join request"
+        )
+
+
 def issue_welcome_bundle(
     root_dir,
     participant_hex,
@@ -2359,6 +2391,31 @@ def issue_welcome_bundle(
     encryption_public_key = bytes.fromhex(artifact.device_encryption_public_key_hex)
     with attached_note_to_self_connection(root_dir, participant_hex) as conn:
         authorizing_device = _current_device_row(conn)
+        admitted = conn.execute(
+            "SELECT bootstrap_encryption_key, signing_key FROM user_device WHERE id = ?",
+            (bytes.fromhex(artifact.device_id_hex),),
+        ).fetchone()
+        note_to_self_ids = conn.execute(
+            """
+            SELECT t.id, b.id
+            FROM team t
+            JOIN team_app_berth b ON b.team_id = t.id
+            JOIN app a ON a.id = b.app_id
+            WHERE t.name = 'NoteToSelf' AND a.name = 'SmallSeaCollectiveCore'
+            """
+        ).fetchall()
+    # The bundle carries the participant's NoteToSelf key, so it goes only to
+    # the device admitted under exactly these keys.
+    if admitted is None or tuple(admitted) != (
+        encryption_public_key, bytes.fromhex(artifact.device_signing_public_key_hex)
+    ):
+        raise ValueError("No device is admitted with this join request's ID and keys")
+    if len(note_to_self_ids) != 1:
+        raise ValueError(f"Expected one NoteToSelf Core berth, found {len(note_to_self_ids)}")
+    note_to_self_team_id, note_to_self_berth_id = tuple(note_to_self_ids[0])
+    epoch_key = load_current_epoch_key(device_local_db_path(root_dir, participant_hex))
+    if epoch_key is None:
+        raise ValueError("This device holds no NoteToSelf key to hand to the joining device")
     authorizing_device_id = authorizing_device[0]
     authorizing_signing_private_key = _read_local_secret(pathlib.Path(authorizing_device[4]))
     authorizing_device_label = authorizing_device[5]
@@ -2375,6 +2432,9 @@ def issue_welcome_bundle(
         issued_at=now.isoformat(),
         expires_at=datetime.fromtimestamp(expires, timezone.utc).isoformat(),
         authorizing_device_label=authorizing_device_label,
+        note_to_self_team_id_hex=note_to_self_team_id.hex(),
+        note_to_self_berth_id_hex=note_to_self_berth_id.hex(),
+        note_to_self_epoch_key_hex=epoch_key[1].hex(),
     )
     bundle_plaintext = serialize_welcome_bundle_plaintext(bundle)
     signature = sign_welcome_bundle(authorizing_signing_private_key, bundle_plaintext)
@@ -2477,6 +2537,10 @@ def prepare_identity_bootstrap(root_dir, welcome_bundle_b64):
             ),
         )
         conn.commit()
+    # Staged before the first fetch, which needs it. The participant stays
+    # untrusted, so no ordinary session can use it, until
+    # finalize_identity_bootstrap verifies the bundle signature.
+    save_epoch_key(local_db_path, bytes.fromhex(bundle.note_to_self_epoch_key_hex))
 
     sync_dir = participant_dir / "NoteToSelf" / "Sync"
     repo = _Repo(sync_dir / ".git", sync_dir)

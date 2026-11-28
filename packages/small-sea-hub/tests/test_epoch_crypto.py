@@ -89,3 +89,21 @@ def test_a_publication_names_the_key_that_encrypted_it(tmp_path, key):
     assert json.loads(old)["key_id"] != json.loads(new)["key_id"]
     assert decrypt_epoch_payload(a, old, expected_context=context) == b"before"
     assert decrypt_epoch_payload(a, new, expected_context=context) == b"after"
+
+
+@pytest.mark.parametrize("field, value", [
+    ("nonce", "00" * 11),
+    ("nonce", "00" * 64),
+    ("key_id", "00" * 15),
+    ("key_id", "00" * 17),
+])
+def test_a_malformed_field_is_a_refusal_not_a_pending_read(tmp_path, key, field, value):
+    """Only a well-formed key id the device lacks is pending."""
+    a = _device(tmp_path, "a", key)
+    context = publication_context(TEAM, BERTH, PATH)
+    envelope = json.loads(encrypt_epoch_payload(a, b"Alice's teams", context))
+    envelope[field] = value
+
+    with pytest.raises(PublicationNotAuthenticExn) as refused:
+        decrypt_epoch_payload(a, json.dumps(envelope).encode(), expected_context=context)
+    assert refused.value.reason == "unreadable_envelope"

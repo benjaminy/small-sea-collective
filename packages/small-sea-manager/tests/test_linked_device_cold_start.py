@@ -83,7 +83,7 @@ def _discovered_team_on_device_b(workspace, minio):
     anyio.run(manager_a.push_note_to_self)
 
     join_request = create_identity_join_request(root_b)
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     anyio.run(partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
 
     # B enrolls its own credentials for the inherited account (#237).

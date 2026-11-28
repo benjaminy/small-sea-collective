@@ -124,3 +124,21 @@ The capstone can supply Alice's decision explicitly in the test while the Manage
   - Not yet: the Manager still opens NoteToSelf sessions as passthrough, so nothing uses this outside micro tests.
     Existing developer participants upgraded to schema 16 have no key; encrypted publishes refuse with `epoch_key_unavailable`.
   - Found: B's bootstrap reads use unsigned S3 requests (`bootstrap_cloud_file`), so the NoteToSelf bucket is publicly readable today.
+- 2026-11-28: envelope fix from review: a nonce that is not 12 bytes or a key id that is not 16 bytes is an `unreadable_envelope` refusal (502), not an escaping ValueError or a pending 409.
+- 2026-11-28: increment 2 (sketch steps 3-5, with S3 only).
+  - Confirmation before admission: `TeamManager.authorize_identity_join(request, confirmed_auth_string)` recomputes the request's auth string and refuses on mismatch before recording, publishing or issuing anything (`provisioning.require_confirmed_identity_join`).
+    `TeamManager.identity_join_auth_string(request)` gives A's side the string to show.
+    Tests pass B's own string, standing in for Alice confirming a match (the UI is deferred).
+    Retries: a retry passes the confirmation again; nothing remembers an earlier one.
+  - Welcome bundle v3 carries the NoteToSelf team ID, berth ID and current key (the key is left out of the dataclass repr).
+    `issue_welcome_bundle` refuses unless a device is admitted under the request's ID and both keys.
+  - B stages the key in its device-local database in `prepare_identity_bootstrap`; the participant stays untrusted until `finalize_identity_bootstrap` verifies the signature.
+  - Hub bootstrap sessions can carry the participant and the two IDs (Hub schema 52 -> 53); with them, `bootstrap_cloud_file` decrypts and authenticates each read.
+  - Switch: `small_sea_manager.manager.NOTE_TO_SELF_SESSION_MODE`, still `"passthrough"` by default.
+    Every Manager NoteToSelf session and the web UI use it; `"encrypted"` also makes bootstrap use the decrypting session.
+  - Localfolder in encrypted mode: A refuses before admission changes anything; B refuses in `bootstrap_existing_identity` (after `prepare_identity_bootstrap` has staged local state, as any failed fetch does).
+  - Capstone runs with the switch on: B's first fetch, before it has credentials, recovers the team A published before B asked to join.
+    A provider-boundary check decrypts every NoteToSelf PutObject body with the expected key and path and compares it with the bytes the Hub was asked to write (6 writes, including the admission push).
+    The bucket's only other object is `signals.yaml`, plaintext, outside this scope.
+  - Not yet covered in encrypted mode: a bundle whose signature fails after B decrypts the history.
+    The passthrough tests of that path still pass; an encrypted version needs MinIO.

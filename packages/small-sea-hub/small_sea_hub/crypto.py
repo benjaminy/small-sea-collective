@@ -8,7 +8,8 @@ from cuttlefish.group import (_advance_chain_key, _derive_message_key, ContextMi
                               GroupMessage, InvalidIteration, SenderHeaderMismatch, group_decrypt,
                               group_encrypt)
 from small_sea_note_to_self.db import device_local_db_path
-from small_sea_note_to_self.epoch_keys import load_current_epoch_key, load_epoch_key
+from small_sea_note_to_self.epoch_keys import (EPOCH_KEY_ID_BYTES, load_current_epoch_key,
+                                               load_epoch_key)
 from small_sea_note_to_self.sender_keys import (
     load_peer_sender_key,
     load_team_sender_key,
@@ -241,6 +242,7 @@ def commit_encrypted_upload(ss_session, next_sender_key) -> None:
 
 
 EPOCH_ENVELOPE_FORMAT = "small-sea/epoch-publication/1"
+EPOCH_NONCE_BYTES = 12
 
 
 def _epoch_associated_data(key_id: bytes, context: bytes) -> bytes:
@@ -260,7 +262,7 @@ def encrypt_epoch_payload(local_db_path, plaintext: bytes, context: bytes) -> by
     if current is None:
         raise EpochKeyUnavailableExn("This device holds no NoteToSelf key")
     key_id, key = current
-    nonce = os.urandom(12)
+    nonce = os.urandom(EPOCH_NONCE_BYTES)
     ciphertext = AESGCM(key).encrypt(nonce, plaintext, _epoch_associated_data(key_id, context))
     return json.dumps(
         {
@@ -286,6 +288,10 @@ def decrypt_epoch_payload(local_db_path, payload: bytes, *, expected_context: by
         context = bytes.fromhex(data["context"])
         nonce = bytes.fromhex(data["nonce"])
         ciphertext = bytes.fromhex(data["ciphertext"])
+        if len(key_id) != EPOCH_KEY_ID_BYTES:
+            raise ValueError(f"Key id is {len(key_id)} bytes, not {EPOCH_KEY_ID_BYTES}")
+        if len(nonce) != EPOCH_NONCE_BYTES:
+            raise ValueError(f"Nonce is {len(nonce)} bytes, not {EPOCH_NONCE_BYTES}")
     except Exception as exn:
         raise PublicationNotAuthenticExn(
             "unreadable_envelope", f"Not a readable publication envelope: {exn}"

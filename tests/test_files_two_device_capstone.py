@@ -23,6 +23,7 @@ unsigned, wrong-berth key, missing authority, ambiguous authority.
 Not yet covered: a changed authority view (needs the action guard, #286).
 """
 from dataclasses import replace
+from contextlib import closing
 import functools
 import importlib.util
 import inspect
@@ -45,12 +46,14 @@ from fastapi.testclient import TestClient
 from cod_sync.git import signing_git_env
 from cod_sync.repo import Repo
 import small_sea_hub.backend as SmallSea
+import small_sea_manager.manager as manager_module
 from small_sea_manager.manager import (
     TeamManager,
     bootstrap_existing_identity,
     create_identity_join_request,
 )
 from small_sea_client import client as hub_client
+from small_sea_note_to_self.db import device_local_db_path, note_to_self_sync_db_path
 from ssc_files import files, sync
 
 TEAM = "Garden"
@@ -150,7 +153,16 @@ class _ProviderSpy:
     def __init__(self, monkeypatch, devices):
         self.devices = devices
         self.calls = []
+        # (device name, bucket, key, body) for every PutObject, as the provider receives it.
+        self.puts = []
         real_client = boto3.client
+
+        def record_put(owner, params):
+            body = params.get("Body")
+            if hasattr(body, "read"):
+                body = body.read()
+                params["Body"] = body
+            self.puts.append((self._device_name(owner), params.get("Bucket"), params.get("Key"), body))
 
         def spying_client(*args, **kwargs):
             owner = None
@@ -165,6 +177,10 @@ class _ProviderSpy:
                 lambda model, params, **_: self.calls.append(
                     (self._device_name(owner), model.name, params.get("Bucket"))
                 ),
+            )
+            client.meta.events.register(
+                "before-parameter-build.s3.PutObject",
+                lambda params, **_: record_put(owner, params),
             )
             return client
 
@@ -184,6 +200,57 @@ class _ProviderSpy:
         assert window, f"expected provider traffic from {device_name}'s Hub"
         wrong = [c for c in window if c[0] != device_name]
         assert not wrong, f"provider calls not made by {device_name}'s Hub: {wrong}"
+
+
+class _NoteToSelfWrites:
+    """Compare each NoteToSelf write a Hub was asked for with what the provider received.
+
+    Records the plaintext each device's Hub receives in `upload_to_cloud` for
+    a NoteToSelf session, then finds the provider's PutObject for that key.
+    """
+
+    def __init__(self, monkeypatch, devices, spy):
+        self.spy = spy
+        self.submitted = []
+        for device in devices:
+            real_upload = device.backend.upload_to_cloud
+
+            def upload(session_hex, path, data, expected_etag=None, *, _real=real_upload, _device=device):
+                session = _device.backend._lookup_session(session_hex)
+                if session.team_name == "NoteToSelf":
+                    self.submitted.append(
+                        (_device, session.participant_id.hex(), session.team_id, session.berth_id,
+                         path, data, len(self.spy.puts))
+                    )
+                return _real(session_hex, path, data, expected_etag=expected_etag)
+
+            monkeypatch.setattr(device.backend, "upload_to_cloud", upload)
+
+    def assert_only_ciphertext_reached_the_provider(self):
+        """Every NoteToSelf sync write reached the provider encrypted under the shared key.
+
+        Returns the keys of other writes to the same bucket, which this check
+        does not cover (signals, for example), so the caller can name them.
+        """
+        from small_sea_hub.crypto import decrypt_epoch_payload, publication_context
+
+        assert self.submitted, "expected NoteToSelf sync writes"
+        matched = set()
+        buckets = set()
+        for device, participant_hex, team_id, berth_id, path, plaintext, start in self.submitted:
+            index, (_owner, bucket, _key, body) = next(
+                (i, put) for i, put in enumerate(self.spy.puts)
+                if i >= start and put[2] == path and i not in matched
+            )
+            matched.add(index)
+            buckets.add(bucket)
+            local_db = device_local_db_path(device.root, participant_hex)
+            assert decrypt_epoch_payload(
+                local_db, body, expected_context=publication_context(team_id, berth_id, path)
+            ) == plaintext, path
+        return sorted(
+            {put[2] for i, put in enumerate(self.spy.puts) if put[1] in buckets and i not in matched}
+        )
 
 
 def _git_head(git_dir):
@@ -314,10 +381,14 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
     With `b_watches_before_edit`, B's Hub runs a watcher pass at the end, which
     prepares and uploads B's sender-key distribution for A.
     """
+    # Every NoteToSelf session in this run is encrypted (#270), including
+    # B's first fetch through its Hub's bootstrap session in step 6.
+    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "encrypted")
     minio = minio_server_gen()
     a = _Device("A", tmp_path / "device-a", monkeypatch)
     b = _Device("B", tmp_path / "device-b", monkeypatch)
     spy = _ProviderSpy(monkeypatch, [a, b])
+    nts_writes = _NoteToSelfWrites(monkeypatch, [a, b], spy)
 
     # 1. Participant and MinIO-backed cloud account on A, through Manager.
     import small_sea_manager.provisioning as Provisioning
@@ -360,10 +431,14 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
 
     # 6. Identity join: B's request is couriered to A, A's welcome back to B.
     join_request = create_identity_join_request(b.root)
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     mark = spy.mark()
     anyio.run(functools.partial(bootstrap_existing_identity, b.root, welcome["welcome_bundle"], _http_client=b.http))
     spy.assert_only(mark, "B")
+    # B's first fetch, before B has storage credentials, recovered the team A
+    # created and published in steps 2-4, before B asked to join.
+    with closing(sqlite3.connect(note_to_self_sync_db_path(b.root, alice_hex))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM team WHERE name = ?", (TEAM,)).fetchone() == (1,)
 
     # 7. B enrolls its own credentials for the synced account.
     manager_b = TeamManager(b.root, alice_hex, _http_client=b.http)
@@ -414,6 +489,11 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
         mark = spy.mark()
         b.watcher_pass()
         spy.assert_only(mark, "B")
+
+    # Every NoteToSelf sync write so far, including A's admission push in step
+    # 6, reached MinIO only as ciphertext under the shared key. The bucket's
+    # one other object is the plaintext signal counter, outside #270's scope.
+    assert nts_writes.assert_only_ciphertext_reached_the_provider() == ["signals.yaml"]
 
     return SimpleNamespace(
         a=a, b=b, spy=spy, db_guard=db_guard, alice_hex=alice_hex,

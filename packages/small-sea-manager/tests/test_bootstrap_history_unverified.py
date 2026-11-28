@@ -133,6 +133,7 @@ def test_identity_bootstrap_refuses_note_to_self_ancestor_signed_by_unknown_key(
     welcome = anyio.run(
         TeamManager(root1, alice_hex).authorize_identity_join,
         join_request["join_request_artifact"],
+        join_request["auth_string"],
     )
 
     sync_dir = root1 / "Participants" / alice_hex / "NoteToSelf" / "Sync"

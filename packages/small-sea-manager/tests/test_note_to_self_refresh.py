@@ -214,10 +214,10 @@ def test_identity_join_retry_publishes_the_admission_an_earlier_call_did_not(
 
     monkeypatch.setattr(AsyncCodSync, "publish", fail)
     with pytest.raises(RuntimeError, match="publication failed"):
-        anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+        anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     monkeypatch.undo()
 
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
 
     anyio.run(functools.partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
     with sqlite3.connect(str(note_to_self_sync_db_path(root_b, alice_hex))) as conn:
@@ -245,6 +245,7 @@ def test_a_slow_publication_does_not_use_up_the_welcome_bundle_lifetime(
         functools.partial(
             manager_a.authorize_identity_join,
             join_request["join_request_artifact"],
+            join_request["auth_string"],
             expires_in_seconds=2,
         )
     )
@@ -369,7 +370,7 @@ def test_refresh_note_to_self_two_device_team_discovery(playground_dir, minio_se
 
     # --- Bootstrap device B ---
     join_request = create_identity_join_request(root_b)
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     # bootstrap_existing_identity uses the Hub bootstrap transport for S3
     from small_sea_manager.manager import bootstrap_existing_identity as _bootstrap
     anyio.run(functools.partial(_bootstrap, root_b, welcome["welcome_bundle"], _http_client=http_a))
@@ -458,7 +459,7 @@ def test_refresh_does_not_sync_device_local_state(playground_dir, minio_server_g
     anyio.run(manager_a.push_note_to_self)
 
     join_request = create_identity_join_request(root_b)
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     from small_sea_manager.manager import bootstrap_existing_identity as _bootstrap
     anyio.run(functools.partial(_bootstrap, root_b, welcome["welcome_bundle"], _http_client=http_a))
     _wire_device_b_credentials(root_b, alice_hex, minio)
@@ -577,7 +578,7 @@ def _diverge_two_devices(workspace, minio):
     shared_head = _note_to_self_repo(root_a, alice_hex).head()
 
     join_request = create_identity_join_request(root_b)
-    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"])
+    welcome = anyio.run(manager_a.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
     anyio.run(functools.partial(bootstrap_existing_identity, root_b, welcome["welcome_bundle"], _http_client=http_a))
     _wire_device_b_credentials(root_b, alice_hex, minio)
 

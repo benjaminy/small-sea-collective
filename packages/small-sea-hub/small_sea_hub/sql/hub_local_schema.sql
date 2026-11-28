@@ -34,7 +34,13 @@ CREATE TABLE IF NOT EXISTS bootstrap_session (
     url TEXT NOT NULL,
     bucket TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    -- Set when the session reads a NoteToSelf the Hub must decrypt: the
+    -- pending participant whose device-local key decrypts it, and the
+    -- publication context IDs from the welcome bundle.
+    participant_hex TEXT,
+    note_to_self_team_id BLOB,
+    note_to_self_berth_id BLOB
 );
 
 CREATE TABLE IF NOT EXISTS unknown_app_sighting (

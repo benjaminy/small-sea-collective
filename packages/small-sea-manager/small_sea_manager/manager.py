@@ -56,6 +56,13 @@ from small_sea_note_to_self.db import attached_note_to_self_connection
 
 _CORE_APP = "SmallSeaCollectiveCore"
 
+#: The mode of every NoteToSelf Hub session the Manager opens (#270).
+#: "encrypted" makes the Hub encrypt NoteToSelf with the participant's shared
+#: key, and makes identity bootstrap read through a decrypting Hub session.
+#: Still "passthrough" by default until encrypted bootstrap covers every
+#: provider; tests switch it per run.
+NOTE_TO_SELF_SESSION_MODE = "passthrough"
+
 #: Timeouts for the Manager's async Hub calls. Generous on reads and writes,
 #: because the Hub answers an upload or download only after the cloud
 #: provider behind it does.
@@ -227,6 +234,11 @@ async def bootstrap_existing_identity(root_dir, welcome_bundle_b64, hub_port=114
     fetch_repo = _AsyncRepo(sync_dir / ".git", sync_dir)
 
     remote = bundle.remote_descriptor
+    encrypted = NOTE_TO_SELF_SESSION_MODE == "encrypted"
+    if remote["protocol"] == "localfolder" and encrypted:
+        # The localfolder route reads the store directly, without the Hub,
+        # which is where decryption happens.
+        raise ValueError("Encrypted NoteToSelf bootstrap does not support localfolder remotes yet")
     if remote["protocol"] == "localfolder":
         try:
             store = AsyncLocalFolderStore(remote["url"])
@@ -243,12 +255,20 @@ async def bootstrap_existing_identity(root_dir, welcome_bundle_b64, hub_port=114
         async with httpx.AsyncClient(
             base_url=base_url, transport=transport, timeout=_HUB_TIMEOUT
         ) as http:
+            context = {}
+            if encrypted:
+                context = {
+                    "participant_hex": bundle.participant_hex,
+                    "note_to_self_team_id_hex": bundle.note_to_self_team_id_hex,
+                    "note_to_self_berth_id_hex": bundle.note_to_self_berth_id_hex,
+                }
             bootstrap_token = await _hub_client.create_bootstrap_session(
                 http,
                 protocol=remote["protocol"],
                 url=remote["url"],
                 bucket=remote["bucket"],
                 expires_at=bundle.expires_at,
+                **context,
             )
             store = AsyncBootstrapProxyStore(bootstrap_token, http)
             result = await _AsyncCodSync(fetch_repo, store).fetch()
@@ -334,12 +354,12 @@ class TeamManager:
         return self._pending.get((team, mode))
 
     def note_to_self_token_if_active(self) -> str | None:
-        """Return the confirmed NoteToSelf/passthrough session token, or None.
+        """Return the confirmed NoteToSelf session token, or None.
 
         Listing and deleting this participant's Hub sessions requires this
         session, per the Hub's #282 shortcut.
         """
-        return self._sessions.get(("NoteToSelf", "passthrough"))
+        return self._sessions.get(("NoteToSelf", NOTE_TO_SELF_SESSION_MODE))
 
     async def request_session(self, team: str, mode: str, client_name: str) -> None:
         """Ask the Hub for a session for (team, mode).
@@ -484,7 +504,7 @@ class TeamManager:
                 f"Unsupported identity bootstrap provider: {cloud['protocol']}"
             )
         async with self._hub_http() as http:
-            nts_session = await self._hub_session(http, "NoteToSelf", mode="passthrough")
+            nts_session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             session_info = await nts_session.session_info()
         berth_id = session_info["berth_id"]
         allocation = provisioning.get_berth_cloud_allocation_for_berth(
@@ -538,7 +558,7 @@ class TeamManager:
 
     async def _push_note_to_self_locked(self):
         async with self._hub_http() as http:
-            session = await self._hub_session(http, "NoteToSelf", mode="passthrough")
+            session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             berth_id, adopted = await self._ensure_note_to_self_adopted_count(session)
             provisioning._auto_allocate_berth_cloud_if_available(
                 self.root_dir, self.participant_hex, berth_id
@@ -590,7 +610,7 @@ class TeamManager:
         repo_dir = self._note_to_self_repo_dir()
         repo = _Repo(repo_dir / ".git", repo_dir)
         async with self._hub_http() as http:
-            session = await self._hub_session(http, "NoteToSelf", mode="passthrough")
+            session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             berth_id, adopted = await self._ensure_note_to_self_adopted_count(session)
             store = AsyncSmallSeaStore(session.token, http)
             # Snapshot the berth counter BEFORE the fetch so the adopted baseline
@@ -776,7 +796,7 @@ class TeamManager:
         grants = []
         if self.note_to_self_token_if_active() is not None:
             async with self._hub_http() as http:
-                session = await self._hub_session(http, "NoteToSelf", mode="passthrough")
+                session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
                 grants = await session.list_granted_apps()
         for grant in grants:
             if grant["team_name"] != team_name:
@@ -849,13 +869,32 @@ class TeamManager:
             mode_plan=provisioning.mode_plan_for_preset(role),
         )
 
-    async def authorize_identity_join(self, join_request_artifact_b64, *, expires_in_seconds=600):
-        """Admit a new device into this participant's NoteToSelf identity."""
+    def identity_join_auth_string(self, join_request_artifact_b64):
+        """The auth string to show the person before they authorize a join request."""
+        return provisioning.identity_join_auth_string(join_request_artifact_b64)
+
+    async def authorize_identity_join(
+        self, join_request_artifact_b64, confirmed_auth_string, *, expires_in_seconds=600
+    ):
+        """Admit a new device into this participant's NoteToSelf identity.
+
+        `confirmed_auth_string` is the string the person confirmed matches the
+        one the joining device shows. Nothing is recorded, published or issued
+        unless it is this request's own auth string.
+        """
+        provisioning.require_confirmed_identity_join(
+            join_request_artifact_b64, confirmed_auth_string
+        )
         # Checked here because the bundle is issued only after the admission
         # is recorded and published.
         if expires_in_seconds <= 0:
             raise ValueError("expires_in_seconds must be positive")
         remote_descriptor = await self._note_to_self_remote_descriptor()
+        if remote_descriptor["protocol"] == "localfolder" and NOTE_TO_SELF_SESSION_MODE == "encrypted":
+            # Refused before admission changes anything: the localfolder
+            # admission push and the joining device's first fetch both go
+            # around the Hub, which is where NoteToSelf is encrypted.
+            raise ValueError("Encrypted NoteToSelf bootstrap does not support localfolder remotes yet")
         await provisioning.admit_identity_join_device(
             self.root_dir,
             self.participant_hex,
@@ -952,7 +991,7 @@ class TeamManager:
         per-row clear or the prune call failed.
         """
         async with self._hub_http() as http:
-            session = await self._hub_session(http, "NoteToSelf", mode="passthrough")
+            session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             snapshot = await session.app_sightings()
             prompts = []
             cleanup_failures = 0
@@ -1079,7 +1118,7 @@ class TeamManager:
         # NoteToSelf session to access /cloud_proxy for the inviter's bucket.
         # The acceptor doesn't have a team session yet — NoteToSelf provides auth.
         async with self._hub_http() as http:
-            nts_session = await self._hub_session(http, "NoteToSelf", mode="passthrough")
+            nts_session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             proxy_store = AsyncExplicitProxyStore(
                 nts_session.token,
                 inviter_cloud["protocol"],
