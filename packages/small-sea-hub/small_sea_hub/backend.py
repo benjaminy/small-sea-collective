@@ -46,6 +46,8 @@ from small_sea_hub.crypto import (ExpectedPublisherUnavailableExn,
                                   OwnershipProjectionAbsentExn,
                                   commit_encrypted_upload,
                                   decrypt_group_payload,
+                                  decrypt_epoch_payload,
+                                  encrypt_epoch_payload,
                                   prepare_encrypted_upload,
                                   publication_context)
 from small_sea_note_to_self.bootstrap_status import (
@@ -53,7 +55,7 @@ from small_sea_note_to_self.bootstrap_status import (
     assert_identity_bootstrap_trusted,
 )
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
-from small_sea_note_to_self.db import attached_note_to_self_connection
+from small_sea_note_to_self.db import attached_note_to_self_connection, device_local_db_path
 from small_sea_manager.provisioning import ensure_signing_is_set_up
 from cod_sync.work_context import (
     FRAMEWORK_PURPOSES, WorkContextError, context_from_commit_bytes, purpose_app,
@@ -1567,14 +1569,19 @@ class SmallSeaBackend:
         cloud = self._resolve_berth_cloud_or_raise(ss_session)
         self._require_own_storage_announcement(ss_session, cloud)
         adapter = self._make_materialized_storage_adapter(ss_session, cloud)
-        if ss_session.mode == "encrypted":
+        next_sender_key = None
+        if ss_session.mode == "encrypted" and ss_session.team_name == "NoteToSelf":
+            data = encrypt_epoch_payload(
+                self._device_local_db_path(ss_session),
+                data,
+                publication_context(ss_session.team_id, ss_session.berth_id, path),
+            )
+        elif ss_session.mode == "encrypted":
             next_sender_key, data = prepare_encrypted_upload(
                 ss_session,
                 data,
                 publication_context(ss_session.team_id, ss_session.berth_id, path),
             )
-        else:
-            next_sender_key = None
         if expected_etag is not None:
             result = adapter.upload_if_match(path, data, expected_etag)
         else:
@@ -1998,7 +2005,19 @@ class SmallSeaBackend:
         ]
 
     def _accept_publication(self, ss_session, data, path, expected_publisher):
-        """Open one downloaded object under this session's publication contract."""
+        """Open one downloaded object under this session's publication contract.
+
+        NoteToSelf objects use the participant's shared key, which names no
+        publishing device, so `expected_publisher` does not apply to them.
+        """
+        if ss_session.team_name == "NoteToSelf":
+            return decrypt_epoch_payload(
+                self._device_local_db_path(ss_session),
+                data,
+                expected_context=publication_context(
+                    ss_session.team_id, ss_session.berth_id, path
+                ),
+            )
         return decrypt_group_payload(
             ss_session,
             data,
@@ -2008,6 +2027,9 @@ class SmallSeaBackend:
             expected_publisher=expected_publisher,
             device_ownership=self._device_ownership_by_key_id(ss_session),
         )
+
+    def _device_local_db_path(self, ss_session: SmallSeaSession):
+        return device_local_db_path(self.root_dir, ss_session.participant_id.hex())
 
     def _own_expected_publisher(self, ss_session: SmallSeaSession) -> bytes:
         teammate_id = self._self_teammate_id_for_session(ss_session)

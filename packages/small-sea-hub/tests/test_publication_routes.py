@@ -404,34 +404,64 @@ def test_a_contradicted_association_still_prevents_acceptance(routed):
     assert response.json()["reason"] == "unexpected_publisher"
 
 
-def test_note_to_self_keeps_its_separate_passthrough_contract(routed):
-    """NoteToSelf stays raw transport here, and says so rather than pretending.
+# --- NoteToSelf (#270) ---
 
-    It has no `team_device` projection and no group sender key, so it is not an
-    ordinary encrypted team. Adding that lifecycle is separate scope; what this
-    branch owes is that the absence is a named outcome and never a silent
-    downgrade of an encrypted read.
-    """
+
+def test_note_to_self_reaches_storage_only_as_ciphertext(routed):
+    """An encrypted NoteToSelf session encrypts under the participant's shared key."""
     env = routed
-    passthrough = open_session(
-        env, "Alice", team_name="NoteToSelf", mode="passthrough"
-    )
+    token = open_session(env, "Alice", team_name="NoteToSelf", mode="encrypted")
+    secret = b"Alice's team list: ProjectX"
+    assert put(env, token, OBJECT_PATH, secret).status_code == 200
+
+    stored = env.stored[OBJECT_PATH]
+    assert b"ProjectX" not in stored
+    assert json.loads(stored)["format"] == "small-sea/epoch-publication/1"
+    response = get(env, token, "/cloud_file", path=OBJECT_PATH)
+    assert response.status_code == 200
+    assert response.content == secret
+
+
+def test_note_to_self_refuses_an_object_moved_to_another_path(routed):
+    env = routed
+    token = open_session(env, "Alice", team_name="NoteToSelf", mode="encrypted")
+    assert put(env, token, OBJECT_PATH, b"Alice's object").status_code == 200
+
+    env.stored[OTHER_PATH] = env.stored[OBJECT_PATH]
+    response = get(env, token, "/cloud_file", path=OTHER_PATH)
+
+    assert response.status_code == 502
+    assert response.json()["reason"] == "context_mismatch"
+    assert "data" not in response.json()
+    # The control: the path it was published for still reads it.
+    assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
+
+
+def test_note_to_self_refuses_passthrough_bytes_through_an_encrypted_session(routed):
+    """Raw bytes are refused, not quietly handed back as if decrypted."""
+    env = routed
+    passthrough = open_session(env, "Alice", team_name="NoteToSelf", mode="passthrough")
     assert put(env, passthrough, OBJECT_PATH, b"raw bytes").status_code == 200
-    response = get(env, passthrough, "/cloud_file", path=OBJECT_PATH)
-    assert response.content == b"raw bytes"
 
-    # There is no ownership projection to consult, which the Hub reports as its
-    # own outcome rather than as an empty mapping that would wave reads through.
     encrypted = open_session(env, "Alice", team_name="NoteToSelf", mode="encrypted")
-    session = env.backend._lookup_session(encrypted)
-    assert env.backend._device_ownership_by_key_id(session) is None
-
-    # Reading the passthrough bytes through an encrypted session is refused, not
-    # quietly handed back raw.
     refused = get(env, encrypted, "/cloud_file", path=OBJECT_PATH)
+
     assert refused.status_code == 502
     assert refused.json()["reason"] == "unreadable_envelope"
     assert "data" not in refused.json()
+
+
+def test_note_to_self_without_a_key_refuses_to_publish(routed):
+    env = routed
+    token = open_session(env, "Alice", team_name="NoteToSelf", mode="encrypted")
+    with sqlite3.connect(device_local_db_path(env.root, env.alice)) as conn:
+        conn.execute("DELETE FROM note_to_self_epoch_key")
+
+    response = put(env, token, OBJECT_PATH, b"Alice's object")
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "epoch_key_unavailable"
+    assert OBJECT_PATH not in env.stored
 
 
 def _record_ownership(core_db, device_key_id, teammate_id):

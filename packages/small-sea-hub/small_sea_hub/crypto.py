@@ -1,11 +1,14 @@
 import json
+import os
 from dataclasses import replace
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cuttlefish.group import (_advance_chain_key, _derive_message_key, ContextMismatch,
                               GroupMessage, InvalidIteration, SenderHeaderMismatch, group_decrypt,
                               group_encrypt)
 from small_sea_note_to_self.db import device_local_db_path
+from small_sea_note_to_self.epoch_keys import load_current_epoch_key, load_epoch_key
 from small_sea_note_to_self.sender_keys import (
     load_peer_sender_key,
     load_team_sender_key,
@@ -41,6 +44,16 @@ class SenderKeyUnavailableExn(PublicationPendingExn):
     """
 
     error_code = "sender_key_unavailable"
+
+
+class EpochKeyUnavailableExn(PublicationPendingExn):
+    """This device holds no NoteToSelf key with the id a payload names.
+
+    On a device that has the participant's keys, this means the payload was
+    encrypted under a key this device never received.
+    """
+
+    error_code = "epoch_key_unavailable"
 
 
 class OwnershipProjectionAbsentExn(PublicationPendingExn):
@@ -225,6 +238,73 @@ def commit_encrypted_upload(ss_session, next_sender_key) -> None:
         ss_session.participant_path.parent.parent, ss_session.participant_id.hex()
     )
     save_team_sender_key(user_db_path, ss_session.team_id, next_sender_key)
+
+
+EPOCH_ENVELOPE_FORMAT = "small-sea/epoch-publication/1"
+
+
+def _epoch_associated_data(key_id: bytes, context: bytes) -> bytes:
+    return json.dumps(
+        [EPOCH_ENVELOPE_FORMAT, key_id.hex(), context.hex()], separators=(",", ":")
+    ).encode("utf-8")
+
+
+def encrypt_epoch_payload(local_db_path, plaintext: bytes, context: bytes) -> bytes:
+    """Encrypt one publication under the participant's current NoteToSelf key.
+
+    The key is shared by all the participant's devices and does not ratchet, so
+    any of them can read every publication made under it. Authorship is not
+    checked here; signed Git history carries that.
+    """
+    current = load_current_epoch_key(local_db_path)
+    if current is None:
+        raise EpochKeyUnavailableExn("This device holds no NoteToSelf key")
+    key_id, key = current
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, _epoch_associated_data(key_id, context))
+    return json.dumps(
+        {
+            "format": EPOCH_ENVELOPE_FORMAT,
+            "key_id": key_id.hex(),
+            "context": context.hex(),
+            "nonce": nonce.hex(),
+            "ciphertext": ciphertext.hex(),
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+
+
+def decrypt_epoch_payload(local_db_path, payload: bytes, *, expected_context: bytes) -> bytes:
+    """Open one NoteToSelf publication, or refuse it."""
+    try:
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Envelope is not a JSON object")
+        if data.get("format") != EPOCH_ENVELOPE_FORMAT:
+            raise ValueError(f"Unsupported publication format: {data.get('format')!r}")
+        key_id = bytes.fromhex(data["key_id"])
+        context = bytes.fromhex(data["context"])
+        nonce = bytes.fromhex(data["nonce"])
+        ciphertext = bytes.fromhex(data["ciphertext"])
+    except Exception as exn:
+        raise PublicationNotAuthenticExn(
+            "unreadable_envelope", f"Not a readable publication envelope: {exn}"
+        ) from exn
+    # The context also goes into the associated data below; checking it first
+    # only names the refusal.
+    if context != expected_context:
+        raise PublicationNotAuthenticExn(
+            "context_mismatch", "Publication was made for another object"
+        )
+    key = load_epoch_key(local_db_path, key_id)
+    if key is None:
+        raise EpochKeyUnavailableExn(f"No NoteToSelf key with id {key_id.hex()}")
+    try:
+        return AESGCM(key).decrypt(nonce, ciphertext, _epoch_associated_data(key_id, expected_context))
+    except InvalidTag as exn:
+        raise PublicationNotAuthenticExn(
+            "ciphertext_invalid", "Publication ciphertext failed authenticated decryption"
+        ) from exn
 
 
 def _require_expected_publisher(

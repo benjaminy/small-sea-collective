@@ -133,6 +133,7 @@ from small_sea_manager.constitution_projection import (
     record_workhorse_delegation,
     record_teammate_removal,
 )
+from small_sea_note_to_self.epoch_keys import generate_epoch_key, save_epoch_key
 from small_sea_note_to_self.ids import uuid7
 from small_sea_note_to_self.sender_keys import (
     deserialize_distribution_message,
@@ -2223,6 +2224,9 @@ def _initialize_user_db(root_dir, ident, nickname, device_label):
         _note_to_self_device_signing_key_path(root_dir, ident.hex(), device_id),
         signing_private_key_bytes,
     )
+    # Created before the first publication, so every NoteToSelf object can be
+    # encrypted under it. Stored raw, like the device secrets above.
+    save_epoch_key(local_db_path, generate_epoch_key())
 
     repo_dir = root_dir / "Participants" / ident.hex() / "NoteToSelf" / "Sync"
     nts_repo = _Repo.init(repo_dir / ".git").with_work_tree(repo_dir)

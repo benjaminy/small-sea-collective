@@ -113,3 +113,14 @@ The capstone can supply Alice's decision explicitly in the test while the Manage
 ## Log
 
 - 2026-11-27: notes started. Read `issue_welcome_bundle` and `WelcomeBundle`; no code changed.
+- 2026-11-28: increment 1 (sketch steps 1 and 2, Hub side only).
+  - Device-local table `note_to_self_epoch_key` (schema 15 -> 16, migration keeps data); helpers in `small_sea_note_to_self/epoch_keys.py`.
+  - Envelope `small-sea/epoch-publication/1` in `small_sea_hub/crypto.py`: AES-GCM, random 12-byte nonce, associated data = format, key id, publication context.
+    Answers the envelope question for now: a separate simple envelope, with a key id so rotation can add keys later.
+    The context also sits in the envelope, only to name a `context_mismatch` refusal; the associated data enforces it.
+  - Hub: an encrypted NoteToSelf session encrypts uploads and decrypts reads (`upload_to_cloud`, `_accept_publication`, so candidate inspection too) with the participant's current key.
+    No publisher check: the key names no device; signed Git history carries authorship.
+  - `create_new_participant` stores a key before the first publication.
+  - Not yet: the Manager still opens NoteToSelf sessions as passthrough, so nothing uses this outside micro tests.
+    Existing developer participants upgraded to schema 16 have no key; encrypted publishes refuse with `epoch_key_unavailable`.
+  - Found: B's bootstrap reads use unsigned S3 requests (`bootstrap_cloud_file`), so the NoteToSelf bucket is publicly readable today.

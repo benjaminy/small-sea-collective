@@ -209,3 +209,13 @@ CREATE TABLE IF NOT EXISTS team_spine_origin (
     team_id BLOB PRIMARY KEY,
     origin TEXT NOT NULL
 );
+
+-- Symmetric keys that encrypt this participant's NoteToSelf publications.
+-- Every device of the participant holds the same keys, so a newly linked
+-- device can read history published before it joined.
+-- The newest row is the key for new publications.
+CREATE TABLE IF NOT EXISTS note_to_self_epoch_key (
+    key_id BLOB PRIMARY KEY,
+    key BLOB NOT NULL,
+    created_at TEXT NOT NULL
+);

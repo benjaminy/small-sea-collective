@@ -1,0 +1,91 @@
+"""Micro tests for the NoteToSelf epoch-key envelope (#270).
+
+Each test holds the key fixed and changes one thing, so a refusal comes from
+the publication context or the key id, never from a different key.
+"""
+
+import json
+
+import pytest
+from small_sea_hub.crypto import (
+    EpochKeyUnavailableExn,
+    PublicationNotAuthenticExn,
+    decrypt_epoch_payload,
+    encrypt_epoch_payload,
+    publication_context,
+)
+from small_sea_note_to_self.db import initialize_device_local_db
+from small_sea_note_to_self.epoch_keys import generate_epoch_key, save_epoch_key
+
+TEAM = b"t" * 16
+BERTH = b"b" * 16
+OTHER_BERTH = b"o" * 16
+PATH = "chains/latest-link.yaml"
+
+
+@pytest.fixture()
+def key():
+    return generate_epoch_key()
+
+
+def _device(tmp_path, name, key=None):
+    db = tmp_path / name / "device_local.db"
+    initialize_device_local_db(db)
+    if key is not None:
+        save_epoch_key(db, key)
+    return db
+
+
+def test_another_device_with_the_same_key_reads_a_publication(tmp_path, key):
+    a = _device(tmp_path, "a", key)
+    b = _device(tmp_path, "b", key)
+    context = publication_context(TEAM, BERTH, PATH)
+
+    payload = encrypt_epoch_payload(a, b"Alice's teams", context)
+
+    assert decrypt_epoch_payload(b, payload, expected_context=context) == b"Alice's teams"
+
+
+def test_a_device_without_the_key_is_pending_not_refused(tmp_path, key):
+    a = _device(tmp_path, "a", key)
+    stranger = _device(tmp_path, "stranger", generate_epoch_key())
+    context = publication_context(TEAM, BERTH, PATH)
+    payload = encrypt_epoch_payload(a, b"Alice's teams", context)
+
+    with pytest.raises(EpochKeyUnavailableExn):
+        decrypt_epoch_payload(stranger, payload, expected_context=context)
+
+
+def test_a_publication_does_not_move_to_another_berth(tmp_path, key):
+    a = _device(tmp_path, "a", key)
+    payload = encrypt_epoch_payload(a, b"Alice's teams", publication_context(TEAM, BERTH, PATH))
+
+    with pytest.raises(PublicationNotAuthenticExn) as refused:
+        decrypt_epoch_payload(a, payload, expected_context=publication_context(TEAM, OTHER_BERTH, PATH))
+    assert refused.value.reason == "context_mismatch"
+
+
+def test_rewriting_the_envelope_context_does_not_move_a_publication(tmp_path, key):
+    """The context field only names the refusal; the associated data enforces it."""
+    a = _device(tmp_path, "a", key)
+    payload = encrypt_epoch_payload(a, b"Alice's teams", publication_context(TEAM, BERTH, PATH))
+    other = publication_context(TEAM, BERTH, "chains/other-link.yaml")
+    envelope = json.loads(payload)
+    envelope["context"] = other.hex()
+
+    with pytest.raises(PublicationNotAuthenticExn) as refused:
+        decrypt_epoch_payload(a, json.dumps(envelope).encode(), expected_context=other)
+    assert refused.value.reason == "ciphertext_invalid"
+
+
+def test_a_publication_names_the_key_that_encrypted_it(tmp_path, key):
+    """After a later key is added, older publications still read under theirs."""
+    a = _device(tmp_path, "a", key)
+    context = publication_context(TEAM, BERTH, PATH)
+    old = encrypt_epoch_payload(a, b"before", context)
+    save_epoch_key(a, generate_epoch_key())
+    new = encrypt_epoch_payload(a, b"after", context)
+
+    assert json.loads(old)["key_id"] != json.loads(new)["key_id"]
+    assert decrypt_epoch_payload(a, old, expected_context=context) == b"before"
+    assert decrypt_epoch_payload(a, new, expected_context=context) == b"after"
