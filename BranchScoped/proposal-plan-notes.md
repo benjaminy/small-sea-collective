@@ -5,8 +5,9 @@ Messy on purpose; delete before merging to main.
 
 ## Goal
 
-Can we demo two people, each with two devices, each person on their own real cloud storage account, with real ntfy?
+Can Alice and Bob collaborate when each controls their own storage and neither gives the other an account credential?
 
+The finish line is a demo with two people, each with two devices, each person on their own real cloud storage account, with real ntfy.
 Crypto holes are lower priority for this branch.
 We are not yet worried about real private data.
 The aim is to find and remove the infrastructure cheats that only work because every test shares one local MinIO.
@@ -19,6 +20,9 @@ The aim is to find and remove the infrastructure cheats that only work because e
   - `_download_peer_file`: teammate reads, including `signals.yaml`;
   - `proxy_cloud_file`: invitation acceptance, before any peer relationship exists;
   - `bootstrap_cloud_file`: a new device's first fetch (#270).
+- **The S3 adapter hides which step failed.**
+  `materialize` reports `failed` for any `ClientError` from `ensure_bucket_public`.
+  A refused bucket creation and a refused public-read policy look the same.
 - **Dropbox peer reads assume one shared account.**
   `_download_peer_file` and `proxy_cloud_file` read a teammate's Dropbox objects with the *reader's* own token and the writer's folder prefix.
   That works only if both people use the same Dropbox account.
@@ -30,11 +34,28 @@ The aim is to find and remove the infrastructure cheats that only work because e
 - **No test has put two people on two accounts.**
   The scenarios start one temporary MinIO.
   The sandbox can run several MinIO servers and accounts, but the README describes one shared store, and I have not checked what its flows actually use.
+- **Each publication writes a new bundle name.**
+  `latest-link.yaml` stays at a fixed path and names the newest bundle.
+  So access to one object can't reach the next change; a reader needs access to the whole folder or prefix.
+- **The three readers learn where to look in different ways.**
+  - A new device learns its location from the welcome bundle.
+  - An invitee learns the inviter's location from the invitation.
+  - A teammate learns a location from a storage announcement, but has to read the repository containing that announcement first, so an announcement can't be the first pointer.
+  The reads can share Hub download code, but each needs its own answer for how the reader got the location and whatever access it needs.
+- **Credentials are per device; account descriptions are not.**
+  The shared `cloud_storage` row reaches every device through NoteToSelf, but each device's `cloud_storage_credential` row starts empty until someone connects credentials there (Manager spec, "Cloud storage accounts").
+  A bootstrapped device that never writes leaves that half untested.
 - **ntfy assumes teammates share one ntfy server.**
   The topic is `ss-<berth_id>`, so every member of a team berth publishes to and listens on the same topic name.
   Each Hub publishes to and subscribes at the URL in its own participant's `notification_service` row.
   Nothing tells a teammate which server another member uses.
   If two people configure different servers, they never hear each other.
+- **A change that arrives doesn't prove ntfy worked.**
+  The Hub also polls on `watcher_interval`.
+  On a push, the receiving Hub logs `ntfy push received on ss-…, running watcher pass` at debug level.
+- **Only S3 has a peer read that doesn't need a shared account.**
+  So for now, "Bob on a different provider" means two S3-compatible providers.
+  Anything else needs adapter work first.
 - **#9 is related, but it addresses a different question.**
   It proposes moving peer reads into the adapter classes, but it keeps anonymous reads as the model.
   It also predates `bootstrap_cloud_file`.
@@ -48,40 +69,52 @@ The aim is to find and remove the infrastructure cheats that only work because e
 - **ntfy.sh:** anyone can publish to and subscribe to a topic whose name they know, with no account.
   That's enough for a demo.
 
+## How to judge a read model
+
+Suppose Bob has Alice's invitation, Alice publishes another change, and then her devices go offline.
+Can Bob use only what he already has to fetch the current `latest-link.yaml` and the newly named bundle it points to?
+
+This test separates a stable folder URL from a link to one object, and it makes expiry concrete.
+Candidates, all compatible with ciphertext-only storage:
+- keeping anonymous S3 reads, on providers that allow them;
+- a per-provider public folder URL;
+- folder share links that the owner's Hub creates;
+- presigned URLs, though they are per object and expire, so they probably fail this test.
+
 ## Sketch (not decided)
 
-1. **Run the experiment before designing anything.**
-   Use two real accounts, one per person, with two devices per person, and ntfy.sh.
-   Run the flows we already have: create a team, invite, accept, sync in both directions, then admit a second device for each person.
-   Record which step fails and how.
-   I expect the first failure at bucket creation or at the first cross-person read.
-2. **Then pick a cross-person read model.**
-   Options, all compatible with ciphertext-only storage:
-   - a per-provider public URL that the owner publishes in their storage announcement;
-   - share links that the owner's Hub creates and publishes;
-   - presigned URLs, although their expiry would force regular reissue;
-   - keeping anonymous S3 reads, but only on providers that allow them.
-   Bootstrap and invitation acceptance need the same answer, since they read before any peer relationship exists.
-3. **Decide how teammates agree on an ntfy server.**
+1. **First milestone: two people, one device each, two accounts on one real provider.**
+   Alice invites Bob; then each makes a change that the other reads.
+   This covers both directions, including the case where Alice can publish an invitation but can't read Bob's reply.
+   Both use ntfy.sh, with `watcher_interval` set long or the debug log watched, and we record whether a push triggered the receiving Hub's fetch.
+   Record each failing operation with the provider's actual error, especially whether bucket creation or the public-read policy failed.
+2. **Pick a read model** using the test above.
+   Answer separately for bootstrap, invitation acceptance and teammate reads, since each reader gets its location differently.
+3. **Second milestone: second devices.**
+   Give each second device a fresh installation directory and its own Hub on a scratch port.
+   Alice's second device bootstraps, has Alice's storage credentials connected there, and publishes a change that Bob's second device reads.
+4. **Put Bob on a different S3-compatible provider.**
+   This is the run most likely to show whether Alice's choice of storage is really hers to make.
+5. **Decide how teammates agree on an ntfy server.**
    For example, a team-level setting, or a server URL in each member's announcement.
-4. **Give the sandbox a real-provider mode** that takes credentials instead of starting MinIO.
-5. **If the read model is share links, add Nextcloud as a local test provider beside MinIO.**
-   MinIO only imitates S3, the one place where anonymous reads happen to work.
-   Nextcloud shares through public links that need no account on the server, which is close to how Dropbox and Google Drive share, and neither of those runs locally.
-   It speaks WebDAV, not S3, so it would also expose code that quietly assumes S3.
-   Hosted Nextcloud providers exist, so it's a plausible provider for ordinary people too.
-   Costs:
-   - a new Hub WebDAV adapter;
-   - Docker as a test prerequisite;
-   - slower fixtures than MinIO's single binary.
-   Check first that Nextcloud honors `If-Match` and create-only-if-absent writes, which the `latest-link.yaml` check-and-set needs.
-   Local ntfy is already covered by the Hub test fixture (#254).
+
+## Deferred
+
+- **A real-provider mode for the sandbox** that takes credentials instead of starting MinIO.
+- **Nextcloud as a local test provider beside MinIO, if the read model is share links.**
+  MinIO only imitates S3, the one place where anonymous reads happen to work.
+  Nextcloud shares through public links that need no account on the server, which is close to how Dropbox and Google Drive share, and neither of those runs locally.
+  It speaks WebDAV, not S3, so it would also expose code that quietly assumes S3.
+  Hosted Nextcloud providers exist, so it's a plausible provider for ordinary people too.
+  Costs:
+  - a new Hub WebDAV adapter;
+  - Docker as a test prerequisite;
+  - slower fixtures than MinIO's single binary.
+  Check first that Nextcloud honors `If-Match` and create-only-if-absent writes, which the `latest-link.yaml` check-and-set needs.
+  Local ntfy is already covered by the Hub test fixture (#254).
 
 ## Open questions
 
 - Which providers can we get two accounts on?
-- Should a person be able to read their teammate's storage when the two use different providers?
-  The current design implies yes, since every member owns their own storage.
-- Do we need the experiment to cover Dropbox or Google Drive, or is S3-compatible storage enough for the first demo?
-- How will we run four devices?
-  Separate machines, or separate installation directories on one machine with the Hubs on scratch ports?
+- Do Dropbox or Google Drive matter for the first demo, or is S3-compatible storage enough?
+- Where do the four devices run: separate machines, or separate installation directories on one machine?
