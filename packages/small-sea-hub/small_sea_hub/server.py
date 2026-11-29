@@ -18,6 +18,7 @@ from fastapi.templating import Jinja2Templates
 from small_sea_manager import admission_events as AdmissionEvents
 import small_sea_manager.provisioning as Provisioning
 from small_sea_hub.backend import (
+    NoteToSelfPlaintextWriteExn,
     SmallSeaAppBootstrapRequiredExn,
     SmallSeaBackend,
     SmallSeaNotFoundExn,
@@ -1211,6 +1212,11 @@ async def upload_to_cloud(
         return _cloud_storage_required_response(exn)
     except PublicationPendingExn as exn:
         return _publication_failure_response(exn)
+    except NoteToSelfPlaintextWriteExn as exn:
+        return JSONResponse(
+            status_code=403,
+            content={"error": "note_to_self_requires_encryption", "detail": str(exn)},
+        )
     if not ok:
         if getattr(msg, "cas_conflict", False):
             return JSONResponse(

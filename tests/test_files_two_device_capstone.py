@@ -46,7 +46,6 @@ from fastapi.testclient import TestClient
 from cod_sync.git import signing_git_env
 from cod_sync.repo import Repo
 import small_sea_hub.backend as SmallSea
-import small_sea_manager.manager as manager_module
 from small_sea_manager.manager import (
     TeamManager,
     bootstrap_existing_identity,
@@ -381,9 +380,6 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
     With `b_watches_before_edit`, B's Hub runs a watcher pass at the end, which
     prepares and uploads B's sender-key distribution for A.
     """
-    # Every NoteToSelf session in this run is encrypted (#270), including
-    # B's first fetch through its Hub's bootstrap session in step 6.
-    monkeypatch.setattr(manager_module, "NOTE_TO_SELF_SESSION_MODE", "encrypted")
     minio = minio_server_gen()
     a = _Device("A", tmp_path / "device-a", monkeypatch)
     b = _Device("B", tmp_path / "device-b", monkeypatch)

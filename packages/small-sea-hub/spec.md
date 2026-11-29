@@ -531,14 +531,27 @@ Do not describe transport success on any of them as authenticated publication.
 
 | Route | Contract | Who validates the contents |
 |---|---|---|
-| Any passthrough-mode own/peer/inspection read | Raw bytes, including NoteToSelf's existing use | The accepting app |
+| Any passthrough-mode own/peer/inspection read | Raw bytes. For NoteToSelf these are the encrypted envelopes, since the Hub writes nothing else there | The accepting app |
 | `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | Manager's `decrypt_invitation_bootstrap_payload`, using the invitation token's sender key. It has no team session and no Core, so it cannot check an expected context or device ownership — bootstrap trust is #262 |
-| `GET /bootstrap/cloud_file` | Descriptor- and token-bound bootstrap transport | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
+| `GET /bootstrap/cloud_file` with a descriptor-bound token | Raw bytes from the bound location | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
 | Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check. Its expected-source binding and prekey-consumption ordering are known gaps |
 | Notification signals | Hints, not authenticated object bodies | — |
 
-NoteToSelf has no `team_device` projection and no group sender key, so it is not an ordinary encrypted team; adding that lifecycle is separate work.
-An encrypted-mode read of NoteToSelf bytes is refused rather than silently downgraded to passthrough.
+A bootstrap token bound to a pending identity join is not raw transport: the Hub decrypts through it as described under [NoteToSelf](#notetoself).
+
+### NoteToSelf
+
+NoteToSelf has no `team_device` projection and no group sender key, so it does not use the Sender Keys described above (#270).
+Instead, all of a participant's devices share one NoteToSelf key, which does not ratchet.
+The key lives in each device's device-local database; a new device receives it in the signed welcome bundle when it joins.
+
+- **Writes.** An encrypted session's upload is sealed with AES-GCM under the current key, in an envelope with `"format": "small-sea/epoch-publication/1"`. The envelope names the key and carries the same publication context as above, which is also the associated data. A device with no key gets 409 `epoch_key_unavailable` and nothing is written.
+- **Passthrough writes are refused.** A passthrough session's NoteToSelf upload gets 403 `note_to_self_requires_encryption` before the Hub touches storage, so NoteToSelf objects reach the provider only as ciphertext.
+- **Reads.** An encrypted session's read opens the envelope with the key it names. Bytes that are not such an envelope, were made for another object, or fail decryption are refused with 502 `publication_not_authentic`, not handed back as plaintext. A key this device never received gives 409 `epoch_key_unavailable`.
+- **What a read proves.** Only that some holder of the participant's key published these bytes for this object. The key does not identify which device; signed Git history carries authorship.
+
+Signals and runtime artifacts are still outside this encryption.
+`signals.yaml` shows the provider the berth ID and an update counter, so the provider can see when the berth changes.
 
 ## HTTP API
 
@@ -756,6 +769,8 @@ Errors:
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_allocation_conflict" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "announcement_missing" }`
+- `409` with `{ "error": "epoch_key_unavailable" }` for an encrypted NoteToSelf session on a device with no NoteToSelf key
+- `403` with `{ "error": "note_to_self_requires_encryption" }` for a passthrough NoteToSelf session
 
 ---
 

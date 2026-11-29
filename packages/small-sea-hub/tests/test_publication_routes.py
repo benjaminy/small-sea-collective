@@ -437,11 +437,23 @@ def test_note_to_self_refuses_an_object_moved_to_another_path(routed):
     assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
 
 
-def test_note_to_self_refuses_passthrough_bytes_through_an_encrypted_session(routed):
-    """Raw bytes are refused, not quietly handed back as if decrypted."""
+def test_note_to_self_refuses_a_passthrough_write(routed):
+    """A passthrough session cannot put plaintext NoteToSelf bytes in storage."""
     env = routed
     passthrough = open_session(env, "Alice", team_name="NoteToSelf", mode="passthrough")
-    assert put(env, passthrough, OBJECT_PATH, b"raw bytes").status_code == 200
+
+    response = put(env, passthrough, OBJECT_PATH, b"raw bytes")
+
+    assert response.status_code == 403
+    assert response.json()["error"] == "note_to_self_requires_encryption"
+    assert OBJECT_PATH not in env.stored
+
+
+def test_note_to_self_refuses_plaintext_through_an_encrypted_session(routed):
+    """Raw bytes are refused, not quietly handed back as if decrypted."""
+    env = routed
+    # The Hub no longer writes these, but a provider can still hold them.
+    env.stored[OBJECT_PATH] = b"raw bytes"
 
     encrypted = open_session(env, "Alice", team_name="NoteToSelf", mode="encrypted")
     refused = get(env, encrypted, "/cloud_file", path=OBJECT_PATH)

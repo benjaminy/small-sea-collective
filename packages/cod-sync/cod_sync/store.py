@@ -449,6 +449,9 @@ class _HubStore:
             return PeerSenderKeyUnavailableError(f"{cloud_path}: {detail}")
         if resp.status_code == 409 and error_code in _OWNERSHIP_PREREQUISITES:
             return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
+        if resp.status_code == 409 and error_code == "epoch_key_unavailable":
+            # This device lacks the NoteToSelf key, so it can neither write nor read (#270).
+            return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
         if resp.status_code == 409 and error_code == "cas_conflict":
             return CasConflictError(f"{cloud_path}: {detail}")
         if error_code == "write_never_applied":

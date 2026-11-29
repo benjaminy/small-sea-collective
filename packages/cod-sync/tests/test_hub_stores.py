@@ -194,6 +194,7 @@ async def test_a_non_cas_409_from_own_storage_is_a_provider_failure():
     "device_ownership_unavailable",
     "device_ownership_ambiguous",
     "expected_publisher_unknown",
+    "epoch_key_unavailable",
 ])
 async def test_publication_prerequisites_survive_every_store(store_kind, reason):
     client = hub(answer(409, {"error": reason, "detail": "resolve evidence"}))
@@ -207,6 +208,15 @@ async def test_publication_prerequisites_survive_every_store(store_kind, reason)
         await store.get_latest_link()
     assert exc.value.reason == reason
     assert "resolve evidence" in str(exc.value)
+    assert not isinstance(exc.value, StoreProviderError)
+
+
+async def test_a_write_without_the_note_to_self_key_is_pending():
+    client = hub(answer(409, {"error": "epoch_key_unavailable", "detail": "no key"}))
+    store = SmallSeaStore("session", client)
+    with pytest.raises(PublicationPendingError) as exc:
+        await store.put_latest_link(b"bytes", expected_etag=None)
+    assert exc.value.reason == "epoch_key_unavailable"
     assert not isinstance(exc.value, StoreProviderError)
 
 

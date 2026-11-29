@@ -119,6 +119,14 @@ class SigningPurposeNotAllowedError(SmallSeaBackendExn):
     """The session's app cannot sign for the requested purpose."""
 
 
+class NoteToSelfPlaintextWriteExn(SmallSeaBackendExn):
+    """A passthrough session tried to write NoteToSelf bytes (#270).
+
+    NoteToSelf reaches the provider only as ciphertext, so the Hub refuses the
+    write before it touches storage.
+    """
+
+
 class SmallSeaAppBootstrapRequiredExn(SmallSeaBackendExn):
     def __init__(self, reason: str, app_name: str, team_name: str):
         self.reason = reason
@@ -1667,6 +1675,10 @@ class SmallSeaBackend:
 
     def upload_to_cloud(self, session_hex, path, data, expected_etag=None):
         ss_session = self._lookup_session(session_hex)
+        if ss_session.team_name == "NoteToSelf" and ss_session.mode != "encrypted":
+            raise NoteToSelfPlaintextWriteExn(
+                "NoteToSelf objects are written only through an encrypted session"
+            )
         cloud = self._resolve_berth_cloud_or_raise(ss_session)
         self._require_own_storage_announcement(ss_session, cloud)
         adapter = self._make_materialized_storage_adapter(ss_session, cloud)

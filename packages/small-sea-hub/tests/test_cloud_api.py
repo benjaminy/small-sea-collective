@@ -4,6 +4,7 @@
 # using FastAPI's TestClient (in-process, no subprocess needed for the hub).
 
 import base64
+import json
 import pathlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -158,7 +159,7 @@ def test_upload_and_download(test_env):
     playground_dir = test_env["playground_dir"]
 
     # 1. Open session
-    session_hex = _open_session(client)
+    session_hex = _open_session(client, mode="encrypted")
 
     # 2. Register MinIO cloud location with credentials
     storage_id = _register_cloud(test_env["backend"], session_hex, minio)
@@ -230,7 +231,8 @@ def test_upload_and_download(test_env):
     assert resp.content == new_content
 
     raw = _read_bucket_object(minio, bucket_name, "greeting.txt")
-    assert raw == new_content
+    assert new_content not in raw
+    assert json.loads(raw)["format"] == "small-sea/epoch-publication/1"
 
 
 def test_upload_cas_failure_returns_a_structured_conflict(test_env, monkeypatch):
@@ -724,7 +726,7 @@ def test_materialized_with_locator_rebuilds_before_storage_op(test_env, monkeypa
     backend = test_env["backend"]
     playground_dir = test_env["playground_dir"]
 
-    session_hex = _open_session(client)
+    session_hex = _open_session(client, mode="encrypted")
     storage_id = _register_cloud(backend, session_hex, test_env["minio"])
     ss_session = backend._lookup_session(session_hex)
     Provisioning.add_berth_cloud_allocation_by_berth_id(
@@ -747,7 +749,9 @@ def test_materialized_with_locator_rebuilds_before_storage_op(test_env, monkeypa
     )
 
     assert resp.status_code == 200
-    assert uploads == [("provider-final-locator", "locator.txt", b"hello")]
+    assert [(location, path) for location, path, _ in uploads] == [
+        ("provider-final-locator", "locator.txt")
+    ]
     allocation = Provisioning.get_berth_cloud_allocation_for_berth(
         playground_dir,
         ss_session.participant_id.hex(),

@@ -24,7 +24,7 @@ def _open_session(client):
             "app": "SmallSeaCollectiveCore",
             "team": "NoteToSelf",
             "client": "Smoke Tests",
-            "mode": "passthrough",
+            "mode": "encrypted",
         },
     )
     assert resp.status_code == 200

@@ -178,3 +178,12 @@ A Hub localfolder adapter, for Hub micro tests without MinIO, would be its own i
     These had passed only because A's Hub decrypted with A's own key; the pending-join binding now refuses that.
   - Tests that pinned a passthrough NoteToSelf session in the Manager's cache (UI, app sightings, known apps, Hub app bootstrap) pin an encrypted one.
   - Left in place: the explicit `"encrypted"` monkeypatches in the capstone and two identity bootstrap tests are now redundant with the default.
+- 2026-11-28: review fixes after the default switch.
+  - The Hub refuses a passthrough NoteToSelf upload with 403 `note_to_self_requires_encryption` before touching storage, so a session opened before the switch, or one asked for explicitly, cannot write plaintext.
+    Runtime artifacts (`upload_runtime_artifact`) and signals are separate paths and are not affected.
+    Five tests that wrote through passthrough NoteToSelf sessions now open encrypted ones: two in the Hub's `test_cloud_api.py`, Cod Sync's `test_smallsea_store.py`, the Manager's `test_cloud_roundtrip.py` and the root Hub smoke test.
+  - Cod Sync maps 409 `epoch_key_unavailable` to `PublicationPendingError` with that reason, instead of a generic provider failure.
+  - The capstone no longer forces encrypted mode, so its provider check also covers the default.
+    The two identity bootstrap tests keep their explicit modes.
+  - Hub spec: a NoteToSelf section under Encryption Layer, corrected raw-transport rows, and the two new `POST /cloud_file` errors.
+  - Signals and runtime artifacts stay outside #270 (decided with the reviewer); the disclosure goes in the issue.
