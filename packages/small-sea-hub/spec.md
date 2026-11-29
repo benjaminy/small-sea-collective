@@ -552,7 +552,7 @@ The key lives in each device's device-local database; a new device receives it i
 - **Passthrough writes are refused.** The Hub returns 403 `note_to_self_requires_encryption` before a passthrough NoteToSelf upload reaches storage.
 - **Reads.** An encrypted session's read opens the envelope with the key it names. Bytes that are not such an envelope, were made for another object, or fail decryption are refused with 502 `publication_not_authentic`, not handed back as plaintext. A key this device never received gives 409 `epoch_key_unavailable`.
 - **What a read proves.** A successful encrypted read shows that a holder of the shared key sealed those bytes for that team, berth and path.
-  An older envelope for the same object can still pass that check.
+  An older envelope for the same object can still pass that check; freshness is a separate concern (#265).
   Signed Git history identifies the author of a change.
 
 Signals and runtime artifacts are still outside this encryption.
