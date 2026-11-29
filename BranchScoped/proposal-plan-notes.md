@@ -31,7 +31,8 @@ The aim is to find and remove the infrastructure cheats that only work because e
   `_download_peer_file` and `proxy_cloud_file` raise for any protocol other than S3 and Dropbox.
 - **The bootstrap read supports only S3.**
   `bootstrap_cloud_file` raises for any other protocol.
-- **No test has put two people on two accounts.**
+- **Only local MinIO has put two people on two accounts.**
+  `Experiments/files_two_homes` gives each person a separate MinIO server, but Bob never pushed there, and both servers allow anonymous reads.
   The scenarios start one temporary MinIO.
   The sandbox can run several MinIO servers and accounts, but the README describes one shared store, and I have not checked what its flows actually use.
 - **Each publication writes a new bundle name.**

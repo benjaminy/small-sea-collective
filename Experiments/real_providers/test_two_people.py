@@ -29,6 +29,7 @@ import functools
 import json
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import time
@@ -192,14 +193,24 @@ def _hub_log_lines(root, needle):
     return [line for line in log.read_text().splitlines() if needle in line]
 
 
-def _wait_for_ntfy_push(root, before, timeout=30):
+def _wait_until(probe, timeout=30):
+    """Poll until probe() returns something truthy; return its last value."""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        lines = _hub_log_lines(root, NTFY_PUSH_LINE)
-        if len(lines) > before:
-            return lines[before:]
+    while True:
+        value = probe()
+        if value or time.monotonic() >= deadline:
+            return value
         time.sleep(0.5)
-    return []
+
+
+def _wait_for_ntfy_push(root, before):
+    return _wait_until(lambda: _hub_log_lines(root, NTFY_PUSH_LINE)[before:])
+
+
+def _device_local_rows(root, participant, sql, params=()):
+    path = provisioning.device_local_db_path(root, participant)
+    with sqlite3.connect(str(path)) as conn:
+        return conn.execute(sql, params).fetchall()
 
 
 def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch):
@@ -257,18 +268,16 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
 
         with report.step("bob creates his bucket") as entry:
             bob_token = _session(bob_http, "Bob", TEAM)
-            bob_berth = _allocate_berth(bob_root, bob, bob_http, bob_token, bob_cloud, entry)
+            _allocate_berth(bob_root, bob, bob_http, bob_token, bob_cloud, entry)
 
         with report.step("alice completes the admission and bob imports it"):
             completion = provisioning.complete_invitation_acceptance(alice_root, alice, TEAM, acceptance)
             assert bob_manager.import_admission_package(TEAM, completion["admission_package"])
 
-        with report.step("bob announces his storage"):
-            bob_manager.publish_teammate_berth_storage_announcement(
-                TEAM,
-                bob_berth,
-                provisioning.get_berth_cloud_allocation_for_berth(bob_root, bob, bob_berth),
-            )
+        with report.step("bob publishes his Files storage route") as entry:
+            entry["report"] = anyio.run(functools.partial(
+                bob_manager.reconcile_team_route, TEAM, app_name=sync.HUB_APP_NAME))
+            assert entry["report"]["route"] == "ready", entry["report"]
 
         alice_files = tmp_path / "alice-files"
         bob_files = tmp_path / "bob-files"
@@ -276,6 +285,8 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
         bob_checkout = tmp_path / "bob-checkout"
         files.init_files(alice_files, alice)
         files.init_files(bob_files, bob)
+
+        bob_pushes_before = len(_hub_log_lines(bob_root, NTFY_PUSH_LINE))
 
         with report.step("alice publishes a Files change"):
             monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "alice-files.toml"))
@@ -289,6 +300,11 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             files.publish(alice_files, alice, alice_context, "docs", alice_checkout,
                           message="alice's note", signer=alice_signer)
             anyio.run(functools.partial(sync.push_via_hub, alice_files, alice, TEAM, "docs", _http_client=alice_http))
+
+        if ntfy_url:
+            with report.step("bob's Hub hears alice's push through ntfy") as entry:
+                entry["log_lines"] = _wait_for_ntfy_push(bob_root, bob_pushes_before)
+                assert entry["log_lines"], "no ntfy push reached Bob's Hub"
 
         with report.step("bob reads alice's change"):
             monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "bob-files.toml"))
@@ -305,9 +321,21 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             anyio.run(functools.partial(sync.merge_via_hub, bob_files, bob, TEAM, "docs", team["teammate_id_hex"], hub_port=bob_port, _http_client=bob_http))
             assert (bob_checkout / "alice.txt").read_text() == from_alice
 
-        pushes_before = len(_hub_log_lines(alice_root, NTFY_PUSH_LINE))
+        with report.step("alice goes offline"):
+            _stop(alice_process, alice_http)
 
-        with report.step("bob publishes a Files change"):
+        with report.step("bob's Hub prepares his sender-key distribution") as entry:
+            # A Hub reconciles runtime state on its first watcher pass, which
+            # runs promptly after startup; the interval is an hour otherwise.
+            _stop(bob_process, bob_http)
+            bob_process, bob_http = _start_hub(bob_root, bob_port)
+            bob_manager = TeamManager(bob_root, bob, _http_client=bob_http)
+            delivered = _wait_until(lambda: _device_local_rows(
+                bob_root, bob, "SELECT target_device_key_id FROM redistribution_delivery"))
+            entry["deliveries"] = [row[0].hex() for row in delivered]
+            assert delivered, "Bob's Hub uploaded no sender-key distribution"
+
+        with report.step("bob publishes a Files change and his Core"):
             bob_signer = anyio.run(functools.partial(sync.commit_signer, TEAM, bob_port, _http_client=bob_http))
             from_bob = "written by bob\n"
             (bob_checkout / "bob.txt").write_text(from_bob)
@@ -317,19 +345,38 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             bob_core = _session(bob_http, "Bob", TEAM, app_name=_CORE_APP)
             _push_core(bob_http, bob_root, bob_core, bob)
 
-        if ntfy_url:
-            with report.step("alice's Hub hears bob's push through ntfy") as entry:
-                entry["log_lines"] = _wait_for_ntfy_push(alice_root, pushes_before)
-                assert entry["log_lines"], "no ntfy push reached Alice's Hub"
+        with report.step("alice comes back and her Hub picks up bob's sender key") as entry:
+            alice_process, alice_http = _start_hub(alice_root, alice_port)
+            alice_manager = TeamManager(alice_root, alice, _http_client=alice_http)
+            _private, bob_device_public = provisioning.get_current_team_device_key(bob_root, bob, TEAM)
+            bob_device_key_id = provisioning.key_id_from_public(bob_device_public)
+            held = _wait_until(lambda: _device_local_rows(
+                alice_root, alice,
+                "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
+                (bob_device_key_id,),
+            ))
+            entry["bob_chains_held_by_alice"] = [row[0].hex() for row in held]
+            assert held, "Alice's Hub did not receive Bob's sender key"
 
-        with report.step("alice reads bob's change"):
-            monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "alice-files.toml"))
+        with report.step("alice fetches and integrates bob's Core"):
             anyio.run(alice_manager.fetch_teammate_core, TEAM, bob_teammate)
             outcomes = alice_manager.integrate_core_sources(TEAM)
             assert all(o["outcome"] == "integrated" for o in outcomes), outcomes
+
+        with report.step("alice reads bob's change and her Hub accepts his signed commit") as entry:
+            monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "alice-files.toml"))
             anyio.run(functools.partial(sync.fetch_via_hub, alice_files, alice, TEAM, "docs", bob_teammate, _http_client=alice_http))
             anyio.run(functools.partial(sync.merge_via_hub, alice_files, alice, TEAM, "docs", bob_teammate, hub_port=alice_port, _http_client=alice_http))
             assert (alice_checkout / "bob.txt").read_text() == from_bob
+            git_dir = files._niche_git_dir(alice_files, alice_context, "docs")
+            head = subprocess.run(
+                ["git", "--git-dir", str(git_dir), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            verify = sync.hub_verifier(sync.cached_session_token(TEAM), alice_port, _http_client=alice_http)
+            verdicts = anyio.run(verify, git_dir, head)["commits"]
+            entry["verdicts"] = {v["commit"][:12]: v["result"] for v in verdicts}
+            assert verdicts and {v["result"] for v in verdicts} == {"authorized"}, verdicts
     finally:
         print(json.dumps(report.steps, indent=2))
         _stop(alice_process, alice_http)
