@@ -531,7 +531,7 @@ Do not describe transport success on any of them as authenticated publication.
 
 | Route | Contract | Who validates the contents |
 |---|---|---|
-| Any passthrough-mode own/peer/inspection read | Raw bytes. For NoteToSelf these are the encrypted envelopes, since the Hub writes nothing else there | The accepting app |
+| Any passthrough-mode own/peer/inspection read | Returns the bytes the provider holds, including any legacy plaintext NoteToSelf objects | The accepting app |
 | `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | Manager's `decrypt_invitation_bootstrap_payload`, using the invitation token's sender key. It has no team session and no Core, so it cannot check an expected context or device ownership — bootstrap trust is #262 |
 | `GET /bootstrap/cloud_file` with a descriptor-bound token | Raw bytes from the bound location | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
 | Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check. Its expected-source binding and prekey-consumption ordering are known gaps |
@@ -545,10 +545,15 @@ NoteToSelf has no `team_device` projection and no group sender key, so it does n
 Instead, all of a participant's devices share one NoteToSelf key, which does not ratchet.
 The key lives in each device's device-local database; a new device receives it in the signed welcome bundle when it joins.
 
-- **Writes.** An encrypted session's upload is sealed with AES-GCM under the current key, in an envelope with `"format": "small-sea/epoch-publication/1"`. The envelope names the key and carries the same publication context as above, which is also the associated data. A device with no key gets 409 `epoch_key_unavailable` and nothing is written.
-- **Passthrough writes are refused.** A passthrough session's NoteToSelf upload gets 403 `note_to_self_requires_encryption` before the Hub touches storage, so NoteToSelf objects reach the provider only as ciphertext.
+- **Writes.** The Hub seals each NoteToSelf sync payload with AES-GCM under the current key.
+  The envelope exposes the format (`small-sea/epoch-publication/1`), key ID and publication context (team ID, berth ID and exact object path).
+  The Hub authenticates all three as associated data.
+  If the device lacks the key, the Hub returns 409 `epoch_key_unavailable` before writing the object.
+- **Passthrough writes are refused.** The Hub returns 403 `note_to_self_requires_encryption` before a passthrough NoteToSelf upload reaches storage.
 - **Reads.** An encrypted session's read opens the envelope with the key it names. Bytes that are not such an envelope, were made for another object, or fail decryption are refused with 502 `publication_not_authentic`, not handed back as plaintext. A key this device never received gives 409 `epoch_key_unavailable`.
-- **What a read proves.** Only that some holder of the participant's key published these bytes for this object. The key does not identify which device; signed Git history carries authorship.
+- **What a read proves.** A successful encrypted read shows that a holder of the shared key sealed those bytes for that team, berth and path.
+  An older envelope for the same object can still pass that check.
+  Signed Git history identifies the author of a change.
 
 Signals and runtime artifacts are still outside this encryption.
 `signals.yaml` shows the provider the berth ID and an update counter, so the provider can see when the berth changes.
