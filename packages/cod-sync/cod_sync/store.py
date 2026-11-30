@@ -667,20 +667,25 @@ class ExplicitProxyStore(_HubStore):
         bucket: str,
         client: httpx.AsyncClient,
         download_transform=None,
+        read_url: str = "",
     ):
         super().__init__(session_hex, client)
         self._protocol = protocol
         self._url = url
         self._bucket = bucket
+        self._read_url = read_url
         self._download_transform = download_transform
 
     def _download_endpoint(self, cloud_path: str):
-        return "/cloud_proxy", {
+        params = {
             "protocol": self._protocol,
             "url": self._url,
             "bucket": self._bucket,
             "path": cloud_path,
         }
+        if self._read_url:
+            params["read_url"] = self._read_url
+        return "/cloud_proxy", params
 
     def _transform(self, data: bytes) -> bytes:
         if self._download_transform is None:

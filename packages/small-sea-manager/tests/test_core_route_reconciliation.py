@@ -366,6 +366,9 @@ class _StubAdapter:
     def __init__(self, outcome):
         self._outcome = outcome
 
+    def enable_public_reads(self):
+        return None
+
     def materialize(self):
         return self._outcome
 
@@ -999,8 +1002,8 @@ def test_read_back_returns_the_signed_row_not_a_forged_copy(playground_dir):
     forged = real[:5] + ("forged-location",) + real[6:]
     with conn:
         conn.execute("DELETE FROM teammate_berth_storage_announcement")
-        conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", forged)
-        conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", real)
+        conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?,?)", forged)
+        conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?,?)", real)
     conn.close()
 
     announcement = provisioning.read_teammate_berth_storage_announcement(

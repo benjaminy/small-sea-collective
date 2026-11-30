@@ -28,3 +28,12 @@ class SmallSeaStorageAdapter:
 
     def materialize(self) -> MaterializationOutcome:
         return MaterializationOutcome("materialized")
+
+    def enable_public_reads(self) -> str | None:
+        """Turn on public reads outside the protocol's own reader, if needed.
+
+        Called only by explicit storage setup. Returns the HTTPS base URL
+        teammates should read from, or None when they use the protocol's
+        own reader.
+        """
+        return None

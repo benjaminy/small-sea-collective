@@ -50,7 +50,7 @@ def test_registration_accepts_exactly_the_declared_protocols(playground_dir):
     alice_hex = provisioning.create_new_participant(root, "Alice")
 
     assert provisioning.SUPPORTED_CLOUD_PROTOCOLS == (
-        "s3", "webdav", "gdrive", "dropbox", "localfolder",
+        "s3", "r2", "webdav", "gdrive", "dropbox", "localfolder",
     )
 
     for protocol in provisioning.SUPPORTED_CLOUD_PROTOCOLS:

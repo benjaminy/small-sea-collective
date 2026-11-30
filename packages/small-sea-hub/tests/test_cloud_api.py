@@ -673,6 +673,9 @@ def test_materialization_failure_returns_cloud_materialization_failed(
     test_env, monkeypatch
 ):
     class FailedMaterializationAdapter:
+        def enable_public_reads(self):
+            return None
+
         def materialize(self):
             return MaterializationOutcome("failed")
 
@@ -778,6 +781,9 @@ def test_materialized_with_locator_rebuilds_before_storage_op(test_env, monkeypa
         def __init__(self, location):
             self.location = location
 
+        def enable_public_reads(self):
+            return None
+
         def materialize(self):
             if self.location == "pending-provider-locator":
                 return MaterializationOutcome(
@@ -832,6 +838,9 @@ def test_locator_writeback_race_returns_cloud_allocation_conflict(
     test_env, monkeypatch
 ):
     class RacingLocatorAdapter:
+        def enable_public_reads(self):
+            return None
+
         def materialize(self):
             return MaterializationOutcome(
                 "materialized_with_locator",
@@ -1027,6 +1036,9 @@ def test_a_superseded_allocation_fails_a_plain_materialization(test_env, monkeyp
     session_hex, ss_session, _storage_id = _core_berth_allocation_setup(test_env)
 
     class ReplacingAdapter:
+        def enable_public_reads(self):
+            return None
+
         def materialize(self):
             _replace_allocation(test_env, ss_session)
             return MaterializationOutcome("materialized")
@@ -1060,6 +1072,9 @@ def test_a_stale_locator_cannot_claim_a_replacement_at_the_same_location(
     final_location = "provider-final-locator"
 
     class ReplacingLocatorAdapter:
+        def enable_public_reads(self):
+            return None
+
         def materialize(self):
             _replace_allocation(test_env, ss_session, location=final_location)
             return MaterializationOutcome("materialized_with_locator", final_location)
@@ -1092,6 +1107,9 @@ def test_lost_race_recovery_requires_the_same_account(test_env, monkeypatch):
     final_location = "provider-final-locator"
 
     class ReplacingLocatorAdapter:
+        def enable_public_reads(self):
+            return None
+
         def materialize(self):
             _replace_allocation(
                 test_env,

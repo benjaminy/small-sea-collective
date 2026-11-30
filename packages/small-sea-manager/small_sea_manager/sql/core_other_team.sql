@@ -208,8 +208,11 @@ CREATE TABLE IF NOT EXISTS teammate_berth_storage_announcement (
     announced_at TEXT NOT NULL,
     signer_key_id BLOB NOT NULL,
     signature BLOB NOT NULL,
+    -- HTTPS base URL teammates read from when it differs from the protocol's
+    -- own reader (R2's r2.dev domain), and '' otherwise. Covered by the signature.
+    read_url TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (announcement_id, teammate_id, berth_id, protocol, url,
-                 location, announced_at, signer_key_id, signature)
+                 location, announced_at, signer_key_id, signature, read_url)
 );
 
 CREATE INDEX IF NOT EXISTS idx_teammate_berth_storage_announcement_scan

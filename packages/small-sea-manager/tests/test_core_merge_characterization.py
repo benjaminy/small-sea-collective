@@ -84,7 +84,7 @@ ROWS = {
     "teammate_berth_storage_announcement": lambda n: dict(
         announcement_id=b(n), teammate_id=b(n), berth_id=b(n), protocol="s3",
         url="https://a", location="loc", announced_at="2026-01-01",
-        signer_key_id=b(n), signature=b(n),
+        signer_key_id=b(n), signature=b(n), read_url="",
     ),
     "integration_mode_change": lambda n: dict(
         record_id=b(n), record_type="integration_mode_change",

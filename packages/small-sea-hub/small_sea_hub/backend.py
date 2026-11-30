@@ -85,6 +85,24 @@ def _classify_s3_download_error(code: str, detail: str):
     return provider_failure(detail)
 
 
+def _download_from_read_url(read_url: str, path: str, label: str):
+    """Fetch one object anonymously from an announced HTTPS read URL."""
+    import httpx
+
+    try:
+        response = httpx.get(f"{read_url.rstrip('/')}/{path}", timeout=30)
+    except httpx.HTTPError as exn:
+        return False, None, provider_failure(f"{label} failed: {type(exn).__name__}")
+    if response.status_code == 404:
+        return False, None, absent(f"{label} failed: 404")
+    if response.status_code != 200:
+        return False, None, provider_failure(f"{label} failed: HTTP {response.status_code}")
+    etag = (response.headers.get("etag") or "").strip('"')
+    if not etag:
+        return False, None, provider_failure(f"{label} failed: no ETag")
+    return True, response.content, etag
+
+
 class SmallSeaBackendExn(Exception):
     pass
 
@@ -246,6 +264,7 @@ class BerthCloudRecord:
     access_token: str | None
     token_expiry: str | None
     path_metadata: str | None
+    read_url: str | None = None
 
 
 @dataclass
@@ -1350,7 +1369,8 @@ class SmallSeaBackend:
                         csc.refresh_token,
                         csc.access_token,
                         csc.token_expiry,
-                        cs.path_metadata
+                        cs.path_metadata,
+                        bca.read_url
                     FROM berth_cloud_allocation bca
                     JOIN cloud_storage cs ON cs.id = bca.cloud_storage_id
                     LEFT JOIN local.cloud_storage_credential csc
@@ -1379,6 +1399,8 @@ class SmallSeaBackend:
     def _cloud_credentials_missing(self, cloud) -> bool:
         if cloud.protocol == "s3":
             return not cloud.access_key or not cloud.secret_key
+        if cloud.protocol == "r2":
+            return not cloud.access_token
         if cloud.protocol in ("dropbox", "gdrive"):
             if cloud.access_token and not is_token_expired(cloud.token_expiry):
                 return False
@@ -1397,6 +1419,8 @@ class SmallSeaBackend:
     def _make_storage_adapter_from_record(self, ss_session, cloud):
         if cloud.protocol == "s3":
             return self._make_s3_adapter(ss_session, cloud)
+        elif cloud.protocol == "r2":
+            return self._make_r2_adapter(ss_session, cloud)
         elif cloud.protocol == "gdrive":
             return self._make_gdrive_adapter(ss_session, cloud)
         elif cloud.protocol == "dropbox":
@@ -1515,8 +1539,28 @@ class SmallSeaBackend:
         cloud = self._resolve_berth_cloud_or_raise(ss_session)
         adapter = self._make_storage_adapter_from_record(ss_session, cloud)
         outcome = adapter.materialize()
-        self._handle_materialization_outcome(ss_session, cloud, adapter, outcome)
+        adapter = self._handle_materialization_outcome(ss_session, cloud, adapter, outcome)
+        # Only explicit setup turns on public reads: ordinary object I/O also
+        # materializes, and must not call the provider's management API.
+        read_url = adapter.enable_public_reads()
+        if read_url is not None and read_url != cloud.read_url:
+            if not self._writeback_read_url(ss_session.participant_id.hex(), cloud, read_url):
+                raise CloudAllocationConflictExn()
         return MaterializationOutcome(outcome.status, outcome.final_location or cloud.location)
+
+    def _writeback_read_url(self, participant_hex: str, cloud, read_url: str) -> bool:
+        """Record the read URL setup produced, for the allocation it set up."""
+        with attached_note_to_self_connection(self.root_dir, participant_hex) as conn:
+            cur = conn.execute(
+                """
+                UPDATE berth_cloud_allocation
+                SET read_url = ?
+                WHERE id = ? AND cloud_storage_id = ?
+                """,
+                (read_url, cloud.allocation_id, cloud.cloud_storage_id),
+            )
+            conn.commit()
+        return cur.rowcount == 1
 
     def _writeback_locator(
         self,
@@ -1592,6 +1636,40 @@ class SmallSeaBackend:
         )
 
         return SmallSeaS3Adapter(s3_client, cloud.location)
+
+    def _make_r2_adapter(self, ss_session, cloud):
+        import boto3
+        import httpx
+        from botocore.config import Config as BotoConfig
+
+        from small_sea_hub.adapters.r2 import (
+            SmallSeaR2Adapter,
+            parse_r2_endpoint,
+            r2_s3_credentials,
+        )
+
+        account_id, jurisdiction = parse_r2_endpoint(cloud.url)
+        # One client per backend: adapters are built for every object operation.
+        http = getattr(self, "_cloudflare_http", None)
+        if http is None:
+            http = self._cloudflare_http = httpx.Client(timeout=30)
+        access_key, secret_key = r2_s3_credentials(cloud.access_token, account_id, http)
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=cloud.url,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            config=BotoConfig(signature_version="s3v4"),
+            region_name="us-east-1",
+        )
+        return SmallSeaR2Adapter(
+            s3_client,
+            cloud.location,
+            api_token=cloud.access_token,
+            account_id=account_id,
+            jurisdiction=jurisdiction,
+            http=http,
+        )
 
     def _make_gdrive_adapter(self, ss_session, cloud):
         import json as _json
@@ -1924,12 +2002,13 @@ class SmallSeaBackend:
             signals = {}
         return signals, etag
 
-    def proxy_cloud_file(self, session_hex, protocol, url, bucket, path):
+    def proxy_cloud_file(self, session_hex, protocol, url, bucket, path, read_url=""):
         """Download a file from an arbitrary cloud location using session credentials.
 
         Requires a NoteToSelf session. Used during invitation acceptance so Bob's
         Manager can clone Alice's team repo before any peer relationship exists.
 
+        With a read URL: an anonymous HTTPS GET under it, whatever the protocol.
         For S3: anonymous read (public bucket).
         For Dropbox: use the session's own Dropbox credentials to read from the
             shared app folder using `bucket` as the folder prefix.
@@ -1938,6 +2017,8 @@ class SmallSeaBackend:
         if ss_session.team_name != "NoteToSelf":
             raise SmallSeaBackendExn("proxy_cloud_file requires a NoteToSelf session")
 
+        if read_url:
+            return _download_from_read_url(read_url, path, "Proxy download")
         if protocol == "s3":
             import boto3
             from botocore import UNSIGNED
@@ -2040,6 +2121,8 @@ class SmallSeaBackend:
         url = transport.url
         location = transport.location
 
+        if transport.read_url:
+            return _download_from_read_url(transport.read_url, path, "Peer download")
         if protocol == "s3":
             import boto3
             from botocore import UNSIGNED
@@ -2117,7 +2200,7 @@ class SmallSeaBackend:
         rows = conn.execute(
             """
             SELECT announcement_id, teammate_id, berth_id, protocol, url, location,
-                   announced_at, signer_key_id, signature
+                   announced_at, signer_key_id, signature, read_url
             FROM teammate_berth_storage_announcement
             WHERE teammate_id = ? AND berth_id = ?
             ORDER BY announcement_id DESC
@@ -2135,6 +2218,7 @@ class SmallSeaBackend:
                 announced_at=row[6],
                 signer_key_id=row[7],
                 signature=row[8],
+                read_url=row[9],
             )
             for row in rows
         ]
@@ -2292,6 +2376,7 @@ class SmallSeaBackend:
             and transport.protocol == cloud.protocol
             and transport.url == cloud.url
             and transport.location == cloud.location
+            and transport.read_url == (cloud.read_url or "")
         ):
             return
         if self._has_current_device_storage_announcement(
@@ -2326,6 +2411,7 @@ class SmallSeaBackend:
                 announcement.protocol != cloud.protocol
                 or announcement.url != cloud.url
                 or announcement.location != cloud.location
+                or announcement.read_url != (cloud.read_url or "")
                 or announcement.signer_key_id != signer_key_id
             ):
                 continue

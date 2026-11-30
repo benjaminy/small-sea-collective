@@ -361,7 +361,9 @@ def test_identical_insert_from_both_sides_is_not_a_conflict():
         assert rows[0]["signature"] == b"\xee" * 64
 
 
-def test_divergent_insert_under_one_id_conflicts_and_keeps_ours():
+def test_divergent_insert_under_one_id_keeps_both_rows():
+    """The announcement table's key is the whole row, so a different row under
+    the same ID is a separate row: route selection skips whichever doesn't verify."""
     announcement_id = b"\x20" * 16
     with tempfile.TemporaryDirectory() as tmp:
         ancestor = _make_db(tmp, "ancestor.db", teammates=[b"\x01" * 16])
@@ -390,12 +392,9 @@ def test_divergent_insert_under_one_id_conflicts_and_keeps_ours():
         )
         apply_delta(str(ours_db), cleaned)
 
-        assert [(c.table, c.kind) for c in conflicts] == [
-            ("teammate_berth_storage_announcement", "insert/insert")
-        ]
+        assert conflicts == []
         rows = _query_table(str(ours_db), "teammate_berth_storage_announcement")
-        assert len(rows) == 1
-        assert rows[0]["location"] == "bucket-a"
+        assert sorted(row["location"] for row in rows) == ["bucket-a", "bucket-b"]
 
 
 def test_identical_update_from_both_sides_is_not_a_conflict():

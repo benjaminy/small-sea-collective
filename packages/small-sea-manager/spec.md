@@ -730,7 +730,7 @@ invitee's currently selected signed Core route beside it:
 { "envelope": "invitation_acceptance_courier",
   "admission_acceptance": "<the stored base acceptance token>",
   "route": { announcement_id, teammate_id, berth_id, protocol, url,
-             location, announced_at, signer_key_id, signature } | null }
+             location, announced_at, signer_key_id, signature, read_url } | null }
 ```
 
 The route is never part of the acceptance's signed fields. Admission is an
@@ -753,6 +753,11 @@ provider object stays reachable or peer-readable, and `status == "announced"`
 reports that the reader holds a selected valid announcement, not that the route
 is available now. Every reader must handle every provider error when it
 attempts I/O.
+
+An announcement may carry a `read_url`: an HTTPS base URL under which teammates fetch an object by its key.
+It is set when storage setup turned on public reads somewhere other than the protocol's own reader, such as Cloudflare R2's `r2.dev` domain, and is the empty string otherwise.
+The signature covers it, and the route is ready only when this device's announcement carries the allocation's current `read_url`.
+The invitation token carries the inviter's Core `read_url` in `inviter_cloud`, so the invitee's first read follows the same rule.
 
 Because the sidecar is not bound to the acceptance, a courier can strip it, and
 a courier holding several valid announcements from that key could replay an
@@ -1666,7 +1671,8 @@ CREATE TABLE IF NOT EXISTS teammate_berth_storage_announcement (
     location        TEXT NOT NULL,
     announced_at    TEXT NOT NULL,
     signer_key_id   BLOB NOT NULL,
-    signature       BLOB NOT NULL
+    signature       BLOB NOT NULL,
+    read_url        TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS device_prekey_bundle (

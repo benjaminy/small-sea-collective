@@ -1,0 +1,146 @@
+# Micro tests for R2: explicit setup turns on r2.dev and records the read URL,
+# ordinary object I/O never calls Cloudflare's API, and readers use the URL.
+
+import hashlib
+import json
+
+import httpx
+import pytest
+import respx
+import small_sea_hub.backend as SmallSea
+import small_sea_manager.provisioning as Provisioning
+from fastapi.testclient import TestClient
+from small_sea_hub.adapters import r2 as r2_module
+from small_sea_hub.adapters.r2 import SmallSeaR2Adapter, parse_r2_endpoint, r2_s3_credentials
+from small_sea_hub.server import app
+
+ACCOUNT = "0123456789abcdef0123456789abcdef"
+ENDPOINT = f"https://{ACCOUNT}.us.r2.cloudflarestorage.com"
+CLOUDFLARE = "https://api.cloudflare.com/client/v4"
+
+
+class _BucketOnlyS3:
+    """Creates buckets and nothing else, like R2 before public reads."""
+
+    def create_bucket(self, Bucket):
+        pass
+
+
+def _cloudflare(requests, domain="pub-abc.r2.dev"):
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json={"result": {"domain": domain, "enabled": True}})
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+@pytest.fixture()
+def r2_env(playground_dir, monkeypatch):
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    participant_hex = Provisioning.create_new_participant(playground_dir, "alice")
+    app.state.backend = backend
+    client = TestClient(app)
+    resp = client.post("/sessions/request", json={
+        "participant": "alice", "app": "SmallSeaCollectiveCore", "team": "NoteToSelf",
+        "client": "Smoke Tests", "mode": "passthrough",
+    })
+    pending = resp.json()
+    resp = client.post("/sessions/confirm", json={"pending_id": pending["pending_id"], "pin": pending["pin"]})
+    session_hex = resp.json()
+    storage_id = Provisioning.add_cloud_storage(
+        playground_dir, participant_hex, protocol="r2", url=ENDPOINT, access_token="token-value"
+    )
+    ss_session = backend._lookup_session(session_hex)
+    Provisioning.add_berth_cloud_allocation_by_berth_id(
+        playground_dir, participant_hex, ss_session.berth_id, storage_id
+    )
+    requests = []
+
+    def make_adapter(_session, cloud):
+        account_id, jurisdiction = parse_r2_endpoint(cloud.url)
+        return SmallSeaR2Adapter(
+            _BucketOnlyS3(), cloud.location, api_token=cloud.access_token,
+            account_id=account_id, jurisdiction=jurisdiction, http=_cloudflare(requests),
+        )
+
+    monkeypatch.setattr(backend, "_make_storage_adapter_from_record", make_adapter)
+    return {
+        "backend": backend, "client": client, "session_hex": session_hex,
+        "participant_hex": participant_hex, "berth_id": ss_session.berth_id,
+        "playground_dir": playground_dir, "cloudflare_requests": requests,
+    }
+
+
+def test_setup_turns_on_r2_dev_and_records_the_read_url(r2_env):
+    resp = r2_env["client"].post(
+        "/cloud/setup", headers={"Authorization": f"Bearer {r2_env['session_hex']}"}
+    )
+
+    assert resp.status_code == 200
+    allocation = Provisioning.get_berth_cloud_allocation_for_berth(
+        r2_env["playground_dir"], r2_env["participant_hex"], r2_env["berth_id"]
+    )
+    assert allocation["read_url"] == "https://pub-abc.r2.dev"
+    [request] = r2_env["cloudflare_requests"]
+    assert request.method == "PUT"
+    assert str(request.url) == (
+        f"{CLOUDFLARE}/accounts/{ACCOUNT}/r2/buckets/{allocation['location']}/domains/managed"
+    )
+    assert request.headers["cf-r2-jurisdiction"] == "us"
+    assert request.headers["authorization"] == "Bearer token-value"
+    assert json.loads(request.content) == {"enabled": True}
+
+
+def test_ordinary_object_access_makes_no_cloudflare_call(r2_env):
+    backend = r2_env["backend"]
+    ss_session = backend._lookup_session(r2_env["session_hex"])
+
+    backend._make_storage_adapter(ss_session)
+
+    assert r2_env["cloudflare_requests"] == []
+
+
+def test_r2_endpoint_names_account_and_jurisdiction():
+    assert parse_r2_endpoint(ENDPOINT) == (ACCOUNT, "us")
+    assert parse_r2_endpoint(f"https://{ACCOUNT}.r2.cloudflarestorage.com") == (ACCOUNT, None)
+    with pytest.raises(ValueError):
+        parse_r2_endpoint("https://s3.us-east-005.backblazeb2.com")
+
+
+def test_s3_keys_derive_from_the_token_with_one_lookup(monkeypatch):
+    monkeypatch.setattr(r2_module, "_token_ids", {})
+    lookups = []
+
+    def handle(request):
+        lookups.append(request)
+        return httpx.Response(200, json={"result": {"id": "token-id", "status": "active"}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handle))
+    first = r2_s3_credentials("token-value", ACCOUNT, http)
+    second = r2_s3_credentials("token-value", ACCOUNT, http)
+
+    assert first == second == ("token-id", hashlib.sha256(b"token-value").hexdigest())
+    [lookup] = lookups
+    assert str(lookup.url) == f"{CLOUDFLARE}/accounts/{ACCOUNT}/tokens/verify"
+
+
+@respx.mock
+def test_invitation_reads_use_the_read_url(r2_env):
+    respx.get("https://pub-abc.r2.dev/latest-link.yaml").respond(
+        200, content=b"head", headers={"ETag": '"etag-1"'}
+    )
+    respx.get("https://pub-abc.r2.dev/missing").respond(404)
+
+    backend = r2_env["backend"]
+    found = backend.proxy_cloud_file(
+        r2_env["session_hex"], "r2", ENDPOINT, "ss-bucket", "latest-link.yaml",
+        read_url="https://pub-abc.r2.dev",
+    )
+    missing = backend.proxy_cloud_file(
+        r2_env["session_hex"], "r2", ENDPOINT, "ss-bucket", "missing",
+        read_url="https://pub-abc.r2.dev",
+    )
+
+    assert found == (True, b"head", "etag-1")
+    assert missing[0] is False
+    assert missing[2].absent

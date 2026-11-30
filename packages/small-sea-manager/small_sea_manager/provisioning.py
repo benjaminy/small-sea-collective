@@ -191,7 +191,7 @@ from wrasse_trust.transport import (
 
 #: Storage protocols account registration accepts. `localfolder` is the local
 #: testing backend; the rest are the providers the Hub can execute against.
-SUPPORTED_CLOUD_PROTOCOLS = ("s3", "webdav", "gdrive", "dropbox", "localfolder")
+SUPPORTED_CLOUD_PROTOCOLS = ("s3", "r2", "webdav", "gdrive", "dropbox", "localfolder")
 
 
 class CloudStorageRequiredError(ValueError):
@@ -2140,7 +2140,7 @@ def _store_from_descriptor(remote_descriptor: dict):
 
 # ---- Constants ----
 
-TEAM_SCHEMA_VERSION = 72
+TEAM_SCHEMA_VERSION = 73
 
 
 # ---- Provisioning functions ----
@@ -3507,8 +3507,7 @@ def load_teammate_berth_storage_announcements(
         berth_id = bytes.fromhex(berth_id)
     rows = conn.execute(
         text(
-            "SELECT announcement_id, teammate_id, berth_id, protocol, url, location, "
-            "announced_at, signer_key_id, signature "
+            f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
             "FROM teammate_berth_storage_announcement "
             "WHERE teammate_id = :teammate_id AND berth_id = :berth_id "
             "ORDER BY announcement_id DESC"
@@ -3526,6 +3525,7 @@ def load_teammate_berth_storage_announcements(
             announced_at=row[6],
             signer_key_id=row[7],
             signature=row[8],
+            read_url=row[9],
         )
         for row in rows
     ]
@@ -3585,8 +3585,7 @@ def _core_routes_by_teammate(
         raise MissingCoreBerthError()
     rows = conn.execute(
         text(
-            "SELECT announcement_id, teammate_id, berth_id, protocol, url, location, "
-            "announced_at, signer_key_id, signature "
+            f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
             "FROM teammate_berth_storage_announcement "
             "WHERE berth_id = :berth_id ORDER BY announcement_id DESC"
         ),
@@ -3605,6 +3604,7 @@ def _core_routes_by_teammate(
                 announced_at=row[6],
                 signer_key_id=row[7],
                 signature=row[8],
+                read_url=row[9],
             )
         )
     certs = _load_team_certificates(conn, team_id)
@@ -3792,6 +3792,7 @@ def _insert_teammate_berth_storage_announcement(
     protocol = allocation_record["protocol"]
     url = allocation_record["url"]
     location = allocation_record["location"]
+    read_url = allocation_record.get("read_url") or ""
 
     selected = selected_teammate_berth_storage_announcement(
         conn,
@@ -3805,6 +3806,7 @@ def _insert_teammate_berth_storage_announcement(
         and selected.transport.protocol == protocol
         and selected.transport.url == url
         and selected.transport.location == location
+        and selected.transport.read_url == read_url
     ):
         return {
             "wrote": False,
@@ -3824,6 +3826,7 @@ def _insert_teammate_berth_storage_announcement(
             "protocol": protocol,
             "url": url,
             "location": location,
+            "read_url": read_url,
             "team_id_hex": team_id.hex(),
         }
 
@@ -3840,6 +3843,7 @@ def _insert_teammate_berth_storage_announcement(
         announced_at=_now_iso(),
         signer_key_id=signer_key_id,
         signature=b"",
+        read_url=read_url,
     )
     signature = _sign_bytes(
         private_key,
@@ -3849,10 +3853,9 @@ def _insert_teammate_berth_storage_announcement(
     conn.execute(
         text(
             "INSERT INTO teammate_berth_storage_announcement "
-            "(announcement_id, teammate_id, berth_id, protocol, url, location, "
-            "announced_at, signer_key_id, signature) "
+            f"({_ANNOUNCEMENT_ROW_COLUMNS}) "
             "VALUES (:announcement_id, :teammate_id, :berth_id, :protocol, "
-            ":url, :location, :announced_at, :signer_key_id, :signature)"
+            ":url, :location, :announced_at, :signer_key_id, :signature, :read_url)"
         ),
         {
             "announcement_id": signed_announcement.announcement_id,
@@ -3864,6 +3867,7 @@ def _insert_teammate_berth_storage_announcement(
             "announced_at": signed_announcement.announced_at,
             "signer_key_id": signed_announcement.signer_key_id,
             "signature": signed_announcement.signature,
+            "read_url": signed_announcement.read_url,
         },
     )
     return {
@@ -3876,6 +3880,7 @@ def _insert_teammate_berth_storage_announcement(
         "protocol": signed_announcement.protocol,
         "url": signed_announcement.url,
         "location": signed_announcement.location,
+        "read_url": signed_announcement.read_url,
         "announced_at": signed_announcement.announced_at,
         "team_id_hex": team_id.hex(),
     }
@@ -3960,6 +3965,7 @@ def _own_device_storage_announcement(
             or announcement.protocol != allocation["protocol"]
             or announcement.url != allocation["url"]
             or announcement.location != allocation["location"]
+            or announcement.read_url != (allocation.get("read_url") or "")
         ):
             continue
         if verify_teammate_berth_storage_announcement_signature(
@@ -4243,6 +4249,7 @@ def serialize_berth_storage_announcement(
         "announced_at": announcement.announced_at,
         "signer_key_id": announcement.signer_key_id.hex(),
         "signature": announcement.signature.hex(),
+        "read_url": announcement.read_url,
     }
 
 
@@ -6093,6 +6100,7 @@ def create_invitation(
         "inviter_cloud": {
             "protocol": inviter_core_cloud["protocol"],
             "url": inviter_core_cloud["url"],
+            "read_url": inviter_core_cloud["read_url"] or "",
         },
         "inviter_bucket": inviter_core_cloud["location"],
         "inviter_sender_key": serialize_sender_key_record(inviter_sender_key),
@@ -6441,7 +6449,7 @@ async def accept_invitation(
 
 _ANNOUNCEMENT_ROW_COLUMNS = (
     "announcement_id, teammate_id, berth_id, protocol, url, location, "
-    "announced_at, signer_key_id, signature"
+    "announced_at, signer_key_id, signature, read_url"
 )
 
 
@@ -6488,6 +6496,7 @@ def _import_acceptance_route_sidecar(
             announced_at=sidecar["announced_at"],
             signer_key_id=bytes.fromhex(sidecar["signer_key_id"]),
             signature=bytes.fromhex(sidecar["signature"]),
+            read_url=sidecar["read_url"],
         )
     except (AttributeError, KeyError, TypeError, ValueError):
         return "invalid", "malformed"
@@ -6496,6 +6505,7 @@ def _import_acceptance_route_sidecar(
         announcement.url,
         announcement.location,
         announcement.announced_at,
+        announcement.read_url,
     )
     if not all(isinstance(value, str) for value in text_values):
         return "invalid", "malformed"
@@ -6534,7 +6544,7 @@ def _store_announcement_row(conn, announcement) -> str:
             "INSERT OR IGNORE INTO teammate_berth_storage_announcement "
             f"({_ANNOUNCEMENT_ROW_COLUMNS}) "
             "VALUES (:announcement_id, :teammate_id, :berth_id, :protocol, :url, "
-            ":location, :announced_at, :signer_key_id, :signature)"
+            ":location, :announced_at, :signer_key_id, :signature, :read_url)"
         ),
         {
             "announcement_id": announcement.announcement_id,
@@ -6546,6 +6556,7 @@ def _store_announcement_row(conn, announcement) -> str:
             "announced_at": announcement.announced_at,
             "signer_key_id": announcement.signer_key_id,
             "signature": announcement.signature,
+            "read_url": announcement.read_url,
         },
     )
     return "new" if result.rowcount else "present"
@@ -7012,7 +7023,7 @@ def _announcement_row_well_formed(announcement) -> bool:
         for name in ("announcement_id", "teammate_id", "berth_id", "signer_key_id", "signature")
     ) and all(
         isinstance(getattr(announcement, name), str)
-        for name in ("protocol", "url", "location", "announced_at")
+        for name in ("protocol", "url", "location", "announced_at", "read_url")
     )
 
 
@@ -7482,7 +7493,7 @@ def add_berth_cloud_allocation_by_berth_id(
         cloud_row = _cloud_storage_row(conn, cloud_storage_id)
         protocol = cloud_row[1]
         final_location = location or _bucket_safe_generated_location(protocol)
-        if protocol == "s3":
+        if protocol in ("s3", "r2"):
             _validate_s3_location(final_location)
         allocation_id = uuid7()
         conn.execute(
@@ -7605,7 +7616,7 @@ def resolve_berth_cloud_allocation_intent(
         if replaced:
             protocol = cloud_row[1]
             location = _bucket_safe_generated_location(protocol)
-            if protocol == "s3":
+            if protocol in ("s3", "r2"):
                 _validate_s3_location(location)
             if current is not None:
                 # By id, not by berth: the pause check above proved this is
@@ -7689,7 +7700,8 @@ def get_berth_cloud_allocation_for_berth(root_dir, participant_hex, berth_id):
                 cs.protocol,
                 cs.url,
                 cs.client_id,
-                cs.path_metadata
+                cs.path_metadata,
+                bca.read_url
             FROM berth_cloud_allocation bca
             JOIN cloud_storage cs ON cs.id = bca.cloud_storage_id
             WHERE bca.berth_id = ?
@@ -7714,6 +7726,7 @@ def get_berth_cloud_allocation_for_berth(root_dir, participant_hex, berth_id):
         "url": row[5],
         "client_id": row[6],
         "path_metadata": row[7],
+        "read_url": row[8],
     }
 
 
@@ -7734,7 +7747,7 @@ def _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id)
             return None
         protocol = cloud_row[1]
         location = _bucket_safe_generated_location(protocol)
-        if protocol == "s3":
+        if protocol in ("s3", "r2"):
             _validate_s3_location(location)
         allocation_id = uuid7()
         conn.execute(
@@ -7925,6 +7938,8 @@ def connect_cloud_storage_credentials(
         cloud_row = _cloud_storage_row(conn, storage_id)
         if cloud_row[1] == "s3" and not (access_key and secret_key):
             raise ValueError("S3 credentials need both an access key and a secret key")
+        if cloud_row[1] == "r2" and not access_token:
+            raise ValueError("R2 credentials need an API token")
         conn.execute(
             """
             INSERT OR REPLACE INTO local.cloud_storage_credential (

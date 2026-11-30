@@ -120,6 +120,7 @@ the execution responsibility that produces the result:
 | Storage | Permitted Hub write | Limit |
 | --- | --- | --- |
 | NoteToSelf `core.db`, `berth_cloud_allocation.location` | A provider-issued locator for an existing allocation | The Hub receives the result of materialization. It does not choose or replace the allocation, and the conditional writeback rejects a result for an allocation that has since changed. |
+| NoteToSelf `core.db`, `berth_cloud_allocation.read_url` | The HTTPS base URL that explicit storage setup turned on for public reads | Written only by explicit setup (`/cloud/setup` and the Manager's per-berth setup), for the same allocation ID and account it set up. The Manager signs it into the next storage announcement. |
 | NoteToSelf `device_local.db`, cloud credentials | A refreshed access token and expiry | Refresh happens during Hub provider I/O. This is not authority to create an account or to connect, replace, or disconnect credentials. |
 | NoteToSelf `device_local.db`, cryptographic runtime state | Sender and receiver key material, key rotation, runtime reconciliation state, and redistribution delivery and receipt marks | The Hub performs the operation that advances this state. Membership, admission, and key-distribution policy stay with the Manager. |
 
@@ -219,6 +220,17 @@ To make a bucket public, the Hub applies a public-read bucket policy.
 If the provider refuses the policy, as Backblaze B2 does, the Hub applies the canned ACL `public-read` instead.
 Current peer S3 reads use anonymous reads from public-readable buckets. Whether
 public-readable buckets remain the medium-term model is an open question.
+
+**Cloudflare R2** (`protocol = "r2"`): S3 for object I/O, and Cloudflare's API for public reads.
+Requires `url` in shared `cloud_storage` (the R2 S3 endpoint, which names the account and, if any, the jurisdiction) and an account-owned R2 API token in local `cloud_storage_credential.access_token`.
+The token is long-lived, and the OAuth refresh logic does not apply to it.
+The Hub derives the S3 key pair: the access key is the token's ID, which it looks up once per process through Cloudflare's token verification API, and the secret is the SHA-256 of the token value.
+R2 refuses public bucket policies and ACLs, and anonymous S3 reads.
+Explicit storage setup turns on the bucket's `r2.dev` domain through Cloudflare's API and records it as the allocation's `read_url`.
+Ordinary object I/O never calls Cloudflare's API.
+
+**Reads through a read URL:** when a teammate's selected announcement, or an invitation's inviter route, carries a `read_url`, the Hub fetches `{read_url}/{path}` with an anonymous HTTPS GET instead of using the protocol's own reader.
+A 404 means the object is absent.
 
 **Google Drive** (`protocol = "gdrive"`): OAuth2.
 Requires shared `client_id`, a berth allocation whose provider-facing location
@@ -321,7 +333,7 @@ Materialization outcomes:
 | `failed` | `409` with `reason: "cloud_materialization_failed"` | `409` with `reason: "cloud_materialization_failed"` |
 | conditional writeback conflict | Re-read and proceed if possible, otherwise `409` with `reason: "cloud_allocation_conflict"` | Same as storage operation |
 
-When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketAcl`; a refused `PutBucketPolicy` only appears in the log, because the ACL fallback follows it) and `provider_code` (the provider's error code, such as `AccessDenied`).
+When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketAcl`; a refused `PutBucketPolicy` only appears in the log, because the ACL fallback follows it; for R2, `CreateBucket`, `VerifyToken` or `EnableR2DevDomain`, with Cloudflare's error code) and `provider_code` (the provider's error code, such as `AccessDenied`).
 The Hub also logs both at warning level.
 
 ### Peer Storage Routing

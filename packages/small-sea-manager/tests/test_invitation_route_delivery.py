@@ -1110,6 +1110,9 @@ class _StubAdapter:
     def __init__(self, outcome):
         self._outcome = outcome
 
+    def enable_public_reads(self):
+        return None
+
     def materialize(self):
         return self._outcome
 

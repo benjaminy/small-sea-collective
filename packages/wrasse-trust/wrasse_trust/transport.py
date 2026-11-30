@@ -20,6 +20,9 @@ class TeammateBerthStorageAnnouncement:
     announced_at: str
     signer_key_id: bytes
     signature: bytes
+    # An HTTPS base URL for fetching objects by key, when the provider serves
+    # public reads somewhere other than the protocol's own reader; else "".
+    read_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,7 @@ class TransportEndpoint:
     protocol: str
     url: str
     location: str
+    read_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,7 @@ def canonical_teammate_berth_storage_announcement_bytes(
         "location": announcement.location,
         "teammate_id": announcement.teammate_id.hex(),
         "protocol": announcement.protocol,
+        "read_url": announcement.read_url,
         "signer_key_id": announcement.signer_key_id.hex(),
         "url": announcement.url,
     }
@@ -155,6 +160,7 @@ def select_effective_teammate_berth_storage(
                 protocol=announcement.protocol,
                 url=announcement.url,
                 location=announcement.location,
+                read_url=announcement.read_url,
             ),
             announcement_id=announcement.announcement_id,
             signer_key_id=announcement.signer_key_id,

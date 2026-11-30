@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS berth_cloud_allocation (
     cloud_storage_id BLOB NOT NULL,
     location TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    -- HTTPS base URL teammates read from, when storage setup turned on public
+    -- reads somewhere other than the protocol's own reader, and NULL otherwise.
+    -- Written by the Hub as a setup result.
+    read_url TEXT,
     FOREIGN KEY (cloud_storage_id) REFERENCES cloud_storage(id)
 );
 

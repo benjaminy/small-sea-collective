@@ -92,7 +92,7 @@ def test_files_history_survives_teammate_removal(playground_dir, minio_server_ge
             "SELECT * FROM teammate_berth_storage_announcement WHERE teammate_id = ?",
             (bytes.fromhex(env["bob_teammate_id_hex"]),)).fetchall()
         alice_db.executemany(
-            "INSERT OR IGNORE INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            "INSERT OR IGNORE INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
     report = anyio.run(functools.partial(alice_manager.reconcile_team_route, "ProjectX", app_name=sync.HUB_APP_NAME))
     assert report["route"] == "ready", report
 

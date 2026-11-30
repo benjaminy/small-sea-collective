@@ -15,6 +15,14 @@ To use real providers, point SMALL_SEA_REAL_PROVIDERS at a TOML file:
     access_key = "..."
     secret_key = "..."
 
+A section for Cloudflare R2 names the protocol and gives the R2 API token
+instead of the S3 key pair; the Hub derives the key pair from the token:
+
+    [bob]
+    protocol = "r2"
+    endpoint = "https://<account>.<jurisdiction>.r2.cloudflarestorage.com"
+    api_token = "..."
+
     [ntfy]            # optional
     url = "https://ntfy.sh"
 
@@ -142,6 +150,14 @@ def _berth(client, token):
 
 
 def _setup_cloud(root, participant, provider):
+    if provider.get("protocol") == "r2":
+        return provisioning.add_cloud_storage(
+            root,
+            participant,
+            protocol="r2",
+            url=provider["endpoint"],
+            access_token=provider["api_token"],
+        )
     return provisioning.add_cloud_storage(
         root,
         participant,
@@ -265,12 +281,23 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 provisioning.get_berth_cloud_allocation_for_berth(alice_root, alice, alice_berth),
             )
 
-        with report.step("alice publishes Core and an invitation"):
+        with report.step("alice publishes Core and an invitation") as entry:
             alice_core = _session(alice_http, "Alice", TEAM, app_name=_CORE_APP)
+            # create_team announced Core before any setup, and nothing later
+            # runs explicit setup for a route that already counts as ready.
+            # On R2, only explicit setup turns on public reads, so do it here
+            # and announce the read URL it records.
+            _cloud_setup(alice_http, alice_core, entry)
+            alice_core_berth = _berth(alice_http, alice_core)
+            alice_manager.publish_teammate_berth_storage_announcement(
+                TEAM,
+                alice_core_berth,
+                provisioning.get_berth_cloud_allocation_for_berth(alice_root, alice, alice_core_berth),
+            )
             _push_core(alice_http, alice_root, alice_core, alice)
             invitation = provisioning.create_invitation(
                 alice_root, alice, TEAM,
-                {"protocol": "s3", "url": alice_provider["endpoint"]},
+                {"protocol": alice_provider.get("protocol", "s3"), "url": alice_provider["endpoint"]},
                 invitee_label="Bob",
             )
             _push_core(alice_http, alice_root, alice_core, alice)

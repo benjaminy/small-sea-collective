@@ -14,6 +14,7 @@ from wrasse_trust.transport import (
     canonical_teammate_berth_storage_announcement_bytes,
     key_certificate_from_team_db_record,
     select_effective_teammate_berth_storage,
+    verify_teammate_berth_storage_announcement_signature,
 )
 
 
@@ -103,6 +104,7 @@ def test_teammate_berth_storage_canonical_bytes_are_stable():
         b'"berth_id":"03030303030303030303030303030303",'
         b'"location":"ss-abc123",'
         b'"protocol":"s3",'
+        b'"read_url":"",'
         b'"signer_key_id":"0404040404040404040404040404040404040404040404040404040404040404",'
         b'"teammate_id":"02020202020202020202020202020202",'
         b'"url":"http://minio.example"}'
@@ -333,3 +335,30 @@ def test_select_breaks_a_same_id_tie_the_same_way_in_any_order():
 
     for order in ([first, second], [second, first]):
         assert _select(order, key, membership).transport.location == expected
+
+
+def test_signature_covers_the_read_url():
+    _founder_key, private_key = generate_key_pair(ProtectionLevel.DAILY)
+    public_key = Ed25519PrivateKey.from_private_bytes(private_key).public_key().public_bytes_raw()
+    unsigned = TeammateBerthStorageAnnouncement(
+        announcement_id=_uuid7(1),
+        teammate_id=TEAMMATE_ID,
+        berth_id=BERTH_ID,
+        protocol="r2",
+        url="https://account.r2.cloudflarestorage.com",
+        location="ss-abc123",
+        announced_at="2026-01-02T03:04:05+00:00",
+        signer_key_id=key_id_from_public(public_key),
+        signature=b"",
+        read_url="https://pub-real.r2.dev",
+    )
+    signed = replace(
+        unsigned,
+        signature=Ed25519PrivateKey.from_private_bytes(private_key).sign(
+            canonical_teammate_berth_storage_announcement_bytes(unsigned)
+        ),
+    )
+
+    assert verify_teammate_berth_storage_announcement_signature(signed, public_key)
+    redirected = replace(signed, read_url="https://pub-attacker.r2.dev")
+    assert not verify_teammate_berth_storage_announcement_signature(redirected, public_key)

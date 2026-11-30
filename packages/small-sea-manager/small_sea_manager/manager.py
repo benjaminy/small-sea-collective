@@ -1141,6 +1141,7 @@ class TeamManager:
                 inviter_bucket,
                 http,
                 download_transform=_decrypt_payload,
+                read_url=inviter_cloud["read_url"],
             )
 
             # Clone + local DB writes. No cloud push and no route publication

@@ -1375,6 +1375,7 @@ async def proxy_cloud_file(
     url: str,
     bucket: str,
     path: str,
+    read_url: str = "",
     session_hex: str = Depends(_require_session),
 ):
     """Proxy a file download from an arbitrary cloud location.
@@ -1385,7 +1386,9 @@ async def proxy_cloud_file(
     cloud storage directly.
     """
     small_sea = app.state.backend
-    ok, data, etag = small_sea.proxy_cloud_file(session_hex, protocol, url, bucket, path)
+    ok, data, etag = small_sea.proxy_cloud_file(
+        session_hex, protocol, url, bucket, path, read_url=read_url
+    )
     if not ok:
         return _download_failure_response(path, etag)
     return _object_response(data, etag)

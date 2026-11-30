@@ -46,7 +46,9 @@ Nothing outside the R2 adapter knows about R2.
    Today every ordinary upload and download calls the adapter's `materialize()` first (`backend.py`, `_make_materialized_storage_adapter`).
    Turning on `r2.dev` there would call Cloudflare's API on every read and write, would turn public access back on after an owner turned it off, and would let a Cloudflare API outage block reads from a healthy bucket.
    So only explicit setup (`/cloud/setup` and the Manager's per-berth setup) turns on the domain.
-   The adapter reports the domain in a new `MaterializationOutcome.read_url` field, and the Hub writes it to a new `berth_cloud_allocation.read_url` column, with the same conditional writeback and generation check as the existing locator writeback.
+   Every adapter has `enable_public_reads()`, which returns None by default; only explicit setup calls it, and the R2 adapter turns on the domain there and returns its URL.
+   (A separate method rather than a `MaterializationOutcome` field, because `materialize()` also runs before ordinary I/O.)
+   The Hub writes the URL to a new `berth_cloud_allocation.read_url` column, conditioned on the same allocation ID and account.
    The Hub spec's list of Hub writes gains this one entry.
    Ordinary I/O for an `r2` berth uses the recorded allocation without calling Cloudflare's API.
    (The S3 adapter's current `materialize()` also runs `CreateBucket` and the public-read calls before every object operation.
@@ -66,6 +68,9 @@ Nothing outside the R2 adapter knows about R2.
 - **A new device's first read.**
   A welcome bundle's descriptor carries only the bucket (`provisioning.py`, near line 2073), and the Hub's bootstrap reader accepts only S3 (`backend.py`, near line 1968).
   The two-person milestone doesn't need it; the four-device milestone does.
+- **The team creator's Core berth never gets explicit setup.**
+  `create_team` announces Core before any setup, and route preparation skips a route that already counts as ready, so on R2 the creator's Core would have no read URL.
+  The experiment runs setup for it by hand; the product needs either setup before the first announcement or readiness that knows setup is pending.
 - Custom domains, and turning `r2.dev` off when a berth is retired.
 - Rate limits on `r2.dev`: if the demo hits them, we will see it in the report.
 - A general "provider capabilities" framework.
@@ -78,6 +83,15 @@ Can a teammate follow a changing object through `r2.dev`?
 Cloudflare serves `r2.dev` through its network, and if it caches responses, readers would keep seeing an old `latest-link.yaml`.
 The probe reads an object anonymously, replaces it through signed S3, and polls until the new bytes appear, recording ETags and timing.
 It also reads a newly named object and a missing key.
+
+Result (one run, November 30, small objects, one reader location):
+- The replaced `latest-link.yaml` was visible on the first poll, 0.2 seconds after the S3 write returned.
+- Through `r2.dev`, the ETag matched the S3 ETag, for both versions.
+- Responses carried no `cf-cache-status`, `cache-control` or `age` header; only `etag` and `last-modified`.
+- A newly named object was visible after 0.3 seconds.
+- A missing key returned 404.
+
+Not tested: larger objects, readers in other regions, and many reads in a short time (rate limits).
 
 ## Risks to check while building
 

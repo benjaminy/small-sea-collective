@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 import small_sea_manager.provisioning as Provisioning
 from small_sea_manager.manager import TeamManager
 from small_sea_manager.web import create_app
+from small_sea_note_to_self.db import note_to_self_sync_db_path
 from small_sea_note_to_self.ids import uuid7
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 from wrasse_trust.transport import (
@@ -369,3 +370,41 @@ def test_teammate_berth_storage_publish_is_deduped_by_current_location(playgroun
         allocation["location"],
         "provider-final-location",
     ]
+
+
+def test_a_new_read_url_republishes_the_route(playground_dir):
+    """The read URL is part of the route: recording one after setup must be
+    announced, and the route isn't ready until it is."""
+    root = pathlib.Path(playground_dir)
+    cloud_dir = root / "cloud"
+    cloud_dir.mkdir()
+    alice_hex = Provisioning.create_new_participant(root, "Alice")
+    Provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(cloud_dir))
+    team_result = Provisioning.create_team(root, alice_hex, "ProjectX")
+    allocation = Provisioning.get_berth_cloud_allocation_for_berth(
+        root, alice_hex, team_result["berth_id_hex"]
+    )
+    assert allocation["read_url"] is None
+    assert Provisioning.derive_team_join_state(root, alice_hex, "ProjectX")["route"] == "ready"
+
+    with sqlite3.connect(str(note_to_self_sync_db_path(root, alice_hex))) as conn:
+        conn.execute(
+            "UPDATE berth_cloud_allocation SET read_url = ? WHERE id = ?",
+            ("https://pub-abc.r2.dev", bytes.fromhex(allocation["id"])),
+        )
+    assert Provisioning.derive_team_join_state(root, alice_hex, "ProjectX")["route"] != "ready"
+
+    published = Provisioning.publish_teammate_berth_storage_announcement(
+        root,
+        alice_hex,
+        "ProjectX",
+        team_result["teammate_id_hex"],
+        team_result["berth_id_hex"],
+        Provisioning.get_berth_cloud_allocation_for_berth(
+            root, alice_hex, team_result["berth_id_hex"]
+        ),
+    )
+
+    assert published["wrote"] is True
+    assert published["read_url"] == "https://pub-abc.r2.dev"
+    assert Provisioning.derive_team_join_state(root, alice_hex, "ProjectX")["route"] == "ready"

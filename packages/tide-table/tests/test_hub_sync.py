@@ -181,7 +181,7 @@ async def _setup_two_teammate_team(root, minio_server_gen, hub_gen):
             "SELECT * FROM teammate_berth_storage_announcement WHERE teammate_id = ?",
             (bytes.fromhex(bob_teammate_id),)).fetchall()
         alice_db.executemany(
-            "INSERT OR IGNORE INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            "INSERT OR IGNORE INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
     assert (await managers["Alice"].reconcile_team_route(TEAM, app_name=APP))["route"] == "ready"
 
     teammate_ids = {"Alice": alice_teammate_id, "Bob": bob_teammate_id}

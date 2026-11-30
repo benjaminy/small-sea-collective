@@ -302,7 +302,7 @@ def test_forged_copy_does_not_block_the_real_announcement(playground_dir):
     forged = real[:5] + ["forged-location"] + real[6:]
     # A forged copy under Bob's ID reaches Alice first, say through another teammate.
     conn = sqlite3.connect(alice_sync / "core.db")
-    conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", forged)
+    conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?,?)", forged)
     conn.commit()
     conn.close()
     # Bob's source carries his real row and an unrelated Constitution event.
