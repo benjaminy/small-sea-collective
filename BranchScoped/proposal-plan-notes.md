@@ -150,6 +150,10 @@ Candidates, all compatible with ciphertext-only storage:
   - Cloudflare's API turned on a bucket's `pub-<random>.r2.dev` domain, given the jurisdiction header `cf-r2-jurisdiction: us` that the endpoint's host names.
     An anonymous HTTPS GET through it worked about 3 seconds later.
   - Design for using this: `BranchScoped/r2-public-reads-design.md`.
+- **The two-person experiment passes with Alice and Bob both on R2** (one test account, two buckets each, November 30).
+  Teammates read each other through signed `r2.dev` read URLs, and the owners write through S3 with conditional writes.
+  The experiment sets up Alice's Core berth by hand, because nothing else runs explicit setup for the team creator's Core (see the design note).
+  Not yet tried: ntfy, two separate accounts, or a second provider.
 - **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
   1. A device uploads a new head with a plain write; the head records the head it replaced.
   2. It lists the head's versions.

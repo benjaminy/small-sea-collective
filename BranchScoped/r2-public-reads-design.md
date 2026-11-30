@@ -68,9 +68,9 @@ Nothing outside the R2 adapter knows about R2.
 - **A new device's first read.**
   A welcome bundle's descriptor carries only the bucket (`provisioning.py`, near line 2073), and the Hub's bootstrap reader accepts only S3 (`backend.py`, near line 1968).
   The two-person milestone doesn't need it; the four-device milestone does.
-- **The team creator's Core berth never gets explicit setup.**
-  `create_team` announces Core before any setup, and route preparation skips a route that already counts as ready, so on R2 the creator's Core would have no read URL.
-  The experiment runs setup for it by hand; the product needs either setup before the first announcement or readiness that knows setup is pending.
+- **The team creator's Core berth never got explicit setup** (fixed).
+  `create_team` used to announce Core before any setup, and route preparation skips a route that already counts as ready, so on R2 the creator's Core had no read URL.
+  Now `create_team` is local and announces nothing; the CLI and web UI then run `reconcile_team_route`, which sets up storage before signing the first announcement.
 - Custom domains, and turning `r2.dev` off when a berth is retired.
 - Rate limits on `r2.dev`: if the demo hits them, we will see it in the report.
 - A general "provider capabilities" framework.

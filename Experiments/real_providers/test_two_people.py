@@ -282,18 +282,11 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             )
 
         with report.step("alice publishes Core and an invitation") as entry:
+            # create_team is local; this sets up Alice's Core storage and then
+            # announces it, read URL included.
+            entry["report"] = anyio.run(alice_manager.reconcile_team_route, TEAM)
+            assert entry["report"]["route"] == "ready", entry["report"]
             alice_core = _session(alice_http, "Alice", TEAM, app_name=_CORE_APP)
-            # create_team announced Core before any setup, and nothing later
-            # runs explicit setup for a route that already counts as ready.
-            # On R2, only explicit setup turns on public reads, so do it here
-            # and announce the read URL it records.
-            _cloud_setup(alice_http, alice_core, entry)
-            alice_core_berth = _berth(alice_http, alice_core)
-            alice_manager.publish_teammate_berth_storage_announcement(
-                TEAM,
-                alice_core_berth,
-                provisioning.get_berth_cloud_allocation_for_berth(alice_root, alice, alice_core_berth),
-            )
             _push_core(alice_http, alice_root, alice_core, alice)
             invitation = provisioning.create_invitation(
                 alice_root, alice, TEAM,

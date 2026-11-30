@@ -90,6 +90,23 @@ def _core_allocation_bucket(root, participant_hex, team_result):
     return allocation["location"]
 
 
+def _announce_core_allocation(root, participant_hex, team_result):
+    """Announce the creator's Core allocation, as route preparation would after setup.
+
+    create_team is local and announces nothing.
+    """
+    return Provisioning.publish_teammate_berth_storage_announcement(
+        root,
+        participant_hex,
+        "ProjectX",
+        bytes.fromhex(team_result["teammate_id_hex"]),
+        bytes.fromhex(team_result["berth_id_hex"]),
+        Provisioning.get_berth_cloud_allocation_for_berth(
+            root, participant_hex, team_result["berth_id_hex"]
+        ),
+    )
+
+
 def _signed_storage_announcement(
     *,
     teammate_id: bytes,
@@ -193,6 +210,7 @@ def test_peer_download_falls_back_when_announcement_signature_is_invalid(
         secret_key=minio["secret_key"],
     )
     team_result = Provisioning.create_team(root, alice_hex, "ProjectX")
+    _announce_core_allocation(root, alice_hex, team_result)
 
     app.state.backend = backend
     client = TestClient(app)
@@ -251,6 +269,7 @@ def test_peer_download_falls_back_when_announcement_signer_loses_trust(
         secret_key=minio["secret_key"],
     )
     team_result = Provisioning.create_team(root, alice_hex, "ProjectX")
+    _announce_core_allocation(root, alice_hex, team_result)
 
     app.state.backend = backend
     client = TestClient(app)
@@ -463,14 +482,15 @@ def test_peer_read_does_not_use_current_device_bootstrap_allowance(
         )
 
 
-def test_create_team_publishes_creator_storage_for_peer_download(
+def test_announcing_the_creators_allocation_enables_peer_download(
     playground_dir, minio_server_gen
 ):
-    """create_team alone makes the creator's berth storage discoverable.
+    """create_team announces nothing; announcing its allocation makes it discoverable.
 
-    No manual publish_teammate_berth_storage_announcement call: this proves the
-    production publishing wired into create_team (issue #138) is what enables
-    peer discovery now that the legacy team_device transport fallback is gone.
+    Storage setup must come before the first announcement, because setup may
+    produce a read URL the announcement carries, and setup goes through the
+    Hub while create_team is local. The legacy team_device transport fallback
+    is gone, so nothing else can route to the creator.
     """
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
@@ -490,7 +510,10 @@ def test_create_team_publishes_creator_storage_for_peer_download(
     client = TestClient(app)
     session_hex = _request_and_confirm(client)
 
-    # create_team published the creator's announcement for the allocated bucket.
+    with pytest.raises(SmallSea.SmallSeaNotFoundExn):
+        backend._download_peer_file(session_hex, team_result["teammate_id_hex"], "peer.txt")
+
+    _announce_core_allocation(root, alice_hex, team_result)
     announced_bucket = _core_allocation_bucket(root, alice_hex, team_result)
     s3 = _make_bucket_public(minio, announced_bucket)
     s3.put_object(Bucket=announced_bucket, Key="peer.txt", Body=b"creator-data")

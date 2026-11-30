@@ -63,8 +63,21 @@ def _established_alice(root, *, storage=True):
     alice_hex = provisioning.create_new_participant(root, "Alice")
     if storage:
         _add_storage(root, alice_hex, "alice-cloud")
-    provisioning.create_team(root, alice_hex, TEAM)
+    team = provisioning.create_team(root, alice_hex, TEAM)
+    _announce_core_allocation(root, alice_hex, team)
     return alice_hex
+
+
+def _announce_core_allocation(root, participant_hex, team):
+    """Announce the creator's Core allocation, as route preparation does after
+    storage setup. create_team is local and announces nothing."""
+    allocation = provisioning.get_berth_cloud_allocation_for_berth(
+        root, participant_hex, team["berth_id_hex"]
+    )
+    if allocation is not None:
+        provisioning.publish_teammate_berth_storage_announcement(
+            root, participant_hex, TEAM, team["teammate_id_hex"], team["berth_id_hex"], allocation
+        )
 
 
 class _FakeSession:
@@ -1012,3 +1025,24 @@ def test_read_back_returns_the_signed_row_not_a_forged_copy(playground_dir):
 
     assert announcement is not None
     assert announcement.location == real[5]
+
+
+def test_a_new_team_is_set_up_before_its_first_announcement(playground_dir):
+    """Setup may record a read URL the announcement must carry, so the
+    creator's Core route is announced only after storage setup."""
+    root = pathlib.Path(playground_dir)
+    alice_hex = provisioning.create_new_participant(root, "Alice")
+    _add_storage(root, alice_hex, "alice-cloud")
+    provisioning.create_team(root, alice_hex, TEAM)
+    assert _announcement_rows(root, alice_hex) == []
+    assert _state(root, alice_hex)["route"] == "pending"
+
+    rows_seen_by_setup = []
+    session = _FakeSession(
+        on_ready=lambda: rows_seen_by_setup.append(_announcement_rows(root, alice_hex))
+    )
+    report = anyio.run(_manager(root, alice_hex, session=session).reconcile_team_route, TEAM)
+
+    assert report["route"] == "ready"
+    assert rows_seen_by_setup == [[]]
+    assert len(_announcement_rows(root, alice_hex)) == 1

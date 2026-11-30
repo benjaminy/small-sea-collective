@@ -3783,10 +3783,10 @@ def _insert_teammate_berth_storage_announcement(
     """Sign and insert a teammate-berth storage announcement using an open conn.
 
     Transaction-safe core of `publish_teammate_berth_storage_announcement`.
-    Provisioning flows that already hold a write transaction on the team
-    `core.db` (e.g. `create_team`) must call this with their live `conn`
-    rather than the public helper, which opens its own engine and would
-    deadlock (`database is locked`) against the caller's open transaction.
+    A flow that already holds a write transaction on the team `core.db` must
+    call this with its live `conn` rather than the public helper, which opens
+    its own engine and would deadlock (`database is locked`) against the
+    caller's open transaction.
     """
     signer_key_id = key_id_from_public(public_key)
     protocol = allocation_record["protocol"]
@@ -5660,7 +5660,12 @@ def create_team(root_dir, participant_hex, team_name):
     creates the team directory with its own core.db (teammate table),
     and initializes a git repo for the team sync directory.
 
-    Returns {"team_id_hex": ..., "teammate_id_hex": ...}.
+    Local only: it allocates the creator's Core storage but does not announce
+    it. Storage setup goes through the Hub and may produce a read URL that
+    the announcement must carry, so the route is announced afterwards by
+    `TeamManager.reconcile_team_route`, which sets up storage first.
+
+    Returns {"team_id_hex": ..., "teammate_id_hex": ..., "berth_id_hex": ...}.
     """
     root_dir = pathlib.Path(root_dir)
     participant_dir = root_dir / "Participants" / participant_hex
@@ -5740,9 +5745,7 @@ def create_team(root_dir, participant_hex, team_name):
             "SmallSeaCollectiveCore",
             lambda _teammate_id: "read-write",
         )
-        creator_allocation = _auto_allocate_berth_cloud_if_available(
-            root_dir, participant_hex, berth_id
-        )
+        _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id)
         _upsert_team_device_row(
             conn,
             teammate_id,
@@ -5757,22 +5760,6 @@ def create_team(root_dir, participant_hex, team_name):
             team_id=team_id,
             team_device_public_key=team_keys["device_key"].public_key,
         )
-        # Announce the creator's berth storage so peers discover it through the
-        # signed teammate_berth_storage_announcement channel rather than legacy
-        # team_device transport fields. Done in-transaction (the public helper
-        # would deadlock against this open write transaction) and signed with
-        # the creator's own team device key, the only key trusted for this
-        # teammate.
-        if creator_allocation is not None:
-            _insert_teammate_berth_storage_announcement(
-                conn,
-                team_id=team_id,
-                teammate_id=teammate_id,
-                berth_id=berth_id,
-                allocation_record=creator_allocation,
-                private_key=team_keys["device_private_key"],
-                public_key=team_keys["device_key"].public_key,
-            )
 
     # --- Git init ---
     repo = core_signed_repo(

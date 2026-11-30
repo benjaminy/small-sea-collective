@@ -957,6 +957,11 @@ columns; there is no legacy fallback. Admission, bootstrap, and team creation
 publish a teammate-berth storage announcement for the berth they allocate, so a
 teammate with no valid signed announcement simply reports `missing`.
 
+Storage setup always comes before a berth's first announcement, because setup may record a `read_url` the announcement must carry.
+So `create_team` is local: it allocates the creator's Core storage and leaves the route pending.
+The CLI and the web UI then run `reconcile_team_route`, which sets up storage through the Hub and then signs the announcement.
+If the Hub is unavailable, the team exists with a pending route, and reconciling later finishes it.
+
 ---
 
 ### App Management

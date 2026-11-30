@@ -111,6 +111,9 @@ def create_team(ctx, team_name):
     manager = _make_manager(ctx)
     manager.create_team(team_name)
     click.echo(f"Created team '{team_name}'")
+    # Setup, then the first announcement: the route may need the read URL
+    # that storage setup produces.
+    _report_route(anyio.run(manager.reconcile_team_route, team_name), team_name)
 
 
 @cli.command("list")

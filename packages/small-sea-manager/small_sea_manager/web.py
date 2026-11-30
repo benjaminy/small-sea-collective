@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 import pathlib
 from typing import Any
 
@@ -80,6 +81,9 @@ _RECONCILABLE_ROUTE_REASONS = frozenset(
 #: NoteToSelf push and refresh both need the NoteToSelf session; integration
 #: does not, because it reads only local refs and the local database.
 _CONNECT_TO_HUB_FIRST = "Connect to Hub above before pushing or refreshing NoteToSelf."
+
+
+_LOG = logging.getLogger(__name__)
 
 
 def _route_reason_guidance(route_reason, route_reason_cloud_storage_id, providers) -> str:
@@ -671,6 +675,13 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
             error = None
         except Exception as e:
             error = str(e)
+        if error is None:
+            # Setup, then the first announcement. A route left pending shows
+            # on the team page, where it can be retried.
+            try:
+                await mgr.reconcile_team_route(team_name)
+            except Exception:
+                _LOG.exception("Preparing the new team's storage route failed")
         return templates.TemplateResponse(
             "fragments/sidebar_teams.html",
             {"request": request, "teams": _teams_with_status(mgr), "error": error},

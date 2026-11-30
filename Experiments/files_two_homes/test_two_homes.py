@@ -145,6 +145,8 @@ def test_two_independent_homes_survive_bob_restart(tmp_path, minio_server_gen, m
             provisioning.get_berth_cloud_allocation_for_berth(alice_root, alice, alice_berth),
         )
 
+        # create_team is local; this sets up Alice's Core storage, then announces it.
+        assert anyio.run(alice_manager.reconcile_team_route, TEAM)["route"] == "ready"
         alice_core = _session(alice_http, "Alice", TEAM, app_name=_CORE_APP)
         _push_core(alice_http, alice_root, alice_core, alice)
         invitation = provisioning.create_invitation(

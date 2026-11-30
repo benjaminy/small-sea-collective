@@ -31,7 +31,24 @@ def _alice_with_team(root, team_name="ProjectX"):
     cloud_dir.mkdir()
     alice_hex = Provisioning.create_new_participant(root, "Alice")
     Provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(cloud_dir))
-    return alice_hex, Provisioning.create_team(root, alice_hex, team_name)
+    team = Provisioning.create_team(root, alice_hex, team_name)
+    _announce_allocation(root, alice_hex, team, team_name)
+    return alice_hex, team
+
+
+def _announce_allocation(root, participant_hex, team, team_name="ProjectX"):
+    """Announce the creator's Core allocation, as route preparation does after
+    storage setup. create_team is local and announces nothing."""
+    return Provisioning.publish_teammate_berth_storage_announcement(
+        root,
+        participant_hex,
+        team_name,
+        team["teammate_id_hex"],
+        team["berth_id_hex"],
+        Provisioning.get_berth_cloud_allocation_for_berth(
+            root, participant_hex, team["berth_id_hex"]
+        ),
+    )
 
 
 def _team_db(root, participant_hex, team_name="ProjectX") -> pathlib.Path:
@@ -102,8 +119,6 @@ def test_a_valid_core_announcement_reports_announced(playground_dir):
     root = pathlib.Path(playground_dir)
     alice_hex, team = _alice_with_team(root)
 
-    # create_team publishes the creator's own Core route when an allocation is
-    # available, so the column reports it without any further Manager action.
     alice = _self_row(TeamManager(root, alice_hex))
     assert alice["core_route_status"] == "announced"
     assert alice["effective_core_route"]["protocol"] == "localfolder"
@@ -360,9 +375,9 @@ def test_teammate_berth_storage_publish_is_deduped_by_current_location(playgroun
             """
         ).fetchall()
 
-    # create_team already published the initial announcement for this berth's
-    # allocation, so re-publishing the same allocation is deduped against it.
-    assert first["wrote"] is False
+    # create_team announces nothing, so the first publish writes and
+    # re-publishing the same allocation is deduped against it.
+    assert first["wrote"] is True
     assert second["wrote"] is False
     assert second["announcement_id_hex"] == first["announcement_id_hex"]
     assert third["wrote"] is True
@@ -385,6 +400,7 @@ def test_a_new_read_url_republishes_the_route(playground_dir):
         root, alice_hex, team_result["berth_id_hex"]
     )
     assert allocation["read_url"] is None
+    _announce_allocation(root, alice_hex, team_result)
     assert Provisioning.derive_team_join_state(root, alice_hex, "ProjectX")["route"] == "ready"
 
     with sqlite3.connect(str(note_to_self_sync_db_path(root, alice_hex))) as conn:

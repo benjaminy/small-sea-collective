@@ -54,8 +54,21 @@ def _alice(root, *, storage=True):
         provisioning.add_cloud_storage(
             root, alice_hex, protocol="localfolder", url=str(cloud_dir)
         )
-    provisioning.create_team(root, alice_hex, TEAM)
+    team = provisioning.create_team(root, alice_hex, TEAM)
+    _announce_core_allocation(root, alice_hex, team)
     return alice_hex
+
+
+def _announce_core_allocation(root, participant_hex, team):
+    """Announce the creator's Core allocation, as route preparation does after
+    storage setup. create_team is local and announces nothing."""
+    allocation = provisioning.get_berth_cloud_allocation_for_berth(
+        root, participant_hex, team["berth_id_hex"]
+    )
+    if allocation is not None:
+        provisioning.publish_teammate_berth_storage_announcement(
+            root, participant_hex, TEAM, team["teammate_id_hex"], team["berth_id_hex"], allocation
+        )
 
 
 class _CloudRefusingSession:
