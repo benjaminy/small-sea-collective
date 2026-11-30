@@ -703,18 +703,31 @@ def test_materialization_failure_returns_cloud_materialization_failed(
     _assert_cloud_storage_required(resp, "cloud_materialization_failed")
 
 
-def test_materialization_failure_names_the_refused_s3_operation(test_env, monkeypatch):
-    from botocore.exceptions import ClientError
+class _PolicyRefusingS3:
+    """Creates buckets but refuses public bucket policies, like Backblaze B2."""
+
+    def __init__(self, acl_code=None):
+        self.acl_code = acl_code
+        self.acls = []
+
+    def create_bucket(self, Bucket):
+        pass
+
+    def put_bucket_policy(self, Bucket, Policy):
+        from botocore.exceptions import ClientError
+
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutBucketPolicy")
+
+    def put_bucket_acl(self, Bucket, ACL):
+        from botocore.exceptions import ClientError
+
+        if self.acl_code:
+            raise ClientError({"Error": {"Code": self.acl_code}}, "PutBucketAcl")
+        self.acls.append(ACL)
+
+
+def _setup_with_s3_client(test_env, monkeypatch, s3):
     from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
-
-    class PolicyRefusingS3:
-        """Creates buckets but refuses public bucket policies, like AWS by default."""
-
-        def create_bucket(self, Bucket):
-            pass
-
-        def put_bucket_policy(self, Bucket, Policy):
-            raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutBucketPolicy")
 
     client = test_env["client"]
     backend = test_env["backend"]
@@ -730,17 +743,31 @@ def test_materialization_failure_names_the_refused_s3_operation(test_env, monkey
     monkeypatch.setattr(
         backend,
         "_make_storage_adapter_from_record",
-        lambda _session, cloud: SmallSeaS3Adapter(PolicyRefusingS3(), cloud.location),
+        lambda _session, cloud: SmallSeaS3Adapter(s3, cloud.location),
     )
+    return client.post("/cloud/setup", headers={"Authorization": f"Bearer {session_hex}"})
 
-    resp = client.post("/cloud/setup", headers={"Authorization": f"Bearer {session_hex}"})
+
+def test_refused_bucket_policy_falls_back_to_public_read_acl(test_env, monkeypatch):
+    s3 = _PolicyRefusingS3()
+
+    resp = _setup_with_s3_client(test_env, monkeypatch, s3)
+
+    assert resp.status_code == 200
+    assert s3.acls == ["public-read"]
+
+
+def test_materialization_failure_names_the_refused_s3_operation(test_env, monkeypatch):
+    resp = _setup_with_s3_client(
+        test_env, monkeypatch, _PolicyRefusingS3(acl_code="AccessControlListNotSupported")
+    )
 
     assert resp.status_code == 409
     assert resp.json() == {
         "error": "cloud_storage_required",
         "reason": "cloud_materialization_failed",
-        "failed_operation": "PutBucketPolicy",
-        "provider_code": "AccessDenied",
+        "failed_operation": "PutBucketAcl",
+        "provider_code": "AccessControlListNotSupported",
     }
 
 

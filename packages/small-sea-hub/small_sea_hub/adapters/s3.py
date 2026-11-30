@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Optional
 
 from botocore.exceptions import (
@@ -22,6 +23,8 @@ from small_sea_hub.cloud_errors import (
     provider_failure,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class SmallSeaS3Adapter(SmallSeaStorageAdapter):
     def __init__(self, s3, bucket_name):
@@ -29,7 +32,12 @@ class SmallSeaS3Adapter(SmallSeaStorageAdapter):
         self.s3 = s3
 
     def ensure_bucket_public(self):
-        """Create the bucket if absent and apply a public-read policy."""
+        """Create the bucket if absent and make it publicly readable.
+
+        Try a public-read bucket policy first (MinIO, AWS).
+        Providers that refuse bucket policies, such as Backblaze B2,
+        get the canned ACL public-read instead.
+        """
         try:
             self.s3.create_bucket(Bucket=self.bucket_name)
         except ClientError as e:
@@ -47,7 +55,15 @@ class SmallSeaS3Adapter(SmallSeaStorageAdapter):
                 "Resource": [f"arn:aws:s3:::{self.bucket_name}/*"],
             }]
         })
-        self.s3.put_bucket_policy(Bucket=self.bucket_name, Policy=policy)
+        try:
+            self.s3.put_bucket_policy(Bucket=self.bucket_name, Policy=policy)
+        except ClientError as exn:
+            # Keep the policy refusal on record; an ACL failure would hide it.
+            logger.warning(
+                "PutBucketPolicy refused with %s; trying the public-read ACL",
+                exn.response["Error"].get("Code"),
+            )
+            self.s3.put_bucket_acl(Bucket=self.bucket_name, ACL="public-read")
 
     def materialize(self) -> MaterializationOutcome:
         try:

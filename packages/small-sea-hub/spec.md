@@ -215,6 +215,8 @@ is the bucket name, plus `access_key` and `secret_key` in local
 Uses AWS Signature Version 4.
 For S3, Manager-generated requested bucket names should obey provider naming
 rules, for example `ss-{uuid7_hex}`.
+To make a bucket public, the Hub applies a public-read bucket policy.
+If the provider refuses the policy, as Backblaze B2 does, the Hub applies the canned ACL `public-read` instead.
 Current peer S3 reads use anonymous reads from public-readable buckets. Whether
 public-readable buckets remain the medium-term model is an open question.
 
@@ -319,7 +321,7 @@ Materialization outcomes:
 | `failed` | `409` with `reason: "cloud_materialization_failed"` | `409` with `reason: "cloud_materialization_failed"` |
 | conditional writeback conflict | Re-read and proceed if possible, otherwise `409` with `reason: "cloud_allocation_conflict"` | Same as storage operation |
 
-When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketPolicy`) and `provider_code` (the provider's error code, such as `AccessDenied`).
+When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketAcl`; a refused `PutBucketPolicy` only appears in the log, because the ACL fallback follows it) and `provider_code` (the provider's error code, such as `AccessDenied`).
 The Hub also logs both at warning level.
 
 ### Peer Storage Routing
