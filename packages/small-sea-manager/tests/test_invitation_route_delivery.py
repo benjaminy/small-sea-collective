@@ -40,7 +40,7 @@ from small_sea_note_to_self.db import (
     list_admission_acceptance_artifacts,
     save_admission_acceptance_artifact,
 )
-from test_support import fetch_main, publish_main
+from test_support import announce_core_route, fetch_main, publish_main
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 from wrasse_trust.transport import (
     TeammateBerthStorageAnnouncement,
@@ -79,6 +79,7 @@ def _setup(root: pathlib.Path, *, bob_cloud: bool = True):
             root, bob_hex, protocol="localfolder", url=str(bob_cloud_dir)
         )
     provisioning.create_team(root, alice_hex, TEAM)
+    announce_core_route(root, alice_hex, TEAM)
     _push(_sync_dir(root, alice_hex), alice_cloud)
     return alice_hex, bob_hex, alice_cloud
 
@@ -1248,6 +1249,7 @@ def test_accept_retries_after_inviter_had_not_published(playground_dir):
         root, alice_hex, protocol="localfolder", url=str(alice_cloud)
     )
     provisioning.create_team(root, alice_hex, TEAM)
+    announce_core_route(root, alice_hex, TEAM)
     token = provisioning.create_invitation(
         root, alice_hex, TEAM,
         {"protocol": "localfolder", "url": str(alice_cloud)},

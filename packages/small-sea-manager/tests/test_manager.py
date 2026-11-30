@@ -17,7 +17,7 @@ from small_sea_client.client import SmallSeaHubUnavailable
 import small_sea_manager.manager as manager_module
 from small_sea_manager.manager import TeamManager, _CORE_APP
 from small_sea_manager.web import create_app
-from test_support import publish_main
+from test_support import announce_core_route, publish_main
 
 
 def test_team_manager_session_cache_is_keyed_by_team_and_mode(playground_dir):
@@ -244,6 +244,7 @@ def _create_shared_team_with_bob(root: pathlib.Path):
     Provisioning.add_cloud_storage(root, bob_hex, protocol="localfolder", url=str(bob_cloud))
 
     Provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     alice_repo = root / "Participants" / alice_hex / "ProjectX" / "Sync"
     _push_to_localfolder(alice_repo, alice_cloud)
 
@@ -338,6 +339,7 @@ def test_admission_event_dismissals_persist_across_manager_instances(playground_
     alice_hex = Provisioning.create_new_participant(root, "Alice")
     Provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(cloud_dir))
     Provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
 
     linked_public_key = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
     linked_cert = Provisioning.issue_device_link_for_teammate(root, alice_hex, "ProjectX", linked_public_key)
@@ -432,6 +434,7 @@ def test_manager_web_renders_steward_and_non_steward_admission_controls(playgrou
     Provisioning.add_cloud_storage(root, bob_hex, protocol="localfolder", url=str(bob_cloud))
 
     Provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     alice_repo = root / "Participants" / alice_hex / "ProjectX" / "Sync"
     _push_to_localfolder(alice_repo, alice_cloud)
 

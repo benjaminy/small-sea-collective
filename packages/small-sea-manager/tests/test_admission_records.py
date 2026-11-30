@@ -33,7 +33,7 @@ from wrasse_trust.constitution import (
     verify_constitution_record,
 )
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
-from test_support import publish_main
+from test_support import announce_core_route, publish_main
 
 
 def _push(repo_dir: pathlib.Path, cloud_dir: pathlib.Path):
@@ -47,6 +47,7 @@ def _setup_team(root: pathlib.Path, *, quorum: int | None = None):
     bob_hex = provisioning.create_new_participant(root, "Bob")
     provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(cloud))
     provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     if quorum is not None:
         provisioning.set_team_admission_policy(root, alice_hex, "ProjectX", quorum=quorum)
     alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"
@@ -1110,6 +1111,7 @@ def test_removal_rebuild_preserves_evidence(playground_dir):
     provisioning.set_teammate_integration_mode(root, alice, "ProjectX", bob_id, core_berth, "automatic")
     # Bob authors a signed proposal, whose foreign key used to cascade on removal.
     shutil.copy2(alice_sync / "core.db", bob_sync / "core.db")
+    announce_core_route(root, bob, "ProjectX")
     provisioning.create_invitation(
         root, bob, "ProjectX",
         invitee_label="Carol",

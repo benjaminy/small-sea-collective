@@ -758,6 +758,8 @@ An announcement may carry a `read_url`: an HTTPS base URL under which teammates 
 It is set when storage setup turned on public reads somewhere other than the protocol's own reader, such as Cloudflare R2's `r2.dev` domain, and is the empty string otherwise.
 The signature covers it, and the route is ready only when this device's announcement carries the allocation's current `read_url`.
 The invitation token carries the inviter's Core `read_url` in `inviter_cloud`, so the invitee's first read follows the same rule.
+The Manager creates an invitation only when the inviter's Core route is ready.
+Otherwise a failed setup would leave an empty `read_url` in a token that no later setup can change.
 
 Because the sidecar is not bound to the acceptance, a courier can strip it, and
 a courier holding several valid announcements from that key could replay an
@@ -953,8 +955,8 @@ Current runtime status exposed by Manager reads is:
 
 A signed `teammate_berth_storage_announcement` is the only source of peer storage
 routing. `team_device` carries device identity only and has no transport
-columns; there is no legacy fallback. Admission, bootstrap, and team creation
-publish a teammate-berth storage announcement for the berth they allocate, so a
+columns; there is no legacy fallback. Admission, bootstrap, and route preparation
+after team creation publish a teammate-berth storage announcement for the berth they allocate, so a
 teammate with no valid signed announcement simply reports `missing`.
 
 Storage setup always comes before a berth's first announcement, because setup may record a `read_url` the announcement must carry.

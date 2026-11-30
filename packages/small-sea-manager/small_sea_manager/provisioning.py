@@ -218,6 +218,16 @@ class CloudLocationMissingError(CloudStorageRequiredError):
     reason = "cloud_location_missing"
 
 
+class CoreRouteNotReadyError(CloudStorageRequiredError):
+    """This device has not announced the team's current Core allocation.
+
+    An invitation copies the route into its token, and no later setup can
+    change a token someone already holds.
+    """
+
+    reason = "core_route_not_ready"
+
+
 class BerthSourceAmbiguousError(CloudStorageRequiredError):
     """More than one live allocation names this berth.
 
@@ -5990,6 +6000,11 @@ def create_invitation(
     inviter_core_cloud = _core_cloud_allocation_or_raise(
         root_dir, participant_hex, team_name
     )
+    if derive_team_join_state(root_dir, participant_hex, team_name)["route"] != "ready":
+        raise CoreRouteNotReadyError(
+            f"Team '{team_name}' has no announced Core route yet. "
+            f"Prepare it first (manager reconcile-route {team_name})."
+        )
     if inviter_cloud is not None:
         if (
             inviter_cloud.get("protocol") != inviter_core_cloud["protocol"]

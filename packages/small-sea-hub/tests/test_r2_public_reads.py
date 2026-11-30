@@ -144,3 +144,74 @@ def test_invitation_reads_use_the_read_url(r2_env):
     assert found == (True, b"head", "etag-1")
     assert missing[0] is False
     assert missing[2].absent
+
+
+@respx.mock
+def test_read_url_keys_are_encoded_as_paths(r2_env):
+    route = respx.get("https://pub-abc.r2.dev/dir/a%23b%3Fc").respond(
+        200, content=b"x", headers={"ETag": '"etag-1"'}
+    )
+
+    found = r2_env["backend"].proxy_cloud_file(
+        r2_env["session_hex"], "r2", ENDPOINT, "ss-bucket", "dir/a#b?c",
+        read_url="https://pub-abc.r2.dev",
+    )
+
+    assert found == (True, b"x", "etag-1")
+    assert route.called
+
+
+@respx.mock
+def test_a_plain_http_read_url_is_refused(r2_env):
+    found = r2_env["backend"].proxy_cloud_file(
+        r2_env["session_hex"], "r2", ENDPOINT, "ss-bucket", "latest-link.yaml",
+        read_url="http://pub-abc.r2.dev",
+    )
+
+    assert found[0] is False
+    assert not found[2].absent
+    assert not respx.calls
+
+
+def _adapter(handle):
+    return SmallSeaR2Adapter(
+        _BucketOnlyS3(), "ss-bucket", api_token="token-value", account_id=ACCOUNT,
+        jurisdiction="us", http=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+
+
+def test_an_html_error_page_reports_the_operation_and_status():
+    adapter = _adapter(lambda request: httpx.Response(502, text="<html>Bad gateway</html>"))
+
+    with pytest.raises(SmallSea.CloudMaterializationFailedExn) as caught:
+        adapter.enable_public_reads()
+
+    assert caught.value.details == {"failed_operation": "EnableR2DevDomain", "provider_code": "502"}
+
+
+def test_a_timeout_reports_the_operation():
+    def handle(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(SmallSea.CloudMaterializationFailedExn) as caught:
+        _adapter(handle).enable_public_reads()
+
+    assert caught.value.details == {
+        "failed_operation": "EnableR2DevDomain", "provider_code": "ReadTimeout",
+    }
+
+
+def test_token_verification_failures_report_the_operation(monkeypatch):
+    monkeypatch.setattr(r2_module, "_token_ids", {})
+
+    def timeout(request):
+        raise httpx.ConnectTimeout("slow", request=request)
+
+    for handle, code in (
+        (lambda request: httpx.Response(403, text="<html>Forbidden</html>"), "403"),
+        (timeout, "ConnectTimeout"),
+    ):
+        http = httpx.Client(transport=httpx.MockTransport(handle))
+        with pytest.raises(SmallSea.CloudMaterializationFailedExn) as caught:
+            r2_s3_credentials("token-value", ACCOUNT, http)
+        assert caught.value.details == {"failed_operation": "VerifyToken", "provider_code": code}

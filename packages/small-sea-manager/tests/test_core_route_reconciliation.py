@@ -21,7 +21,7 @@ import small_sea_hub.backend as SmallSea
 import small_sea_manager.provisioning as provisioning
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
-from small_sea_client.client import SmallSeaHubUnavailable
+from small_sea_client.client import SmallSeaCloudStorageRequired, SmallSeaHubUnavailable
 from small_sea_hub.cloud_errors import (
     CloudAnnouncementMissingExn,
     MaterializationOutcome,
@@ -30,7 +30,10 @@ from small_sea_hub.server import app
 from small_sea_manager.cli import cli
 from small_sea_manager.manager import TeamManager
 from small_sea_manager.web import create_app
-from small_sea_note_to_self.db import list_admission_acceptance_artifacts
+from small_sea_note_to_self.db import (
+    attached_note_to_self_connection,
+    list_admission_acceptance_artifacts,
+)
 from small_sea_note_to_self.ids import uuid7
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 from wrasse_trust.transport import (
@@ -1046,3 +1049,40 @@ def test_a_new_team_is_set_up_before_its_first_announcement(playground_dir):
     assert report["route"] == "ready"
     assert rows_seen_by_setup == [[]]
     assert len(_announcement_rows(root, alice_hex)) == 1
+
+
+def test_an_invitation_waits_for_the_route_setup_produces(playground_dir):
+    """A token copies the route, and no later setup can change a token someone
+    already holds. So after a failed setup there is no invitation, and after a
+    successful retry the invitation carries the read URL setup recorded."""
+    root = pathlib.Path(playground_dir)
+    alice_hex = provisioning.create_new_participant(root, "Alice")
+    _add_storage(root, alice_hex, "alice-cloud")
+    provisioning.create_team(root, alice_hex, TEAM)
+
+    failing = _FakeSession(
+        error=SmallSeaCloudStorageRequired("cloud_materialization_failed", "EnableR2DevDomain")
+    )
+    report = anyio.run(_manager(root, alice_hex, session=failing).reconcile_team_route, TEAM)
+    assert report["route"] == "pending"
+    with pytest.raises(provisioning.CoreRouteNotReadyError):
+        TeamManager(root, alice_hex).create_invitation(TEAM, invitee_label="Bob")
+    with sqlite3.connect(str(_team_db(root, alice_hex))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM admission_proposal").fetchone()[0] == 0
+
+    def record_read_url():
+        # What the Hub's setup writes back for an R2 berth.
+        with attached_note_to_self_connection(root, alice_hex) as conn:
+            conn.execute(
+                "UPDATE berth_cloud_allocation SET read_url = ? WHERE id = ?",
+                ("https://pub-abc.r2.dev", bytes.fromhex(_allocation(root, alice_hex)["id"])),
+            )
+            conn.commit()
+
+    report = anyio.run(
+        _manager(root, alice_hex, session=_FakeSession(on_ready=record_read_url)).reconcile_team_route,
+        TEAM,
+    )
+    assert report["route"] == "ready"
+    token = TeamManager(root, alice_hex).create_invitation(TEAM, invitee_label="Bob")
+    assert provisioning._untokenize(token)["inviter_cloud"]["read_url"] == "https://pub-abc.r2.dev"

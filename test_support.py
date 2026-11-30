@@ -169,6 +169,25 @@ def publish_storage_announcement_for_session(backend, session_hex) -> dict | Non
     )
 
 
+def announce_core_route(root_dir, participant_hex, team_name) -> dict | None:
+    """Announce this device's Core allocation, as route preparation does after
+    storage setup. create_team is local and announces nothing, and invitations
+    need an announced route. Returns None when the team has no allocation."""
+    import small_sea_manager.provisioning as provisioning
+
+    state = provisioning.derive_team_join_state(root_dir, participant_hex, team_name)
+    if state["allocation"] is None:
+        return None
+    return provisioning.publish_teammate_berth_storage_announcement(
+        root_dir,
+        participant_hex,
+        team_name,
+        state["self_in_team"],
+        state["core_berth_id"],
+        state["allocation"],
+    )
+
+
 def acceptance_record_from_courier(courier_b64: str) -> dict:
     """Decode the `admission_acceptance` record out of a courier token."""
     import base64

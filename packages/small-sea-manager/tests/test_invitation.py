@@ -35,6 +35,7 @@ from small_sea_manager.provisioning import (
     list_invitations,
 )
 from test_support import (
+    announce_core_route,
     bootstrap_on_own_hub,
     accept_and_export,
     acceptance_record_from_courier,
@@ -126,6 +127,7 @@ def _localfolder_invitation(root, monkeypatch=None, forge_core=False):
     bob = create_new_participant(root, "Bob")
     provisioning.add_cloud_storage(root, alice, protocol="localfolder", url=str(cloud))
     provisioning.create_team(root, alice, "ProjectX")
+    announce_core_route(root, alice, "ProjectX")
     alice_sync = pathlib.Path(root) / "Participants" / alice / "ProjectX" / "Sync"
     publish_main(Repo(alice_sync / ".git", alice_sync), AsyncLocalFolderStore(str(cloud)))
     token = create_invitation(
@@ -173,6 +175,7 @@ def test_create_invitation(playground_dir):
     }
     provisioning.add_cloud_storage(root, alice_hex, **alice_cloud)
     create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     token = create_invitation(
         root, alice_hex, "ProjectX", alice_cloud, invitee_label="Bob"
     )
@@ -198,6 +201,7 @@ def test_create_invitation_includes_bucket(playground_dir):
     }
     provisioning.add_cloud_storage(root, alice_hex, **alice_cloud)
     create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     token_b64 = create_invitation(root, alice_hex, "ProjectX", alice_cloud)
     token_json = base64.b64decode(token_b64).decode()
     token = json.loads(token_json)

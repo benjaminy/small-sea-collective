@@ -8,7 +8,7 @@ from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
 
 import small_sea_manager.provisioning as provisioning
-from test_support import publish_main
+from test_support import announce_core_route, publish_main
 
 
 def _push_to_localfolder(repo_dir: pathlib.Path, cloud_dir: pathlib.Path):
@@ -93,6 +93,7 @@ def test_quorum_two_requires_second_steward_and_inviter_finalization(playground_
     carol_hex = provisioning.create_new_participant(root, "Carol")
     provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(alice_cloud))
     provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     provisioning.set_team_admission_policy(root, alice_hex, "ProjectX", quorum=2)
 
     alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"
@@ -155,6 +156,7 @@ def test_governance_drift_invalidates_proposal(playground_dir):
     bob_hex = provisioning.create_new_participant(root, "Bob")
     provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(alice_cloud))
     provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"
     _push_to_localfolder(alice_sync, alice_cloud)
 
@@ -207,6 +209,7 @@ def test_contributor_role_finalizes_as_proposal_only_on_core(playground_dir):
     bob_hex = provisioning.create_new_participant(root, "Bob")
     provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(alice_cloud))
     provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"
     _push_to_localfolder(alice_sync, alice_cloud)
 

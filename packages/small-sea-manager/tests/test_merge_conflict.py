@@ -21,7 +21,7 @@ from small_sea_manager.provisioning import (
     create_new_participant,
     create_team,
 )
-from test_support import fetch_main, publish_main
+from test_support import announce_core_route, fetch_main, publish_main
 
 ALICE_CLOUD = {
     "protocol": "localfolder",
@@ -62,6 +62,7 @@ def test_concurrent_invitations_merge(playground_dir):
 
     # 2. Create team on device 1
     team_result = create_team(root1, alice_hex, "ProjectX")
+    announce_core_route(root1, alice_hex, "ProjectX")
 
     team_sync_1 = root1 / "Participants" / alice_hex / "ProjectX" / "Sync"
 

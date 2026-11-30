@@ -36,7 +36,7 @@ from small_sea_note_to_self.sender_keys import (
     load_team_sender_key,
     save_peer_sender_key,
 )
-from test_support import async_hub_client, fetch_main, publish_main
+from test_support import announce_core_route, async_hub_client, fetch_main, publish_main
 
 OBJECT_PATH = "chains/latest-link.yaml"
 OTHER_PATH = "chains/other-link.yaml"
@@ -75,6 +75,7 @@ def team(tmp_path):
     bob = p.create_new_participant(tmp_path, "Bob")
     p.add_cloud_storage(tmp_path, alice, protocol="localfolder", url=str(cloud))
     created = p.create_team(tmp_path, alice, "ProjectX")
+    announce_core_route(tmp_path, alice, "ProjectX")
     p.register_app_for_participant(tmp_path, alice, "OtherApp")
     p.activate_app_for_team(tmp_path, alice, "ProjectX", "OtherApp")
     token = p.create_invitation(

@@ -45,13 +45,15 @@ def r2_s3_credentials(api_token: str, account_id: str, http: httpx.Client) -> tu
     token_hash = hashlib.sha256(api_token.encode()).hexdigest()
     token_id = _token_ids.get(token_hash)
     if token_id is None:
-        response = http.get(
+        response = _cloudflare_call(
+            "VerifyToken",
+            http.get,
             f"{CLOUDFLARE_API}/accounts/{account_id}/tokens/verify",
             headers={"Authorization": f"Bearer {api_token}"},
         )
-        if response.status_code != 200:
-            raise CloudMaterializationFailedExn("VerifyToken", str(response.status_code))
-        token_id = response.json()["result"]["id"]
+        token_id = (_json_body(response).get("result") or {}).get("id")
+        if response.status_code != 200 or not token_id:
+            raise CloudMaterializationFailedExn("VerifyToken", _error_code(response))
         _token_ids[token_hash] = token_id
     return token_id, token_hash
 
@@ -85,7 +87,9 @@ class SmallSeaR2Adapter(SmallSeaS3Adapter):
         headers = {"Authorization": f"Bearer {self.api_token}"}
         if self.jurisdiction:
             headers["cf-r2-jurisdiction"] = self.jurisdiction
-        response = self.http.put(
+        response = _cloudflare_call(
+            "EnableR2DevDomain",
+            self.http.put,
             f"{CLOUDFLARE_API}/accounts/{self.account_id}/r2/buckets/"
             f"{self.bucket_name}/domains/managed",
             headers=headers,
@@ -93,9 +97,32 @@ class SmallSeaR2Adapter(SmallSeaS3Adapter):
         )
         domain = None
         if response.status_code == 200:
-            domain = (response.json().get("result") or {}).get("domain")
+            domain = (_json_body(response).get("result") or {}).get("domain")
         if not domain:
-            errors = response.json().get("errors") if response.content else None
-            code = str(errors[0].get("code")) if errors else str(response.status_code)
-            raise CloudMaterializationFailedExn("EnableR2DevDomain", code)
+            raise CloudMaterializationFailedExn("EnableR2DevDomain", _error_code(response))
         return f"https://{domain}"
+
+
+def _cloudflare_call(operation: str, send, url: str, **kwargs) -> httpx.Response:
+    """Send one Cloudflare API request; a transport failure names `operation`."""
+    try:
+        return send(url, **kwargs)
+    except httpx.HTTPError as exn:
+        raise CloudMaterializationFailedExn(operation, type(exn).__name__) from exn
+
+
+def _json_body(response: httpx.Response) -> dict:
+    """The response's JSON object, or {} when the body is not one (an HTML error page, say)."""
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _error_code(response: httpx.Response) -> str:
+    """Cloudflare's first error code if the body has one, else the HTTP status."""
+    errors = _json_body(response).get("errors")
+    if errors and isinstance(errors[0], dict) and errors[0].get("code") is not None:
+        return str(errors[0]["code"])
+    return str(response.status_code)

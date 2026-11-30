@@ -88,9 +88,14 @@ def _classify_s3_download_error(code: str, detail: str):
 def _download_from_read_url(read_url: str, path: str, label: str):
     """Fetch one object anonymously from an announced HTTPS read URL."""
     import httpx
+    from urllib.parse import quote
 
+    if not read_url.startswith("https://"):
+        return False, None, provider_failure(f"{label} failed: read URL is not HTTPS")
+    # Encode the key as a path so characters like `#` and `?` stay part of it.
+    url = f"{read_url.rstrip('/')}/{quote(path, safe='/')}"
     try:
-        response = httpx.get(f"{read_url.rstrip('/')}/{path}", timeout=30)
+        response = httpx.get(url, timeout=30)
     except httpx.HTTPError as exn:
         return False, None, provider_failure(f"{label} failed: {type(exn).__name__}")
     if response.status_code == 404:

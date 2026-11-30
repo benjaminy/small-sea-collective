@@ -23,6 +23,7 @@ import pytest
 import small_sea_manager.provisioning as provisioning
 from fastapi.testclient import TestClient
 from small_sea_manager.web import create_app
+from test_support import announce_core_route
 
 TEAM = "ProjectX"
 
@@ -46,6 +47,7 @@ def _with_allocation(root: pathlib.Path) -> str:
         root, alice_hex, protocol="localfolder", url=str(cloud)
     )
     provisioning.create_team(root, alice_hex, TEAM)
+    announce_core_route(root, alice_hex, TEAM)
     return alice_hex
 
 

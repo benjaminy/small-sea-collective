@@ -231,6 +231,7 @@ Ordinary object I/O never calls Cloudflare's API.
 
 **Reads through a read URL:** when a teammate's selected announcement, or an invitation's inviter route, carries a `read_url`, the Hub fetches `{read_url}/{path}` with an anonymous HTTPS GET instead of using the protocol's own reader.
 A 404 means the object is absent.
+The Hub refuses a read URL that is not HTTPS, and encodes the key as a URL path, so characters like `#` and `?` stay part of the key.
 
 **Google Drive** (`protocol = "gdrive"`): OAuth2.
 Requires shared `client_id`, a berth allocation whose provider-facing location
@@ -333,7 +334,7 @@ Materialization outcomes:
 | `failed` | `409` with `reason: "cloud_materialization_failed"` | `409` with `reason: "cloud_materialization_failed"` |
 | conditional writeback conflict | Re-read and proceed if possible, otherwise `409` with `reason: "cloud_allocation_conflict"` | Same as storage operation |
 
-When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketAcl`; a refused `PutBucketPolicy` only appears in the log, because the ACL fallback follows it; for R2, `CreateBucket`, `VerifyToken` or `EnableR2DevDomain`, with Cloudflare's error code) and `provider_code` (the provider's error code, such as `AccessDenied`).
+When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketAcl`; a refused `PutBucketPolicy` only appears in the log, because the ACL fallback follows it; for R2, `CreateBucket`, `VerifyToken` or `EnableR2DevDomain`, with Cloudflare's error code, or the HTTP status when the body carries none, or the transport error's name when no response arrived) and `provider_code` (the provider's error code, such as `AccessDenied`).
 The Hub also logs both at warning level.
 
 ### Peer Storage Routing

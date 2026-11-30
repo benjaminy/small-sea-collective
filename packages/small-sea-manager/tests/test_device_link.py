@@ -16,7 +16,7 @@ from small_sea_manager.provisioning import (
     get_trusted_device_keys_for_teammate_in_team_db,
     issue_device_link_for_teammate,
 )
-from test_support import fetch_main, publish_main
+from test_support import announce_core_route, fetch_main, publish_main
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 
 
@@ -99,6 +99,7 @@ def test_device_link_honored_after_fetch_merge_without_extra_shared_state(playgr
         url=ALICE_CLOUD["url"],
     )
     team_result = create_team(root1, alice_hex, "ProjectX")
+    announce_core_route(root1, alice_hex, "ProjectX")
     team_id = bytes.fromhex(team_result["team_id_hex"])
     alice_teammate_id_hex = team_result["teammate_id_hex"]
     alice_teammate_id = bytes.fromhex(alice_teammate_id_hex)

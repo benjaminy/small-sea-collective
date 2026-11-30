@@ -19,6 +19,7 @@ from small_sea_manager.constitution_projection import decode_certificate
 
 from test_admission_proposals import _bootstrap_existing_steward_clone, _push_to_localfolder
 from test_admission_records import _admit, _setup_team
+from test_support import announce_core_route
 
 
 def _berth_ids(root, alice_hex):
@@ -320,6 +321,7 @@ def test_finalize_admission_returns_a_package_bob_can_import(playground_dir):
     carol_hex = provisioning.create_new_participant(root, "Carol")
     provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(alice_cloud))
     provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     provisioning.set_team_admission_policy(root, alice_hex, "ProjectX", quorum=2)
 
     alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"

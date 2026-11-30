@@ -21,7 +21,7 @@ from small_sea_manager.provisioning import (
     _team_row,
 )
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
-from test_support import publish_main
+from test_support import announce_core_route, publish_main
 
 
 def _request_and_confirm(client, team="ProjectX", mode="encrypted"):
@@ -106,6 +106,7 @@ def _create_shared_team_with_bob(root: Path):
     provisioning.add_cloud_storage(root, bob_hex, protocol="localfolder", url=str(bob_cloud))
 
     provisioning.create_team(root, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
     alice_repo = root / "Participants" / alice_hex / "ProjectX" / "Sync"
     _push_to_localfolder(alice_repo, alice_cloud)
 
