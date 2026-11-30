@@ -234,3 +234,86 @@ def test_removal_event_travels_by_core_union(playground_dir):
         # Bob retains Carol's certificate: the view, not row deletion, removes trust.
         assert conn.execute("SELECT 1 FROM key_certificate WHERE cert_id=?", (cert.cert_id,)).fetchone()
         assert conn.execute("SELECT count(*) FROM constitution_event WHERE event_type='teammate_removed'").fetchone()[0] == 1
+
+
+def _announcement_pair(playground_dir):
+    """Alice and Bob installations, with Alice already holding Bob's Core state."""
+    from test_sender_key_rotation import _bootstrap_remote_teammate_installation
+    import subprocess
+
+    state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
+    alice_root, alice = state["alice_root"], state["alice_hex"]
+    bob_root, bob = state["bob_root"], state["bob_hex"]
+    team_id, bob_id = provisioning._team_row(bob_root, bob, "ProjectX")
+    alice_sync = provisioning._team_sync_dir(alice_root, alice, "ProjectX")
+    bob_sync = provisioning._team_sync_dir(bob_root, bob, "ProjectX")
+    bob_repo = Repo(bob_sync / ".git", bob_sync)
+    with sqlite3.connect(bob_sync / "core.db") as conn:
+        berth_id = conn.execute("SELECT id FROM team_app_berth LIMIT 1").fetchone()[0]
+
+    def bob_commits():
+        bob_repo.stage(["core.db"])
+        return bob_repo.commit("Bob's Core change")
+
+    def alice_integrates(sha):
+        subprocess.run(["git", "-C", str(alice_sync), "fetch", str(bob_sync), sha], check=True, capture_output=True)
+        return provisioning.integrate_core_events(alice_root, alice, "ProjectX", sha)
+
+    def bob_moves_storage(location):
+        return provisioning.publish_teammate_berth_storage_announcement(
+            bob_root, bob, "ProjectX", bob_id, berth_id,
+            {"protocol": "s3", "url": "http://bob.invalid", "location": location},
+        )
+
+    def alice_selects():
+        engine = create_engine(f"sqlite:///{alice_sync / 'core.db'}")
+        try:
+            with engine.connect() as conn:
+                return provisioning.selected_teammate_berth_storage_announcement(conn, bob_id, berth_id, team_id=team_id)
+        finally:
+            engine.dispose()
+
+    # Bring Alice up to date with Bob's baseline, so later changes are route-only.
+    alice_integrates(bob_commits())
+    return alice_sync, bob_sync, bob_commits, alice_integrates, bob_moves_storage, alice_selects
+
+
+def test_route_only_change_travels_by_core_union(playground_dir):
+    _alice_sync, _bob_sync, bob_commits, alice_integrates, bob_moves_storage, alice_selects = _announcement_pair(playground_dir)
+    published = bob_moves_storage("bob-moved")
+    sha = bob_commits()
+    assert alice_integrates(sha) == {"outcome": "integrated", "code": None, "new_events": 0}
+    selection = alice_selects()
+    assert selection.status == "announced"
+    assert selection.announcement_id.hex() == published["announcement_id_hex"]
+    assert selection.transport.location == "bob-moved"
+    assert alice_integrates(sha) == {"outcome": "no_change", "code": None, "new_events": 0}
+
+
+def test_union_refuses_conflicting_announcement_id(playground_dir):
+    alice_sync, _bob_sync, bob_commits, alice_integrates, bob_moves_storage, _alice_selects = _announcement_pair(playground_dir)
+    published = bob_moves_storage("bob-moved")
+    sha = bob_commits()
+    assert alice_integrates(sha)["outcome"] == "integrated"
+    with sqlite3.connect(alice_sync / "core.db") as conn:
+        conn.execute(
+            "UPDATE teammate_berth_storage_announcement SET location='elsewhere' WHERE announcement_id=?",
+            (bytes.fromhex(published["announcement_id_hex"]),),
+        )
+        conn.commit()
+    before = (alice_sync / "core.db").read_bytes()
+    assert alice_integrates(sha)["code"] == "announcement_conflict"
+    assert (alice_sync / "core.db").read_bytes() == before
+
+
+def test_union_refuses_malformed_announcement_row(playground_dir):
+    _alice_sync, bob_sync, bob_commits, alice_integrates, bob_moves_storage, _alice_selects = _announcement_pair(playground_dir)
+    bob_moves_storage("bob-moved")
+    conn = sqlite3.connect(bob_sync / "core.db")
+    conn.execute(
+        "UPDATE teammate_berth_storage_announcement SET signature='not bytes' "
+        "WHERE rowid = (SELECT min(rowid) FROM teammate_berth_storage_announcement)"
+    )
+    conn.commit()
+    conn.close()
+    assert alice_integrates(bob_commits())["code"] == "bad_announcement"

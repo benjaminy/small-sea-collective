@@ -906,6 +906,8 @@ JSON object encoding with `sort_keys=True` and `separators=(",", ":")`.
 Verification and selection rules:
 
 1. Team DB sync may bring in any syntactically valid row.
+   Core integration copies each such row from a fetched teammate's Core exactly as signed, without checking its signature.
+   A different row under an existing `announcement_id` refuses that whole source.
 2. Effective storage for `(teammate_id, berth_id)` is selected by descending
    UUIDv7 `announcement_id`, not by `announced_at`.
 3. This dependence on UUIDv7 ordering is intentional.

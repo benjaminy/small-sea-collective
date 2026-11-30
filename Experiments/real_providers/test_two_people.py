@@ -38,6 +38,7 @@ import traceback
 from contextlib import contextmanager
 
 import anyio
+import sqlalchemy
 import httpx
 import small_sea_manager.provisioning as provisioning
 from small_sea_manager.manager import TeamManager, _CORE_APP
@@ -207,6 +208,19 @@ def _wait_for_ntfy_push(root, before):
     return _wait_until(lambda: _hub_log_lines(root, NTFY_PUSH_LINE)[before:])
 
 
+def _selected_route_id(root, participant, teammate_id, berth_id):
+    """The announcement ID this participant's Hub would choose for a teammate's berth."""
+    team_id, _self = provisioning._team_row(root, participant, TEAM)
+    engine = sqlalchemy.create_engine(f"sqlite:///{provisioning._team_db_path(root, participant, TEAM)}")
+    try:
+        with engine.connect() as conn:
+            selection = provisioning.selected_teammate_berth_storage_announcement(
+                conn, teammate_id, berth_id, team_id=team_id)
+    finally:
+        engine.dispose()
+    return None if selection.announcement_id is None else selection.announcement_id.hex()
+
+
 def _device_local_rows(root, participant, sql, params=()):
     path = provisioning.device_local_db_path(root, participant)
     with sqlite3.connect(str(path)) as conn:
@@ -268,7 +282,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
 
         with report.step("bob creates his bucket") as entry:
             bob_token = _session(bob_http, "Bob", TEAM)
-            _allocate_berth(bob_root, bob, bob_http, bob_token, bob_cloud, entry)
+            bob_berth = _allocate_berth(bob_root, bob, bob_http, bob_token, bob_cloud, entry)
 
         with report.step("alice completes the admission and bob imports it"):
             completion = provisioning.complete_invitation_acceptance(alice_root, alice, TEAM, acceptance)
@@ -278,6 +292,9 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             entry["report"] = anyio.run(functools.partial(
                 bob_manager.reconcile_team_route, TEAM, app_name=sync.HUB_APP_NAME))
             assert entry["report"]["route"] == "ready", entry["report"]
+            bob_files_route = _selected_route_id(bob_root, bob, bob_teammate, bob_berth)
+            entry["announcement_id"] = bob_files_route
+            assert bob_files_route, "Bob's own Core has no Files route for him"
 
         alice_files = tmp_path / "alice-files"
         bob_files = tmp_path / "bob-files"
@@ -358,10 +375,15 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             entry["bob_chains_held_by_alice"] = [row[0].hex() for row in held]
             assert held, "Alice's Hub did not receive Bob's sender key"
 
-        with report.step("alice fetches and integrates bob's Core"):
+        with report.step("alice fetches and integrates bob's Core") as entry:
             anyio.run(alice_manager.fetch_teammate_core, TEAM, bob_teammate)
             outcomes = alice_manager.integrate_core_sources(TEAM)
-            assert all(o["outcome"] == "integrated" for o in outcomes), outcomes
+            assert outcomes and all(o["outcome"] == "integrated" for o in outcomes), outcomes
+            entry["alice_selects"] = _selected_route_id(alice_root, alice, bob_teammate, bob_berth)
+            assert entry["alice_selects"] == bob_files_route, (
+                f"Alice selects {entry['alice_selects']} for Bob's Files berth, "
+                f"but Bob published {bob_files_route}"
+            )
 
         with report.step("alice reads bob's change and her Hub accepts his signed commit") as entry:
             monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "alice-files.toml"))

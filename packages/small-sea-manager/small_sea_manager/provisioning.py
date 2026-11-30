@@ -6430,7 +6430,7 @@ async def accept_invitation(
     return acceptance_token
 
 
-_ROUTE_SIDECAR_ROW_COLUMNS = (
+_ANNOUNCEMENT_ROW_COLUMNS = (
     "announcement_id, teammate_id, berth_id, protocol, url, location, "
     "announced_at, signer_key_id, signature"
 )
@@ -6509,9 +6509,20 @@ def _import_acceptance_route_sidecar(
     ):
         return "invalid", "bad_signature"
 
+    if _store_announcement_row(conn, announcement) == "conflict":
+        return "conflict", "announcement_id_collision"
+    return "imported", None
+
+
+def _store_announcement_row(conn, announcement) -> str:
+    """Insert one signed announcement row exactly as signed.
+
+    Returns `new`, `present` for an identical existing row, or `conflict` for
+    a different row under the same ID.
+    """
     existing = conn.execute(
         text(
-            f"SELECT {_ROUTE_SIDECAR_ROW_COLUMNS} "
+            f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
             "FROM teammate_berth_storage_announcement "
             "WHERE announcement_id = :announcement_id"
         ),
@@ -6519,13 +6530,13 @@ def _import_acceptance_route_sidecar(
     ).fetchone()
     if existing is not None:
         if TeammateBerthStorageAnnouncement(*existing) == announcement:
-            return "imported", None
-        return "conflict", "announcement_id_collision"
+            return "present"
+        return "conflict"
 
     conn.execute(
         text(
             "INSERT INTO teammate_berth_storage_announcement "
-            f"({_ROUTE_SIDECAR_ROW_COLUMNS}) "
+            f"({_ANNOUNCEMENT_ROW_COLUMNS}) "
             "VALUES (:announcement_id, :teammate_id, :berth_id, :protocol, :url, "
             ":location, :announced_at, :signer_key_id, :signature)"
         ),
@@ -6541,7 +6552,7 @@ def _import_acceptance_route_sidecar(
             "signature": announcement.signature,
         },
     )
-    return "imported", None
+    return "new"
 
 
 def complete_invitation_acceptance(
@@ -6998,8 +7009,25 @@ def import_admission_package(root_dir, participant_hex, team_name, package_bytes
     return True
 
 
+def _announcement_row_well_formed(announcement) -> bool:
+    """Check column types, so later signature checks can't crash on a row."""
+    return all(
+        isinstance(getattr(announcement, name), bytes)
+        for name in ("announcement_id", "teammate_id", "berth_id", "signer_key_id", "signature")
+    ) and all(
+        isinstance(getattr(announcement, name), str)
+        for name in ("protocol", "url", "location", "announced_at")
+    )
+
+
 def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dict:
-    """Union the signed Constitution events stored in one parked Core commit."""
+    """Union the signed Constitution events and berth storage announcements
+    stored in one parked Core commit.
+
+    Announcement rows are copied exactly as signed, without checking the
+    signature here: the route selector checks each signature and its signer's
+    current authority whenever it chooses a route.
+    """
     root_dir = pathlib.Path(root_dir)
     team_sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
     repo = core_signed_repo(root_dir, participant_hex, team_name, _Repo(team_sync_dir / ".git", team_sync_dir))
@@ -7014,6 +7042,14 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                 encoded_rows = source.execute(
                     "SELECT encoded FROM constitution_event"
                 ).fetchall()
+                has_announcements = source.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'teammate_berth_storage_announcement'"
+                ).fetchone()
+                announcement_rows = source.execute(
+                    f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
+                    "FROM teammate_berth_storage_announcement"
+                ).fetchall() if has_announcements else []
             finally:
                 source.close()
         except Exception:
@@ -7025,8 +7061,13 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
         except (EventInvalidError, TypeError, ValueError):
             return {"outcome": "refused", "code": "bad_event", "new_events": 0}
 
+    announcements = [TeammateBerthStorageAnnouncement(*row) for row in announcement_rows]
+    if not all(_announcement_row_well_formed(a) for a in announcements):
+        return {"outcome": "refused", "code": "bad_announcement", "new_events": 0}
+
     engine = _sqlite_engine(team_sync_dir / "core.db")
     new_events = 0
+    new_announcements = 0
     try:
         with engine.connect() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -7045,7 +7086,14 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                         return {"outcome": "refused", "code": "bad_projection", "new_events": 0}
                     if status != "already_present":
                         new_events += 1
-                if new_events == 0:
+                for announcement in announcements:
+                    status = _store_announcement_row(conn, announcement)
+                    if status == "conflict":
+                        conn.rollback()
+                        return {"outcome": "refused", "code": "announcement_conflict", "new_events": 0}
+                    if status == "new":
+                        new_announcements += 1
+                if new_events == 0 and new_announcements == 0:
                     conn.rollback()
                     if repo.work_tree_paths_differ_from_head(["core.db"]):
                         conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -7061,7 +7109,7 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                 conn.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
                     repo.stage(["core.db"])
-                    repo.commit(f"Integrated Constitution events from {head_sha[:12]}")
+                    repo.commit(f"Integrated Core changes from {head_sha[:12]}")
                 except Exception:
                     return {"outcome": "integrated", "code": "git_record_failed", "new_events": new_events}
                 finally:
