@@ -65,7 +65,7 @@ The aim is to find and remove the infrastructure cheats that only work because e
 ## Provider behavior (from memory; check before relying on it)
 
 - **AWS S3:** new buckets block public bucket policies by default, so `put_bucket_policy` will probably fail unless the account turns that off.
-- **Cloudflare R2:** I believe it serves public files through a separate public URL (r2.dev or a custom domain), not through anonymous S3 API calls, and it may not accept bucket policies at all.
+- **Cloudflare R2:** tested November 30; see Results so far.
 - **Backblaze B2:** tested November 30; see Results so far.
 - **ntfy.sh:** anyone can publish to and subscribe to a topic whose name they know, with no account.
   That's enough for a demo.
@@ -143,6 +143,13 @@ Candidates, all compatible with ciphertext-only storage:
     A July 2025 Proxmox patch reports that B2 fails puts that carry `If-None-Match`.
   - Not tested: whether two simultaneous uploads to one name both survive, and whether B2 has some other way to make a write conditional.
   - The Hub classifies the dropped connection as "outcome unknown", so cod-sync would retry a write that cannot succeed.
+- **Probes on Cloudflare R2 (one test account, November 30):**
+  - Bucket creation, signed reads, and both conditional writes work (`If-None-Match: *` and `If-Match`, 412 on mismatch).
+  - `PutBucketPolicy` and `PutBucketAcl` return `501 NotImplemented`; an anonymous S3 `GetObject` returns `400 InvalidArgument`.
+  - One R2 API token gives both S3 access (its ID is the access key, the SHA-256 of its value is the secret) and Cloudflare API access.
+  - Cloudflare's API turned on a bucket's `pub-<random>.r2.dev` domain, given the jurisdiction header `cf-r2-jurisdiction: us` that the endpoint's host names.
+    An anonymous HTTPS GET through it worked about 3 seconds later.
+  - Design for using this: `BranchScoped/r2-public-reads-design.md`.
 - **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
   1. A device uploads a new head with a plain write; the head records the head it replaced.
   2. It lists the head's versions.

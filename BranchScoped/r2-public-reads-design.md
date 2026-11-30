@@ -1,0 +1,65 @@
+# Public reads on Cloudflare R2 (design note, for review)
+
+## The problem
+
+Teammates read each other's berths with unsigned S3 `GetObject` calls to the owner's S3 endpoint.
+R2 refuses those calls (`400 InvalidArgument`) and refuses both ways of making a bucket public through S3 (`PutBucketPolicy` and `PutBucketAcl` return `501 NotImplemented`).
+R2 does serve public reads through a per-bucket `https://pub-<random>.r2.dev` domain, which Cloudflare's own API turns on.
+So on R2, the place teammates read from differs from the place the owner writes to, and the provider chooses it.
+
+## What the probes established (November 30, one test account)
+
+- **One R2 API token is enough.**
+  Its ID is the S3 access key, and the SHA-256 of its value is the S3 secret.
+  The token value also works as a bearer token for Cloudflare's API.
+- **The endpoint names the bucket's jurisdiction** (`<account>.us.r2.cloudflarestorage.com`).
+  Cloudflare's API finds the bucket only with the header `cf-r2-jurisdiction: us`.
+  The account ID and the jurisdiction can both be read from the endpoint.
+- **`PUT /accounts/{account}/r2/buckets/{bucket}/domains/managed` with `{"enabled": true}`** returns the `r2.dev` domain.
+  An anonymous HTTPS GET through it returned the object about 3 seconds later.
+- **Conditional writes through S3 work** (`If-None-Match: *` and `If-Match`, with 412 on mismatch).
+- Cloudflare describes `r2.dev` as rate-limited and meant for development; the production route is a custom domain.
+
+## Proposal
+
+The principle: **a storage announcement may carry a read URL**.
+It is empty when teammates read through the S3 endpoint (MinIO, AWS, B2), and set when the provider serves public reads elsewhere (R2's `r2.dev` today, a custom domain or a share link later).
+Readers use the read URL when it is set, and the S3 endpoint otherwise.
+Nothing outside the R2 adapter knows about R2.
+
+1. **R2 is its own protocol, `r2`, with its own Hub adapter.**
+   The adapter reuses the S3 adapter for writes and reads by the owner, and adds turning on the public domain.
+   Provider quirks live in that adapter, and the Hub picks the adapter from the protocol, as it already does for `s3`, `gdrive` and `dropbox`.
+   I prefer this to recognizing R2 from the endpoint's host name, which would spread provider detection into generic code.
+2. **The credential is the token.**
+   The person enters the endpoint and the token value.
+   The Hub derives the S3 key pair, the account ID and the jurisdiction.
+   Storing the token: `cloud_storage_credential` has no column for a provider API token.
+   The quick option is its `access_token` column, which today holds OAuth access tokens; the clean option is a new column.
+   **Question for you:** reuse `access_token`, or add a column?
+3. **Storage setup turns on the public domain and records it.**
+   The R2 adapter's `materialize` creates the bucket through S3, turns on `r2.dev`, and reports the domain in a new `MaterializationOutcome.read_url` field.
+   The Hub writes it to a new `berth_cloud_allocation.read_url` column, with the same conditional writeback and generation check as the existing locator writeback.
+   The Hub spec's list of Hub writes gains this one entry.
+4. **The Manager signs the read URL.**
+   It already rereads the allocation after setup and before signing; the announcement gains a `read_url` column (empty string when unused), covered by the signature and by the whole-row primary key.
+   The route-ready checks in the Manager (`provisioning.py`, near line 3805) and in the Hub (`_require_own_storage_announcement`) compare `read_url` too.
+   Team schema version goes up.
+5. **Readers use the read URL.**
+   `TransportEndpoint` gains `read_url`.
+   The Hub's peer reads do a plain HTTPS GET of `{read_url}/{path}` when it is set, and the unsigned S3 call otherwise.
+   Invitations carry the inviter's route in the same form, so the invitee's bootstrap read follows the same rule.
+6. **The experiment config gains `protocol = "r2"` and `api_token`.**
+
+## What this deliberately leaves out
+
+- Custom domains, and turning `r2.dev` off when a berth is retired.
+- Rate limits on `r2.dev`: if the demo hits them, we will see it in the report.
+- A general "provider capabilities" framework.
+  The read URL is the one capability this step needs.
+- B2's missing conditional writes; see the experiment notes.
+
+## Risks to check while building
+
+- Whether every peer read path goes through one function, or several call the S3 client directly (`backend.py` near lines 1946, 1994 and 2048 each build one).
+- Whether `r2.dev` returns the ETag and status codes the readers rely on, for example 404 for a missing `latest-link.yaml`.
