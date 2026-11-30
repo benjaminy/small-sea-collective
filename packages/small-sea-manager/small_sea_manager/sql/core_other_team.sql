@@ -195,8 +195,11 @@ CREATE TABLE IF NOT EXISTS key_certificate (
     signature BLOB NOT NULL
 );
 
+-- Rows are copied between teammates without checking signatures, so a row is
+-- identified by its whole content: a forged copy under someone else's
+-- announcement_id is stored beside the real row instead of displacing it.
 CREATE TABLE IF NOT EXISTS teammate_berth_storage_announcement (
-    announcement_id BLOB PRIMARY KEY,
+    announcement_id BLOB NOT NULL,
     teammate_id BLOB NOT NULL,
     berth_id BLOB NOT NULL,
     protocol TEXT NOT NULL,
@@ -204,7 +207,9 @@ CREATE TABLE IF NOT EXISTS teammate_berth_storage_announcement (
     location TEXT NOT NULL,
     announced_at TEXT NOT NULL,
     signer_key_id BLOB NOT NULL,
-    signature BLOB NOT NULL
+    signature BLOB NOT NULL,
+    PRIMARY KEY (announcement_id, teammate_id, berth_id, protocol, url,
+                 location, announced_at, signer_key_id, signature)
 );
 
 CREATE INDEX IF NOT EXISTS idx_teammate_berth_storage_announcement_scan

@@ -22,6 +22,11 @@ TEAMMATE_ID = bytes.fromhex("22" * 16)
 BERTH_ID = bytes.fromhex("55" * 16)
 
 
+def _uuid7(n: int) -> bytes:
+    """A UUIDv7-shaped ID whose timestamp is n, so IDs sort by n."""
+    return bytes.fromhex(f"{n:012x}" + "7000" + "8000" + "00" * 6)
+
+
 def _signed_storage_announcement(
     *,
     announcement_id: bytes,
@@ -116,7 +121,7 @@ def test_select_effective_teammate_berth_storage_uses_announcement_id_and_berth(
     )
     signer_key_id = key_id_from_public(founder_key.public_key)
     other_berth = _signed_storage_announcement(
-        announcement_id=bytes.fromhex("03" * 16),
+        announcement_id=_uuid7(3),
         teammate_id=TEAMMATE_ID,
         berth_id=bytes.fromhex("66" * 16),
         protocol="s3",
@@ -127,7 +132,7 @@ def test_select_effective_teammate_berth_storage_uses_announcement_id_and_berth(
         signer_key_id=signer_key_id,
     )
     older = _signed_storage_announcement(
-        announcement_id=bytes.fromhex("01" * 16),
+        announcement_id=_uuid7(1),
         teammate_id=TEAMMATE_ID,
         berth_id=BERTH_ID,
         protocol="s3",
@@ -138,7 +143,7 @@ def test_select_effective_teammate_berth_storage_uses_announcement_id_and_berth(
         signer_key_id=signer_key_id,
     )
     newer = _signed_storage_announcement(
-        announcement_id=bytes.fromhex("02" * 16),
+        announcement_id=_uuid7(2),
         teammate_id=TEAMMATE_ID,
         berth_id=BERTH_ID,
         protocol="s3",
@@ -185,7 +190,7 @@ def test_select_effective_teammate_berth_storage_binds_signer_key_id_in_signatur
     founder_key_id = key_id_from_public(founder_key.public_key)
     linked_key_id = key_id_from_public(linked_key.public_key)
     valid = _signed_storage_announcement(
-        announcement_id=bytes.fromhex("03" * 16),
+        announcement_id=_uuid7(3),
         teammate_id=TEAMMATE_ID,
         berth_id=BERTH_ID,
         protocol="s3",
@@ -238,7 +243,7 @@ def test_select_effective_teammate_berth_storage_rejects_other_teammates_signer(
         admitted_teammate_id=bob_teammate_id,
     )
     bad_announcement = _signed_storage_announcement(
-        announcement_id=bytes.fromhex("04" * 16),
+        announcement_id=_uuid7(4),
         teammate_id=alice_teammate_id,
         berth_id=BERTH_ID,
         protocol="s3",
@@ -264,3 +269,67 @@ def test_select_effective_teammate_berth_storage_rejects_other_teammates_signer(
     # Bob's key is trusted for Bob, not for Alice, so Alice's row is rejected.
     assert selection.status == "missing"
     assert selection.transport is None
+
+
+def _founder():
+    key, private_key = generate_key_pair(ProtectionLevel.DAILY)
+    membership = issue_membership_cert(
+        key, key, private_key, TEAM_ID,
+        issuer_teammate_id=TEAMMATE_ID, admitted_teammate_id=TEAMMATE_ID,
+    )
+    return key, private_key, membership
+
+
+def _select(announcements, key, membership):
+    return select_effective_teammate_berth_storage(
+        teammate_id=TEAMMATE_ID,
+        berth_id=BERTH_ID,
+        announcements=announcements,
+        certs=[membership],
+        team_id=TEAM_ID,
+        device_public_keys_by_key_id={key_id_from_public(key.public_key): key.public_key},
+    )
+
+
+def _announce(announcement_id, location, key, private_key):
+    return _signed_storage_announcement(
+        announcement_id=announcement_id,
+        teammate_id=TEAMMATE_ID,
+        berth_id=BERTH_ID,
+        protocol="s3",
+        url="http://storage.example",
+        location=location,
+        announced_at="2026-01-01T00:00:00+00:00",
+        signer_private_key=private_key,
+        signer_key_id=key_id_from_public(key.public_key),
+    )
+
+
+def test_select_skips_signed_ids_that_are_not_uuid7():
+    key, private_key, membership = _founder()
+    valid = _announce(_uuid7(1), "valid-location", key, private_key)
+    # Sorts above every real UUIDv7, but the publisher could never supersede it.
+    unbeatable = _announce(b"\xff" * 16, "stuck-location", key, private_key)
+
+    selection = _select([valid, unbeatable], key, membership)
+
+    assert selection.transport.location == "valid-location"
+
+
+def test_select_ignores_a_forged_copy_under_the_same_id():
+    key, private_key, membership = _founder()
+    real = _announce(_uuid7(1), "real-location", key, private_key)
+    forged = replace(real, location="forged-location")
+
+    for order in ([forged, real], [real, forged]):
+        assert _select(order, key, membership).transport.location == "real-location"
+
+
+def test_select_breaks_a_same_id_tie_the_same_way_in_any_order():
+    key, private_key, membership = _founder()
+    first = _announce(_uuid7(1), "first-location", key, private_key)
+    second = _announce(_uuid7(1), "second-location", key, private_key)
+    expected = max(first, second, key=lambda a: a.signature).location
+
+    for order in ([first, second], [second, first]):
+        assert _select(order, key, membership).transport.location == expected

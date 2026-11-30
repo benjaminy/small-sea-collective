@@ -182,6 +182,7 @@ from wrasse_trust.transport import (
     EffectiveTransportSelection,
     TeammateBerthStorageAnnouncement,
     canonical_teammate_berth_storage_announcement_bytes,
+    is_uuid7,
     key_certificate_from_team_db_record,
     select_effective_teammate_berth_storage,
     verify_teammate_berth_storage_announcement_signature,
@@ -2139,7 +2140,7 @@ def _store_from_descriptor(remote_descriptor: dict):
 
 # ---- Constants ----
 
-TEAM_SCHEMA_VERSION = 71
+TEAM_SCHEMA_VERSION = 72
 
 
 # ---- Provisioning functions ----
@@ -3741,11 +3742,7 @@ def _uuid7_after(lower_bound: bytes | None) -> bytes:
     candidate = uuid7()
     if lower_bound is None or candidate > lower_bound:
         return candidate
-    if (
-        len(lower_bound) != 16
-        or lower_bound[6] >> 4 != 0x7
-        or lower_bound[8] >> 6 != 0x2
-    ):
+    if not is_uuid7(lower_bound):
         raise ValueError("Announcement ordering bound is not a UUIDv7")
 
     timestamp = int.from_bytes(lower_bound[:6], "big")
@@ -6456,7 +6453,7 @@ def _import_acceptance_route_sidecar(
     ambiguous Core berth on the inviter's side, whose resolution raises.
 
     Returns `(route_delivery, reason)` where `route_delivery` is `imported`,
-    `missing`, `invalid`, or `conflict`.
+    `missing`, or `invalid`.
     """
     if sidecar is None:
         return "missing", "absent"
@@ -6509,33 +6506,20 @@ def _import_acceptance_route_sidecar(
     ):
         return "invalid", "bad_signature"
 
-    if _store_announcement_row(conn, announcement) == "conflict":
-        return "conflict", "announcement_id_collision"
+    _store_announcement_row(conn, announcement)
     return "imported", None
 
 
 def _store_announcement_row(conn, announcement) -> str:
     """Insert one signed announcement row exactly as signed.
 
-    Returns `new`, `present` for an identical existing row, or `conflict` for
-    a different row under the same ID.
+    Returns `new`, or `present` for an identical existing row. A different
+    row under the same ID is stored beside it; selection skips whichever does
+    not verify.
     """
-    existing = conn.execute(
+    result = conn.execute(
         text(
-            f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
-            "FROM teammate_berth_storage_announcement "
-            "WHERE announcement_id = :announcement_id"
-        ),
-        {"announcement_id": announcement.announcement_id},
-    ).fetchone()
-    if existing is not None:
-        if TeammateBerthStorageAnnouncement(*existing) == announcement:
-            return "present"
-        return "conflict"
-
-    conn.execute(
-        text(
-            "INSERT INTO teammate_berth_storage_announcement "
+            "INSERT OR IGNORE INTO teammate_berth_storage_announcement "
             f"({_ANNOUNCEMENT_ROW_COLUMNS}) "
             "VALUES (:announcement_id, :teammate_id, :berth_id, :protocol, :url, "
             ":location, :announced_at, :signer_key_id, :signature)"
@@ -6552,7 +6536,7 @@ def _store_announcement_row(conn, announcement) -> str:
             "signature": announcement.signature,
         },
     )
-    return "new"
+    return "new" if result.rowcount else "present"
 
 
 def complete_invitation_acceptance(
@@ -7087,11 +7071,7 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                     if status != "already_present":
                         new_events += 1
                 for announcement in announcements:
-                    status = _store_announcement_row(conn, announcement)
-                    if status == "conflict":
-                        conn.rollback()
-                        return {"outcome": "refused", "code": "announcement_conflict", "new_events": 0}
-                    if status == "new":
+                    if _store_announcement_row(conn, announcement) == "new":
                         new_announcements += 1
                 if new_events == 0 and new_announcements == 0:
                     conn.rollback()

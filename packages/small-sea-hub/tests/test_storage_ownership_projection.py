@@ -27,7 +27,7 @@ def test_storage_announcement_requires_device_projection(tmp_path, monkeypatch):
     key_id = key_id_from_public(public_key)
     teammate_id, berth_id, team_id = b"teammate", b"berth", b"team"
     unsigned = TeammateBerthStorageAnnouncement(
-        announcement_id=b"announcement",
+        announcement_id=bytes.fromhex("000000000001" + "7000" + "8000" + "00" * 6),
         teammate_id=teammate_id,
         berth_id=berth_id,
         protocol="s3",

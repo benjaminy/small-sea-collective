@@ -118,7 +118,8 @@ Candidates, all compatible with ciphertext-only storage:
 
 - **Two people on two local MinIO servers, with Bob publishing while Alice is offline, now works end to end** (`Experiments/real_providers/test_two_people.py`).
   It first stopped because Bob's Files route never reached Alice: Core integration copied only Constitution events (#150).
-  Core integration now also copies signed storage announcements.
+  Core integration now also copies signed storage announcements, without checking signatures.
+  Because rows arrive unchecked, an announcement row's primary key is its whole content, so a forged copy can't occupy the real row's ID; route selection skips rows that don't verify.
 - **Alice's Core fetch of Bob succeeded, although the November 24 probe predicts "No skipped key for iteration 1".**
   The run doesn't show which of Bob's earlier links she downloaded or decrypted.
   To settle it, record the link paths Alice's fetch requests and the Git head where it stops, and compare them with the probe.

@@ -134,5 +134,5 @@ def test_new_team_db_has_schema_version_71(playground_dir):
     create_team(root, participant_hex, "ProjectX")
     db_path = root / "Participants" / participant_hex / "ProjectX" / "Sync" / "core.db"
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 71
-    assert TEAM_SCHEMA_VERSION == 71
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 72
+    assert TEAM_SCHEMA_VERSION == 72

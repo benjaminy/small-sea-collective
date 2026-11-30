@@ -962,7 +962,7 @@ def test_a_route_less_acceptance_still_completes(playground_dir):
     }
 
 
-def test_an_id_collision_does_not_cost_admission(playground_dir):
+def test_a_forged_row_under_the_same_id_does_not_block_the_route(playground_dir):
     root = pathlib.Path(playground_dir)
     alice_hex, bob_hex, alice_cloud = _setup(root)
     courier = _prepared_bob(
@@ -973,7 +973,7 @@ def test_an_id_collision_does_not_cost_admission(playground_dir):
         "self_in_team"
     ]
 
-    # A different row already stored under the same announcement_id.
+    # A forged row already stored under the same announcement_id.
     conn = sqlite3.connect(str(_sync_dir(root, alice_hex) / "core.db"))
     with conn:
         conn.execute(
@@ -994,13 +994,25 @@ def test_an_id_collision_does_not_cost_admission(playground_dir):
     conn.close()
 
     result = provisioning.complete_invitation_acceptance(root, alice_hex, TEAM, courier)
-    assert result["route_delivery"] == "conflict"
-    assert result["route_reason"] == "announcement_id_collision"
+    assert result["route_delivery"] == "imported"
+    assert result["route_reason"] is None
     assert result["admission"] == "finalized"
-    # The stored row was not overwritten.
+    # Both rows are kept, and selection skips the forged one.
     stored = _alice_route_rows(root, alice_hex, bob_teammate_id.hex())
-    assert len(stored) == 1
-    assert stored[0][5] == "other"
+    assert sorted(row[5] for row in stored) == sorted(["other", route["location"]])
+    alice_team_id, _self = provisioning._team_row(root, alice_hex, TEAM)
+    engine = provisioning._sqlite_engine(_sync_dir(root, alice_hex) / "core.db")
+    try:
+        with engine.begin() as conn:
+            selection = provisioning.selected_teammate_berth_storage_announcement(
+                conn,
+                bob_teammate_id,
+                provisioning._core_berth_id(conn),
+                team_id=alice_team_id,
+            )
+    finally:
+        engine.dispose()
+    assert selection.transport.location == route["location"]
 
 
 def test_an_identical_stored_row_is_a_no_op_import(playground_dir):

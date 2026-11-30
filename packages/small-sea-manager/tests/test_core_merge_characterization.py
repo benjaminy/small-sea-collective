@@ -151,6 +151,10 @@ CLASS = {
 }
 
 TABLES = sorted(ROWS)
+# A primary key over every column leaves no column to change in place: an edit
+# makes a different row. The tests about same-key changes skip these tables.
+KEYED_BY_CONTENT = {"teammate_berth_storage_announcement"}
+IN_PLACE_TABLES = [t for t in TABLES if t not in KEYED_BY_CONTENT]
 
 
 def _insert(conn, table, row):
@@ -254,7 +258,7 @@ def test_identical_insert_on_both_sides_is_not_a_conflict(merge, table):
     assert _rows(merge.ours, table) == [ROWS[table](1)]
 
 
-@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize("table", IN_PLACE_TABLES)
 def test_insert_with_same_key_and_different_content_keeps_ours(merge, table):
     pk, col, v1, v2 = MUTABLE[table]
     merge.fork()
@@ -268,7 +272,7 @@ def test_insert_with_same_key_and_different_content_keeps_ours(merge, table):
     # Projection and shared data: dropping theirs is acceptable only if the class is last-writer-wins, which is undecided.
 
 
-@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize("table", IN_PLACE_TABLES)
 def test_conflicting_updates_keep_ours_and_warn(merge, table):
     pk, col, v1, v2 = MUTABLE[table]
     merge.seed(lambda c: _insert(c, table, ROWS[table](1)))
@@ -310,7 +314,7 @@ def test_delete_on_one_side_applies_cleanly(merge, table):
     # Right for projection tables (berth_role, team_device, constitution_event_pending), which legitimately lose rows.
 
 
-@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize("table", IN_PLACE_TABLES)
 def test_their_delete_against_our_update_keeps_our_row(merge, table):
     pk, col, v1, _ = MUTABLE[table]
     merge.seed(lambda c: _insert(c, table, ROWS[table](1)))
@@ -325,7 +329,7 @@ def test_their_delete_against_our_update_keeps_our_row(merge, table):
     # Looks right for every class: the surviving row is not lost, and a warning is printed.
 
 
-@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize("table", IN_PLACE_TABLES)
 def test_our_delete_against_their_update_keeps_the_deletion(merge, table):
     pk, col, v1, _ = MUTABLE[table]
     merge.seed(lambda c: _insert(c, table, ROWS[table](1)))
@@ -339,6 +343,18 @@ def test_our_delete_against_their_update_keeps_the_deletion(merge, table):
     assert _rows(merge.ours, table) == []
     # Same rule as above, but here ours is the delete, so the peer's edit is dropped.
     # Right for projection; for signed history the local deletion should not have happened.
+
+
+def test_announcements_sharing_an_id_are_both_kept(merge):
+    # Right for unchecked signed rows: a forged copy under someone's announcement_id
+    # sits beside the real row, and route selection skips the one that doesn't verify.
+    table = "teammate_berth_storage_announcement"
+    merge.fork()
+    _edit(merge.ours, lambda c: _insert(c, table, {**ROWS[table](1), "url": "https://b"}))
+    _edit(merge.theirs, lambda c: _insert(c, table, {**ROWS[table](1), "url": "https://c"}))
+    code, err = merge.run()
+    assert code == 0 and err == ""
+    assert sorted(r["url"] for r in _rows(merge.ours, table)) == ["https://b", "https://c"]
 
 
 def test_changes_to_different_columns_of_one_row_still_conflict(merge):

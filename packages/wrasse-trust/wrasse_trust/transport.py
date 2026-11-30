@@ -87,6 +87,11 @@ def canonical_teammate_berth_storage_announcement_bytes(
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+def is_uuid7(value: bytes) -> bool:
+    """True when value is 16 bytes with the UUIDv7 version and variant bits."""
+    return len(value) == 16 and value[6] >> 4 == 0x7 and value[8] >> 6 == 0x2
+
+
 def verify_teammate_berth_storage_announcement_signature(
     announcement: TeammateBerthStorageAnnouncement,
     signer_public_key: bytes,
@@ -115,12 +120,21 @@ def select_effective_teammate_berth_storage(
         if certs is None:
             raise ValueError("certs are required when trusted_public_keys is not provided")
         trusted_public_keys = trusted_device_keys_for_teammate(certs, team_id, teammate_id)
+    # A publisher supersedes its route by minting a UUIDv7 after the selected
+    # one, so an ID that isn't a UUIDv7 could never be superseded.
     relevant = [
         announcement
         for announcement in announcements
-        if announcement.teammate_id == teammate_id and announcement.berth_id == berth_id
+        if announcement.teammate_id == teammate_id
+        and announcement.berth_id == berth_id
+        and is_uuid7(announcement.announcement_id)
     ]
-    relevant.sort(key=lambda announcement: announcement.announcement_id, reverse=True)
+    # Two verifying rows share an ID only if one trusted device signed both.
+    # Breaking that tie by signature makes every teammate choose the same row.
+    relevant.sort(
+        key=lambda announcement: (announcement.announcement_id, announcement.signature),
+        reverse=True,
+    )
 
     for announcement in relevant:
         signer_public_key = device_public_keys_by_key_id.get(announcement.signer_key_id)

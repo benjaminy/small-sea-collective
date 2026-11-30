@@ -196,7 +196,6 @@ _ROUTE_DELIVERY_NOTICE = {
     "imported": "A Core route claim came with it; the route passed setup before it was sent.",
     "missing": "No route claim came with it, so this teammate is not routable yet.",
     "invalid": "The attached route claim did not verify and was discarded.",
-    "conflict": "The attached route claim collided with a stored row and was discarded.",
 }
 
 

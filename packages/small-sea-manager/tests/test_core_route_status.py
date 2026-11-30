@@ -222,7 +222,7 @@ def test_a_newer_invalid_row_does_not_hide_an_older_valid_row(playground_dir):
         location="older-valid-location",
         signer_private_key=private_key,
         signer_key_id=key_id_from_public(public_key),
-        announcement_id=bytes.fromhex("01" * 16),
+        announcement_id=bytes.fromhex("000000000001" + "7000" + "8000" + "00" * 6),
     )
     newer_broken = replace(
         _signed_storage_announcement(
@@ -231,7 +231,7 @@ def test_a_newer_invalid_row_does_not_hide_an_older_valid_row(playground_dir):
             location="newer-broken-location",
             signer_private_key=private_key,
             signer_key_id=key_id_from_public(public_key),
-            announcement_id=bytes.fromhex("02" * 16),
+            announcement_id=bytes.fromhex("000000000002" + "7000" + "8000" + "00" * 6),
         ),
         signature=b"\x00" * 64,
     )

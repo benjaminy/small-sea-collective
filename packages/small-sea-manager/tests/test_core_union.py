@@ -290,20 +290,32 @@ def test_route_only_change_travels_by_core_union(playground_dir):
     assert alice_integrates(sha) == {"outcome": "no_change", "code": None, "new_events": 0}
 
 
-def test_union_refuses_conflicting_announcement_id(playground_dir):
-    alice_sync, _bob_sync, bob_commits, alice_integrates, bob_moves_storage, _alice_selects = _announcement_pair(playground_dir)
+def test_forged_copy_does_not_block_the_real_announcement(playground_dir):
+    alice_sync, bob_sync, bob_commits, alice_integrates, bob_moves_storage, alice_selects = _announcement_pair(playground_dir)
     published = bob_moves_storage("bob-moved")
-    sha = bob_commits()
-    assert alice_integrates(sha)["outcome"] == "integrated"
-    with sqlite3.connect(alice_sync / "core.db") as conn:
-        conn.execute(
-            "UPDATE teammate_berth_storage_announcement SET location='elsewhere' WHERE announcement_id=?",
+    with sqlite3.connect(bob_sync / "core.db") as bob_db:
+        real = list(bob_db.execute(
+            "SELECT * FROM teammate_berth_storage_announcement WHERE announcement_id=?",
             (bytes.fromhex(published["announcement_id_hex"]),),
-        )
-        conn.commit()
-    before = (alice_sync / "core.db").read_bytes()
-    assert alice_integrates(sha)["code"] == "announcement_conflict"
-    assert (alice_sync / "core.db").read_bytes() == before
+        ).fetchone())
+    bob_db.close()
+    forged = real[:5] + ["forged-location"] + real[6:]
+    # A forged copy under Bob's ID reaches Alice first, say through another teammate.
+    conn = sqlite3.connect(alice_sync / "core.db")
+    conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", forged)
+    conn.commit()
+    conn.close()
+    # Bob's source carries his real row and an unrelated Constitution event.
+    engine = create_engine(f"sqlite:///{bob_sync / 'core.db'}")
+    with engine.begin() as bob_conn:
+        store_and_project(bob_conn, make_event(
+            "future_union_test", {"value": 2}, (), Ed25519PrivateKey.generate().private_bytes_raw()))
+    engine.dispose()
+
+    assert alice_integrates(bob_commits()) == {"outcome": "integrated", "code": None, "new_events": 1}
+    selection = alice_selects()
+    assert selection.announcement_id.hex() == published["announcement_id_hex"]
+    assert selection.transport.location == "bob-moved"
 
 
 def test_union_refuses_malformed_announcement_row(playground_dir):

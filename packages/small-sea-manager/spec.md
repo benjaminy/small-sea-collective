@@ -814,7 +814,7 @@ The current schema stores a mutable `admission_proposal` row plus append-only `s
 ##### Importing the couriered route
 
 Completion returns `{"route_delivery", "route_reason", "admission"}`, where
-`route_delivery` is `imported`, `missing`, `invalid`, or `conflict`, and
+`route_delivery` is `imported`, `missing`, or `invalid`, and
 `admission` is `finalized` or `pending`.
 
 Verification is acceptance-scoped, not a general importer. The acceptable
@@ -834,7 +834,7 @@ accept a correctly signed non-Core route while leaving the cycle unresolved.
 
 **No route-sidecar failure aborts admission.** The admission record is
 independently self-certifying, so a malformed, wrongly signed, wrong-teammate,
-wrong-berth, ambiguously resolved, or colliding sidecar completes the otherwise
+wrong-berth, or ambiguously resolved sidecar completes the otherwise
 valid admission and inserts no row. That includes an ambiguous or absent
 inviter-side Core berth, whose resolution raises. A malformed outer token or an
 invalid base acceptance stays fatal, because there is no independently usable
@@ -853,11 +853,12 @@ becomes visible to the existing team, and an abandoned proposal leaves one inert
 row that may sync forever.
 
 Idempotency spans the local insert and later Git merge. An existing
-byte-identical row under the same `announcement_id` is a no-op; a different row
-under that ID is `conflict` and does not raise. The merge driver likewise treats
-byte-identical inserts of one primary key as redundant rather than a conflict —
-after this flow every routed invitation produces exactly that case — while
-keeping its warning for genuinely divergent rows.
+byte-identical row is a no-op. A different row under the same
+`announcement_id` is stored beside it, because the primary key covers the
+whole row; selection skips whichever one does not verify. The merge driver
+likewise treats byte-identical inserts as redundant — after this flow every
+routed invitation produces exactly that case — and keeps both of two rows
+that differ.
 
 If admission completes with no sidecar, the inviter cannot learn the route
 through sync, because that is the first-contact cycle this mechanism exists to
@@ -879,7 +880,7 @@ The team DB therefore carries a separate append-only signed table:
 
 | Column | Meaning |
 |-------|---------|
-| `announcement_id` | UUIDv7 primary key; also the ordering key for "newest wins" |
+| `announcement_id` | UUIDv7; the ordering key for "newest wins" |
 | `teammate_id` | Team-local identity whose storage location is being published |
 | `berth_id` | Berth whose readable storage location is being published |
 | `protocol` | Storage protocol (`s3`, `dropbox`, `gdrive`, etc.) |
@@ -907,9 +908,12 @@ Verification and selection rules:
 
 1. Team DB sync may bring in any syntactically valid row.
    Core integration copies each such row from a fetched teammate's Core exactly as signed, without checking its signature.
-   A different row under an existing `announcement_id` refuses that whole source.
+   The primary key is the whole row, so a forged copy under someone else's `announcement_id` is stored beside the real row instead of displacing it.
 2. Effective storage for `(teammate_id, berth_id)` is selected by descending
    UUIDv7 `announcement_id`, not by `announced_at`.
+   Rows whose ID is not a UUIDv7 are skipped, because the publisher could never mint an ID that supersedes them.
+   Two usable rows share an ID only if one trusted device signed both; descending `signature` breaks that tie, so every teammate selects the same row.
+   Showing such a tie to a person is deferred.
 3. This dependence on UUIDv7 ordering is intentional.
    If announcement IDs ever stop being time-ordered, the selection rule must
    change in the same branch.
