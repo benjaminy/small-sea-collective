@@ -23,8 +23,10 @@ So on R2, the place teammates read from differs from the place the owner writes 
 ## Proposal
 
 The principle: **a storage announcement may carry a read URL**.
-It is empty when teammates read through the S3 endpoint (MinIO, AWS, B2), and set when the provider serves public reads elsewhere (R2's `r2.dev` today, a custom domain or a share link later).
-Readers use the read URL when it is set, and the S3 endpoint otherwise.
+A read URL is an HTTPS base URL under which the Hub can fetch an object by its key.
+It is empty when teammates read through the protocol's existing reader (unsigned S3 for MinIO, AWS and B2; Dropbox's own reader).
+Readers use the read URL when it is set, and the protocol's existing reader otherwise.
+Share links don't fit this definition; they wait for a provider whose behavior we have tested.
 Nothing outside the R2 adapter knows about R2.
 
 1. **R2 is its own protocol, `r2`, with its own Hub adapter.**
@@ -32,15 +34,23 @@ Nothing outside the R2 adapter knows about R2.
    Provider quirks live in that adapter, and the Hub picks the adapter from the protocol, as it already does for `s3`, `gdrive` and `dropbox`.
    I prefer this to recognizing R2 from the endpoint's host name, which would spread provider detection into generic code.
 2. **The credential is the token.**
-   The person enters the endpoint and the token value.
-   The Hub derives the S3 key pair, the account ID and the jurisdiction.
-   Storing the token: `cloud_storage_credential` has no column for a provider API token.
-   The quick option is its `access_token` column, which today holds OAuth access tokens; the clean option is a new column.
-   **Question for you:** reuse `access_token`, or add a column?
-3. **Storage setup turns on the public domain and records it.**
-   The R2 adapter's `materialize` creates the bucket through S3, turns on `r2.dev`, and reports the domain in a new `MaterializationOutcome.read_url` field.
-   The Hub writes it to a new `berth_cloud_allocation.read_url` column, with the same conditional writeback and generation check as the existing locator writeback.
+   The person enters the endpoint and the token value; the token is an account-owned R2 API token, the kind the probe used.
+   The token value goes in `cloud_storage_credential.access_token`.
+   The protocol says how to read that column: for `r2` it is a long-lived Cloudflare bearer token, and the OAuth refresh logic stays limited to `dropbox` and `gdrive`.
+   The account ID and the jurisdiction come from the endpoint's host.
+   The S3 secret is the SHA-256 of the token value.
+   The S3 access key is the token's ID, which only Cloudflare's token verification API returns.
+   The Hub asks for it the first time it needs the credential and keeps it in memory for the life of the process.
+   It doesn't write it anywhere: connecting credentials is the Manager's job, and a cache isn't worth a new Hub write.
+3. **Explicit storage setup turns on the public domain and records it; ordinary object I/O does not.**
+   Today every ordinary upload and download calls the adapter's `materialize()` first (`backend.py`, `_make_materialized_storage_adapter`).
+   Turning on `r2.dev` there would call Cloudflare's API on every read and write, would turn public access back on after an owner turned it off, and would let a Cloudflare API outage block reads from a healthy bucket.
+   So only explicit setup (`/cloud/setup` and the Manager's per-berth setup) turns on the domain.
+   The adapter reports the domain in a new `MaterializationOutcome.read_url` field, and the Hub writes it to a new `berth_cloud_allocation.read_url` column, with the same conditional writeback and generation check as the existing locator writeback.
    The Hub spec's list of Hub writes gains this one entry.
+   Ordinary I/O for an `r2` berth uses the recorded allocation without calling Cloudflare's API.
+   (The S3 adapter's current `materialize()` also runs `CreateBucket` and the public-read calls before every object operation.
+   That's an older wart; this change leaves it alone.)
 4. **The Manager signs the read URL.**
    It already rereads the allocation after setup and before signing; the announcement gains a `read_url` column (empty string when unused), covered by the signature and by the whole-row primary key.
    The route-ready checks in the Manager (`provisioning.py`, near line 3805) and in the Hub (`_require_own_storage_announcement`) compare `read_url` too.
@@ -53,11 +63,21 @@ Nothing outside the R2 adapter knows about R2.
 
 ## What this deliberately leaves out
 
+- **A new device's first read.**
+  A welcome bundle's descriptor carries only the bucket (`provisioning.py`, near line 2073), and the Hub's bootstrap reader accepts only S3 (`backend.py`, near line 1968).
+  The two-person milestone doesn't need it; the four-device milestone does.
 - Custom domains, and turning `r2.dev` off when a berth is retired.
 - Rate limits on `r2.dev`: if the demo hits them, we will see it in the report.
 - A general "provider capabilities" framework.
   The read URL is the one capability this step needs.
 - B2's missing conditional writes; see the experiment notes.
+
+## Check before building
+
+Can a teammate follow a changing object through `r2.dev`?
+Cloudflare serves `r2.dev` through its network, and if it caches responses, readers would keep seeing an old `latest-link.yaml`.
+The probe reads an object anonymously, replaces it through signed S3, and polls until the new bytes appear, recording ETags and timing.
+It also reads a newly named object and a missing key.
 
 ## Risks to check while building
 
