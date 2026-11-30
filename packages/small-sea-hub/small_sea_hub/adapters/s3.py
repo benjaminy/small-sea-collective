@@ -52,8 +52,13 @@ class SmallSeaS3Adapter(SmallSeaStorageAdapter):
     def materialize(self) -> MaterializationOutcome:
         try:
             self.ensure_bucket_public()
-        except ClientError:
-            return MaterializationOutcome("failed", self.bucket_name)
+        except ClientError as exn:
+            return MaterializationOutcome(
+                "failed",
+                self.bucket_name,
+                failed_operation=exn.operation_name,
+                provider_code=exn.response["Error"].get("Code"),
+            )
         return MaterializationOutcome("materialized", self.bucket_name)
 
     #: Codes S3 uses for "this exact key is not there".

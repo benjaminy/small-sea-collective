@@ -3820,6 +3820,7 @@ def _insert_teammate_berth_storage_announcement(
                 if selected.signer_key_id is not None
                 else signer_key_id.hex()
             ),
+            "signature_hex": selected.signature.hex(),
             "protocol": protocol,
             "url": url,
             "location": location,
@@ -3871,6 +3872,7 @@ def _insert_teammate_berth_storage_announcement(
         "teammate_id_hex": signed_announcement.teammate_id.hex(),
         "berth_id_hex": signed_announcement.berth_id.hex(),
         "signer_key_id_hex": signed_announcement.signer_key_id.hex(),
+        "signature_hex": signed_announcement.signature.hex(),
         "protocol": signed_announcement.protocol,
         "url": signed_announcement.url,
         "location": signed_announcement.location,
@@ -4193,29 +4195,39 @@ ACCEPTANCE_COURIER_ENVELOPE = "invitation_acceptance_courier"
 
 
 def read_teammate_berth_storage_announcement(
-    root_dir, participant_hex, team_name, announcement_id: bytes
+    root_dir,
+    participant_hex,
+    team_name,
+    announcement_id: bytes,
+    signature: bytes,
+    signer_public_key: bytes,
 ) -> TeammateBerthStorageAnnouncement | None:
-    """Read one stored announcement row back by its ID.
+    """Read one stored announcement row back by its ID and signature.
 
     The publish result is not a full row -- its no-op branch omits
-    `announced_at` and neither branch returns `signature` -- so the sidecar is
-    always read back from the DB rather than reconstructed.
+    `announced_at` -- so the sidecar is always read back from the DB rather
+    than reconstructed. A forged copy can share both the ID and the signature
+    while changing other fields, so only a row that verifies under
+    `signer_public_key` counts.
     """
     engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 text(
-                    "SELECT announcement_id, teammate_id, berth_id, protocol, url, "
-                    "location, announced_at, signer_key_id, signature "
+                    f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
                     "FROM teammate_berth_storage_announcement "
-                    "WHERE announcement_id = :announcement_id"
+                    "WHERE announcement_id = :announcement_id AND signature = :signature"
                 ),
-                {"announcement_id": announcement_id},
-            ).fetchone()
+                {"announcement_id": announcement_id, "signature": signature},
+            ).fetchall()
     finally:
         engine.dispose()
-    return None if row is None else TeammateBerthStorageAnnouncement(*row)
+    for row in rows:
+        announcement = TeammateBerthStorageAnnouncement(*row)
+        if verify_teammate_berth_storage_announcement_signature(announcement, signer_public_key):
+            return announcement
+    return None
 
 
 def serialize_berth_storage_announcement(

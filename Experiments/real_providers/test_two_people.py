@@ -153,7 +153,7 @@ def _setup_cloud(root, participant, provider):
 
 
 def _cloud_setup(client, token, entry):
-    """Create the berth's bucket; the route answers 200 even when the provider refuses."""
+    """Create the berth's bucket, recording which provider operation refused, if any."""
     response = client.post("/cloud/setup", headers={"Authorization": f"Bearer {token}"})
     entry["http_status"] = response.status_code
     entry["response"] = response.json()

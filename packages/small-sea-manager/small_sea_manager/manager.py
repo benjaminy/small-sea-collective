@@ -1301,6 +1301,8 @@ class TeamManager:
                 self.participant_hex,
                 team_name,
                 bytes.fromhex(published["announcement_id_hex"]),
+                bytes.fromhex(published["signature_hex"]),
+                state["device_public_key"],
             )
         except Exception:
             _LOG.exception("Publishing a team storage route failed")

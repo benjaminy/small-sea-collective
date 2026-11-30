@@ -985,3 +985,27 @@ def test_web_renders_an_invalid_account_as_input_error(playground_dir, fake_sess
     assert resp.status_code == 200
     assert "notice-err" in resp.text
     assert _allocation(root, alice_hex) == before
+
+
+def test_read_back_returns_the_signed_row_not_a_forged_copy(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice_hex = _established_alice(root)
+    state = _state(root, alice_hex)
+    db = _team_db(root, alice_hex)
+    conn = sqlite3.connect(str(db))
+    real = conn.execute("SELECT * FROM teammate_berth_storage_announcement").fetchone()
+    # Same ID and signature, different location; stored first, so a plain
+    # lookup by ID or by ID and signature would find it before the real row.
+    forged = real[:5] + ("forged-location",) + real[6:]
+    with conn:
+        conn.execute("DELETE FROM teammate_berth_storage_announcement")
+        conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", forged)
+        conn.execute("INSERT INTO teammate_berth_storage_announcement VALUES (?,?,?,?,?,?,?,?,?)", real)
+    conn.close()
+
+    announcement = provisioning.read_teammate_berth_storage_announcement(
+        root, alice_hex, TEAM, real[0], real[8], state["device_public_key"]
+    )
+
+    assert announcement is not None
+    assert announcement.location == real[5]

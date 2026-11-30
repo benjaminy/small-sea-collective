@@ -35,6 +35,8 @@ class EffectiveTransportSelection:
     transport: TransportEndpoint | None
     announcement_id: bytes | None = None
     signer_key_id: bytes | None = None
+    # Several rows can share an ID, so the ID alone doesn't name the chosen row.
+    signature: bytes | None = None
 
 
 def key_certificate_from_team_db_record(
@@ -156,6 +158,7 @@ def select_effective_teammate_berth_storage(
             ),
             announcement_id=announcement.announcement_id,
             signer_key_id=announcement.signer_key_id,
+            signature=announcement.signature,
         )
 
     return EffectiveTransportSelection(status="missing", transport=None)

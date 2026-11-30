@@ -703,6 +703,47 @@ def test_materialization_failure_returns_cloud_materialization_failed(
     _assert_cloud_storage_required(resp, "cloud_materialization_failed")
 
 
+def test_materialization_failure_names_the_refused_s3_operation(test_env, monkeypatch):
+    from botocore.exceptions import ClientError
+    from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
+
+    class PolicyRefusingS3:
+        """Creates buckets but refuses public bucket policies, like AWS by default."""
+
+        def create_bucket(self, Bucket):
+            pass
+
+        def put_bucket_policy(self, Bucket, Policy):
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutBucketPolicy")
+
+    client = test_env["client"]
+    backend = test_env["backend"]
+    session_hex = _open_session(client)
+    storage_id = _register_cloud(backend, session_hex, test_env["minio"])
+    ss_session = backend._lookup_session(session_hex)
+    Provisioning.add_berth_cloud_allocation_by_berth_id(
+        test_env["playground_dir"],
+        ss_session.participant_id.hex(),
+        ss_session.berth_id,
+        storage_id,
+    )
+    monkeypatch.setattr(
+        backend,
+        "_make_storage_adapter_from_record",
+        lambda _session, cloud: SmallSeaS3Adapter(PolicyRefusingS3(), cloud.location),
+    )
+
+    resp = client.post("/cloud/setup", headers={"Authorization": f"Bearer {session_hex}"})
+
+    assert resp.status_code == 409
+    assert resp.json() == {
+        "error": "cloud_storage_required",
+        "reason": "cloud_materialization_failed",
+        "failed_operation": "PutBucketPolicy",
+        "provider_code": "AccessDenied",
+    }
+
+
 def test_materialized_with_locator_rebuilds_before_storage_op(test_env, monkeypatch):
     uploads = []
 

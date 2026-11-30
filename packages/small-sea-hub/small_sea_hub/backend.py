@@ -1416,7 +1416,11 @@ class SmallSeaBackend:
         if outcome.status == "needs_user_action":
             raise CloudUserActionRequiredExn()
         if outcome.status == "failed":
-            raise CloudMaterializationFailedExn()
+            logging.getLogger(__name__).warning(
+                "Storage setup failed: %s refused with %s",
+                outcome.failed_operation, outcome.provider_code,
+            )
+            raise CloudMaterializationFailedExn(outcome.failed_operation, outcome.provider_code)
         if outcome.status != "materialized_with_locator":
             raise CloudMaterializationFailedExn()
 
@@ -2412,5 +2416,9 @@ def setup_logging(
     # Attach handlers
     logger.addHandler(console_handler)
     logger.addHandler(file_handler)
+
+    # botocore's debug output includes request headers, and the Authorization
+    # header names the account's access key ID.
+    logging.getLogger("botocore").setLevel(logging.INFO)
 
     return logger

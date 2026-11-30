@@ -5,6 +5,10 @@ from dataclasses import dataclass
 class MaterializationOutcome:
     status: str
     final_location: str | None = None
+    # On failure, which provider operation refused and the provider's error
+    # code, so a refused bucket creation and a refused bucket policy differ.
+    failed_operation: str | None = None
+    provider_code: str | None = None
 
 
 class CloudStorageRequiredExn(Exception):
@@ -28,6 +32,14 @@ class CloudCredentialsMissingExn(CloudStorageRequiredExn):
 
 class CloudMaterializationFailedExn(CloudStorageRequiredExn):
     reason = "cloud_materialization_failed"
+
+    def __init__(self, failed_operation: str | None = None, provider_code: str | None = None):
+        super().__init__()
+        self.details = {
+            key: value
+            for key, value in (("failed_operation", failed_operation), ("provider_code", provider_code))
+            if value is not None
+        }
 
 
 class CloudUserActionRequiredExn(CloudStorageRequiredExn):

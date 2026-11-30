@@ -319,6 +319,9 @@ Materialization outcomes:
 | `failed` | `409` with `reason: "cloud_materialization_failed"` | `409` with `reason: "cloud_materialization_failed"` |
 | conditional writeback conflict | Re-read and proceed if possible, otherwise `409` with `reason: "cloud_allocation_conflict"` | Same as storage operation |
 
+When the adapter knows which provider operation refused, a `cloud_materialization_failed` response also carries `failed_operation` (for S3, `CreateBucket` or `PutBucketPolicy`) and `provider_code` (the provider's error code, such as `AccessDenied`).
+The Hub also logs both at warning level.
+
 ### Peer Storage Routing
 
 Peer reads are scoped by `(teammate_id, berth_id)`, not just by teammate and not

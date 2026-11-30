@@ -1140,7 +1140,11 @@ async def session_peers(session_hex: str = Depends(_require_session)):
 def _cloud_storage_required_response(exn: CloudStorageRequiredExn):
     return JSONResponse(
         status_code=409,
-        content={"error": "cloud_storage_required", "reason": exn.reason},
+        content={
+            "error": "cloud_storage_required",
+            "reason": exn.reason,
+            **getattr(exn, "details", {}),
+        },
     )
 
 
