@@ -66,7 +66,7 @@ The aim is to find and remove the infrastructure cheats that only work because e
 
 - **AWS S3:** new buckets block public bucket policies by default, so `put_bucket_policy` will probably fail unless the account turns that off.
 - **Cloudflare R2:** I believe it serves public files through a separate public URL (r2.dev or a custom domain), not through anonymous S3 API calls, and it may not accept bucket policies at all.
-- **Backblaze B2:** it has public buckets, but I don't know whether it accepts this S3 bucket policy.
+- **Backblaze B2:** tested November 30; see Results so far.
 - **ntfy.sh:** anyone can publish to and subscribe to a topic whose name they know, with no account.
   That's enough for a demo.
 
@@ -123,9 +123,43 @@ Candidates, all compatible with ciphertext-only storage:
 - **Alice's Core fetch of Bob succeeded, although the November 24 probe predicts "No skipped key for iteration 1".**
   The run doesn't show which of Bob's earlier links she downloaded or decrypted.
   To settle it, record the link paths Alice's fetch requests and the Git head where it stops, and compare them with the probe.
+- **On Backblaze B2 (one free account, endpoint `s3.us-east-005`), storage setup now works, but publishing Core does not.**
+  - B2 refused `PutBucketPolicy` with `AccessDenied`.
+    The Hub now falls back to the canned ACL `public-read`.
+  - B2 then refused `PutBucketAcl` with `AccountProblem`.
+    The account owner found that B2 requires payment history for public buckets.
+    After the account owner made one bucket public through the dashboard, the Hub's ACL call succeeded on new buckets.
+    Whatever unblocked it, every B2 user who publishes this way would face the same requirement.
+  - B2 accepted requests signed for region `us-east-1`, even though its endpoint names `us-east-005`.
+  - Alice's first conditional upload, a create-only bundle put, ended with B2 closing the connection (`ConnectionClosedError`).
+    Plain uploads worked.
+  - Probes against the same bucket, with boto3 1.40.53:
+    - `If-None-Match: *`: connection closed, with the default checksum setting and with `request_checksum_calculation="when_required"`.
+      So the newer upload checksum format is not the cause.
+    - `If-Match` with a wrong ETag and with the current ETag: connection closed both times.
+    - Two plain uploads, one after the other, to one name: B2 kept both, as two versions.
+  - Backblaze's documentation neither lists conditional requests as supported nor as unsupported.
+    The native `b2_upload_file` documents no precondition header.
+    A July 2025 Proxmox patch reports that B2 fails puts that carry `If-None-Match`.
+  - Not tested: whether two simultaneous uploads to one name both survive, and whether B2 has some other way to make a write conditional.
+  - The Hub classifies the dropped connection as "outcome unknown", so cod-sync would retry a write that cannot succeed.
+- **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
+  1. A device uploads a new head with a plain write; the head records the head it replaced.
+  2. It lists the head's versions.
+  3. Another version is a conflict only if it replaced the same head as ours.
+     A version that replaced ours is the normal case: another device built on our write, and we only need to pull.
+  4. On a conflict, both versions are still stored; the device merges them or shows the conflict to its person.
+  Open details: how versions are ordered, how long old versions are kept, and who may list versions (teammates reading anonymously probably can't).
+  This is a second publish path in cod-sync, which is too much for now.
 
 ## Open questions
 
 - Which providers can we get two accounts on?
+  So far: one free account each at Backblaze B2 and Cloudflare R2.
+- Which provider do we try next?
+  It needs both conditional writes and public reads.
+  R2 documents conditional writes, but serves public reads only through a separate public URL.
+- How many setup steps outside Small Sea does each provider cost a person?
+  Steps like creating an API key, adding payment history, or turning on a public URL quickly limit the audience to enthusiasts.
 - Do Dropbox or Google Drive matter for the first demo, or is S3-compatible storage enough?
 - Where do the four devices run: separate machines, or separate installation directories on one machine?
