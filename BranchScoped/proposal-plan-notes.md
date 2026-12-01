@@ -160,6 +160,15 @@ Candidates, all compatible with ciphertext-only storage:
   The run checks only that the push arrived and started a watcher pass; Bob's read of Alice's change is a separate step.
   Both Hubs used one ntfy server, so how teammates agree on a server is still open.
   Not yet tried: two separate accounts, or a second provider.
+- **ntfy limits requests per client address, and Hubs on one network share one** (December 1).
+  A later R2 run failed because ntfy.sh refused Alice's publishes with `429 Too Many Requests`, so Bob's Hub heard nothing.
+  A local ntfy in Docker refused them the same way.
+  Its default allows 60 requests from one address and then refills slowly; request 61 to a fresh server got `"limit reached: too many requests"`.
+  All the experiment's Hubs run on one machine, and they made about 45 publishes in the `bob-online` run, plus their subscriptions, so the `bob-offline` run ran out.
+  The experiment now uses the local ntfy with a larger allowance, unless the providers file names a server.
+  Not checked: whether ntfy.sh's limit is the same 60.
+  The same could happen to a real team: each Hub published 12 to 21 times in one short run, and a household's devices behind one router share an address.
+  A refused publish is logged only at debug level, and the receiver doesn't hear about the change until its next poll.
 - **Alice's second device works only if Bob is online while it joins** (local MinIO, December 1).
   In the `bob-online` run, Bob integrates Alice's Core after her first device signs the laptop's link and before the laptop publishes; he then reads the laptop's Files change.
   In the `bob-offline` run, Bob is away from before the link until the laptop has published Core and Files.

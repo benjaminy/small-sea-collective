@@ -31,6 +31,8 @@ instead of the S3 key pair; the Hub derives the key pair from the token:
     [ntfy]            # optional
     url = "https://ntfy.sh"
 
+Without an [ntfy] section, the Hubs use a local ntfy server in Docker.
+
 Keep that file outside the repository or under Scratch/, which Git ignores.
 Each run creates two new buckets and does not delete them.
 The test writes report.json, one entry per step, to its temporary directory
@@ -62,6 +64,7 @@ from test_support import (
     accept_and_export,
     acceptance_record_from_courier,
     minio_server_gen,
+    ntfy_server,  # noqa: F401  (pytest fixture, started on demand)
     reserve_ports,
 )
 
@@ -71,12 +74,15 @@ CONFIG_ENV = "SMALL_SEA_REAL_PROVIDERS"
 NTFY_PUSH_LINE = "ntfy push received"
 
 
-def _providers(minio_server_gen):
+def _providers(minio_server_gen, request):
     path = os.environ.get(CONFIG_ENV)
-    if not path:
-        return minio_server_gen(), minio_server_gen(), None
-    config = tomllib.loads(pathlib.Path(path).read_text())
+    config = tomllib.loads(pathlib.Path(path).read_text()) if path else {}
     ntfy_url = config.get("ntfy", {}).get("url")
+    if not ntfy_url:
+        # Started only when needed, so a configured ntfy server doesn't need Docker.
+        ntfy_url = request.getfixturevalue("ntfy_server")["url"]
+    if not path:
+        return minio_server_gen(), minio_server_gen(), ntfy_url
     return config["alice"], config["bob"], ntfy_url
 
 
@@ -261,9 +267,9 @@ def _device_local_rows(root, participant, sql, params=()):
     pytest.param(False, id="bob-online"),
     pytest.param(True, id="bob-offline"),
 ])
-def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch, bob_offline):
+def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch, request, bob_offline):
     report = Report(tmp_path / "report.json")
-    alice_provider, bob_provider, ntfy_url = _providers(minio_server_gen)
+    alice_provider, bob_provider, ntfy_url = _providers(minio_server_gen, request)
     alice_root = tmp_path / "alice-home"
     bob_root = tmp_path / "bob-home"
     alice_port, bob_port, alice2_port = reserve_ports([None, None, None])
@@ -274,8 +280,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
     bob = provisioning.create_new_participant(bob_root, "Bob")
     for root, participant in ((alice_root, alice), (bob_root, bob)):
         provisioning.register_app_for_participant(root, participant, sync.HUB_APP_NAME)
-        if ntfy_url:
-            provisioning.add_notification_service(root, participant, "ntfy", ntfy_url)
+        provisioning.add_notification_service(root, participant, "ntfy", ntfy_url)
 
     alice_process, alice_http = _start_hub(alice_root, alice_port)
     try:
@@ -358,10 +363,9 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                           message="alice's note", signer=alice_signer)
             anyio.run(functools.partial(sync.push_via_hub, alice_files, alice, TEAM, "docs", _http_client=alice_http))
 
-        if ntfy_url:
-            with report.step("bob's Hub hears alice's push through ntfy") as entry:
-                entry["log_lines"] = _wait_for_ntfy_push(bob_root, bob_pushes_before)
-                assert entry["log_lines"], "no ntfy push reached Bob's Hub"
+        with report.step("bob's Hub hears alice's push through ntfy") as entry:
+            entry["log_lines"] = _wait_for_ntfy_push(bob_root, bob_pushes_before)
+            assert entry["log_lines"], "no ntfy push reached Bob's Hub"
 
         with report.step("bob reads alice's change"):
             monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "bob-files.toml"))
