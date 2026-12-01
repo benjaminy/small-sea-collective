@@ -69,6 +69,7 @@ def _add_same_teammate_linked_device_bundle(root: Path, participant_hex: str, te
         device_key_id=device_key_id,
         prekey_bundle=bundle,
         private_key=linked_device_private_key,
+        published_at="2026-04-13T00:00:00+00:00",
     )
     team_db = (
         root / "Participants" / participant_hex / team_name / "Sync" / "core.db"

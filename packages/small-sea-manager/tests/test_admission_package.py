@@ -367,3 +367,38 @@ def test_finalize_admission_returns_a_package_bob_can_import(playground_dir):
     berth_ids = _berth_ids(root, alice_hex)
     for berth_id in berth_ids:
         assert view.holds(bob_teammate, berth_id) == berth_authority.Standing.HELD
+
+
+def _bundle_rows(root, participant_hex):
+    db = provisioning._team_db_path(root, participant_hex, "ProjectX")
+    with sqlite3.connect(db) as conn:
+        return dict(conn.execute("SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"))
+
+
+def test_an_admitted_device_publishes_a_prekey_bundle_its_teammates_can_use(playground_dir):
+    """Without Bob's bundle, no teammate device can send Bob a sender key."""
+    root = pathlib.Path(playground_dir)
+    alice_hex, bob_hex, acceptance, raw = _steward_package(root)
+    bob_device = provisioning.key_id_from_public(bytes.fromhex(acceptance["invitee_device_public_key"]))
+    assert bob_device not in _bundle_rows(root, bob_hex)
+
+    assert provisioning.import_admission_package(root, bob_hex, "ProjectX", raw) is True
+    assert bob_device in _bundle_rows(root, bob_hex)
+
+    # Alice's device receives the bundle by integrating Bob's Core.
+    bob_sync = root / "Participants" / bob_hex / "ProjectX" / "Sync"
+    bob_head = subprocess.run(
+        ["git", "-C", str(bob_sync), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"
+    subprocess.run(
+        ["git", "-C", str(alice_sync), "fetch", "--no-tags", str(bob_sync), bob_head],
+        capture_output=True, text=True, check=True,
+    )
+    result = provisioning.integrate_core_events(root, alice_hex, "ProjectX", bob_head)
+    assert result["outcome"] == "integrated"
+    assert _bundle_rows(root, alice_hex)[bob_device] == _bundle_rows(root, bob_hex)[bob_device]
+
+    redistribution = provisioning.redistribute_sender_key(root, alice_hex, "ProjectX", [bob_device])
+    assert [a["target_device_key_id_hex"] for a in redistribution["artifacts"]] == [bob_device.hex()]
+    assert redistribution["skipped_device_key_ids_hex"] == []

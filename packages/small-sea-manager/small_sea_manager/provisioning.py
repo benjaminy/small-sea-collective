@@ -823,11 +823,15 @@ def _signed_device_prekey_bundle(
     device_key_id: bytes,
     prekey_bundle: PrekeyBundle,
     private_key: bytes,
+    published_at: str,
 ) -> dict:
+    # published_at is signed so Core integration can tell a newer bundle from
+    # a replayed older one.
     payload = {
-        "version": 1,
+        "version": 2,
         "team_id": team_id.hex(),
         "device_key_id": device_key_id.hex(),
+        "published_at": published_at,
         "prekey_bundle": _serialize_prekey_bundle(prekey_bundle),
     }
     return {
@@ -865,6 +869,41 @@ def _upsert_device_prekey_bundle(
     )
 
 
+def _verified_device_prekey_bundle(
+    bundle_json: str, device_key_id: bytes, *, team_id: bytes, trusted_public_key: bytes,
+) -> tuple[PrekeyBundle, datetime]:
+    """Check a stored bundle against its device's trusted key.
+
+    Returns the bundle and its signed publication time; raises ValueError for
+    anything that does not verify.
+    """
+    try:
+        wrapper = json.loads(bundle_json)
+        payload = wrapper["payload"]
+        if (
+            type(payload["version"]) is not int
+            or payload["version"] != 2
+            or payload["team_id"] != team_id.hex()
+            or payload["device_key_id"] != device_key_id.hex()
+            or key_id_from_public(trusted_public_key) != device_key_id
+            or not _verify_signature(
+                trusted_public_key,
+                _device_prekey_bundle_bytes(payload),
+                bytes.fromhex(wrapper["signature"]),
+            )
+        ):
+            raise ValueError("Invalid device prekey bundle binding")
+        published_at = datetime.fromisoformat(payload["published_at"])
+        if published_at.tzinfo is None:
+            raise ValueError("Device prekey bundle time has no zone")
+        bundle = _deserialize_prekey_bundle(payload["prekey_bundle"])
+        if bundle.participant_id != device_key_id:
+            raise ValueError("Invalid device prekey bundle participant")
+        return bundle, published_at
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid signed device prekey bundle") from exc
+
+
 def _load_device_prekey_bundle(
     conn, device_key_id: bytes, *, team_id: bytes, trusted_public_key: bytes,
 ) -> PrekeyBundle | None:
@@ -877,28 +916,48 @@ def _load_device_prekey_bundle(
     ).fetchone()
     if row is None:
         return None
+    bundle, _published_at = _verified_device_prekey_bundle(
+        row[0], device_key_id, team_id=team_id, trusted_public_key=trusted_public_key,
+    )
+    return bundle
+
+
+def _merge_device_prekey_bundle(
+    conn, device_key_id: bytes, bundle_json: str, *, team_id: bytes, trusted_public_key: bytes,
+) -> bool:
+    """Store a teammate's bundle from another Core if it is the newest valid one.
+
+    One row per device, so a copy that does not verify, or is not newer than a
+    local row that does, is dropped rather than allowed to replace a usable
+    bundle. Returns True when the incoming bundle was stored.
+    """
     try:
-        wrapper = json.loads(row[0])
-        payload = wrapper["payload"]
-        if (
-            type(payload["version"]) is not int
-            or payload["version"] != 1
-            or payload["team_id"] != team_id.hex()
-            or payload["device_key_id"] != device_key_id.hex()
-            or key_id_from_public(trusted_public_key) != device_key_id
-            or not _verify_signature(
-                trusted_public_key,
-                _device_prekey_bundle_bytes(payload),
-                bytes.fromhex(wrapper["signature"]),
+        _bundle, incoming_at = _verified_device_prekey_bundle(
+            bundle_json, device_key_id, team_id=team_id, trusted_public_key=trusted_public_key,
+        )
+    except ValueError:
+        return False
+    _ensure_device_prekey_bundle_table(conn)
+    row = conn.execute(
+        text("SELECT prekey_bundle_json FROM device_prekey_bundle WHERE device_key_id = :device_key_id"),
+        {"device_key_id": device_key_id},
+    ).fetchone()
+    if row is not None:
+        try:
+            _local, local_at = _verified_device_prekey_bundle(
+                row[0], device_key_id, team_id=team_id, trusted_public_key=trusted_public_key,
             )
-        ):
-            raise ValueError("Invalid device prekey bundle binding")
-        bundle = _deserialize_prekey_bundle(payload["prekey_bundle"])
-        if bundle.participant_id != device_key_id:
-            raise ValueError("Invalid device prekey bundle participant")
-        return bundle
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("Invalid signed device prekey bundle") from exc
+        except ValueError:
+            local_at = None
+        if local_at is not None and incoming_at <= local_at:
+            return False
+    _upsert_device_prekey_bundle(
+        conn,
+        device_key_id=device_key_id,
+        signed_bundle=json.loads(bundle_json),
+        published_at=json.loads(bundle_json)["payload"]["published_at"],
+    )
+    return True
 
 
 _DEFAULT_ADMISSION_QUORUM = 1
@@ -1779,11 +1838,11 @@ def _publish_local_device_prekey_bundle(
         signed_prekey=signed_prekey,
         one_time_prekeys=[prekey for prekey, _private in one_time_prekeys],
     )
+    published_at = _now_iso()
     signed_bundle = _signed_device_prekey_bundle(
         team_id=team_id, device_key_id=device_key_id,
-        prekey_bundle=bundle, private_key=private_key,
+        prekey_bundle=bundle, private_key=private_key, published_at=published_at,
     )
-    published_at = _now_iso()
 
     if conn is not None:
         _upsert_device_prekey_bundle(
@@ -7010,6 +7069,11 @@ def import_admission_package(root_dir, participant_hex, team_name, package_bytes
                         for event in touched_modes
                     },
                 )
+                # Now that the team trusts this device, publish its prekey
+                # bundle, so teammates' devices can send it their sender keys.
+                _publish_local_device_prekey_bundle(
+                    root_dir, participant_hex, team_name, conn=conn, team_id=team_id,
+                )
                 conn.commit()
                 conn.exec_driver_sql("BEGIN IMMEDIATE")
                 repo = core_signed_repo(root_dir, participant_hex, team_name, _Repo(team_sync_dir / ".git", team_sync_dir))
@@ -7035,11 +7099,15 @@ def _announcement_row_well_formed(announcement) -> bool:
 
 def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dict:
     """Union the signed Constitution events and berth storage announcements
-    stored in one parked Core commit.
+    stored in one parked Core commit, and take newer device prekey bundles.
 
     Announcement rows are copied exactly as signed, without checking the
     signature here: the route selector checks each signature and its signer's
     current authority whenever it chooses a route.
+
+    Prekey bundles are one row per device, so they are checked here instead:
+    a bundle is stored only if a trusted key of its device signed it and it is
+    newer than the local bundle, if that one verifies.
     """
     root_dir = pathlib.Path(root_dir)
     team_sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
@@ -7063,6 +7131,13 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                     f"SELECT {_ANNOUNCEMENT_ROW_COLUMNS} "
                     "FROM teammate_berth_storage_announcement"
                 ).fetchall() if has_announcements else []
+                has_prekey_bundles = source.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'device_prekey_bundle'"
+                ).fetchone()
+                prekey_bundle_rows = source.execute(
+                    "SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"
+                ).fetchall() if has_prekey_bundles else []
             finally:
                 source.close()
         except Exception:
@@ -7078,9 +7153,11 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
     if not all(_announcement_row_well_formed(a) for a in announcements):
         return {"outcome": "refused", "code": "bad_announcement", "new_events": 0}
 
+    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
     engine = _sqlite_engine(team_sync_dir / "core.db")
     new_events = 0
     new_announcements = 0
+    new_prekey_bundles = 0
     try:
         with engine.connect() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -7102,7 +7179,28 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                 for announcement in announcements:
                     if _store_announcement_row(conn, announcement) == "new":
                         new_announcements += 1
-                if new_events == 0 and new_announcements == 0:
+                # Checked against trust as it stands after this source's
+                # events, so a device admitted in this source counts.
+                trusted_keys_by_id = {
+                    key_id_from_public(public_key): public_key
+                    for public_keys in resolve_trusted_device_keys_by_teammate(
+                        _load_team_certificates(conn, team_id), team_id,
+                    ).values()
+                    for public_key in public_keys
+                }
+                for device_key_id, bundle_json in prekey_bundle_rows:
+                    trusted_public_key = trusted_keys_by_id.get(device_key_id)
+                    if (
+                        isinstance(device_key_id, bytes)
+                        and isinstance(bundle_json, str)
+                        and trusted_public_key is not None
+                        and _merge_device_prekey_bundle(
+                            conn, device_key_id, bundle_json,
+                            team_id=team_id, trusted_public_key=trusted_public_key,
+                        )
+                    ):
+                        new_prekey_bundles += 1
+                if new_events == 0 and new_announcements == 0 and new_prekey_bundles == 0:
                     conn.rollback()
                     if repo.work_tree_paths_differ_from_head(["core.db"]):
                         conn.exec_driver_sql("BEGIN IMMEDIATE")

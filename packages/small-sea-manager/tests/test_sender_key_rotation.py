@@ -134,6 +134,7 @@ def _publish_device_prekey_bundle_for_public_key(
                 json.dumps(provisioning._signed_device_prekey_bundle(
                     team_id=team_id, device_key_id=device_key_id,
                     prekey_bundle=bundle, private_key=private_key,
+                    published_at="2026-04-13T00:00:00+00:00",
                 ), sort_keys=True),
                 "2026-04-13T00:00:00+00:00",
             ),
@@ -284,12 +285,13 @@ def test_create_team_publishes_local_device_prekey_bundle(playground_dir):
     team_db = _team_db(root, alice_hex, "ProjectX")
     with sqlite3.connect(team_db) as conn:
         row = conn.execute(
-            "SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"
+            "SELECT device_key_id, prekey_bundle_json, published_at FROM device_prekey_bundle"
         ).fetchone()
     assert row is not None
     assert len(row[0]) == 16
     wrapper = json.loads(row[1])
-    assert wrapper["payload"]["version"] == 1
+    assert wrapper["payload"]["version"] == 2
+    assert wrapper["payload"]["published_at"] == row[2]
     assert wrapper["payload"]["team_id"] == result["team_id_hex"]
     assert wrapper["payload"]["device_key_id"] == row[0].hex()
     _, public_key = provisioning.get_current_team_device_key(root, alice_hex, "ProjectX")
@@ -720,3 +722,78 @@ def test_reconciliation_excludes_retained_removed_teammate(playground_dir):
     assert result["removed_teammate_ids_hex"] == [state["bob_teammate_id"].hex()]
     assert result["redistribution_artifacts"] == []
     assert result["skipped_device_key_ids_hex"] == []
+
+
+def _alice_bundle(root):
+    """Alice's team, her device ID and public key, and her stored bundle."""
+    alice_hex = create_new_participant(root, "Alice")
+    result = create_team(root, alice_hex, "ProjectX")
+    private_key, public_key = get_current_team_device_key(root, alice_hex, "ProjectX")
+    with sqlite3.connect(_team_db(root, alice_hex, "ProjectX")) as conn:
+        device_key_id, bundle_json = conn.execute(
+            "SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"
+        ).fetchone()
+    return alice_hex, bytes.fromhex(result["team_id_hex"]), device_key_id, public_key, private_key, bundle_json
+
+
+def _resigned_at(bundle_json, private_key, published_at):
+    wrapper = json.loads(bundle_json)
+    wrapper["payload"]["published_at"] = published_at
+    wrapper["signature"] = provisioning._sign_bytes(
+        private_key, provisioning._device_prekey_bundle_bytes(wrapper["payload"])
+    ).hex()
+    return json.dumps(wrapper, sort_keys=True)
+
+
+def _merge(root, alice_hex, team_id, device_key_id, public_key, bundle_json):
+    engine = create_engine(f"sqlite:///{_team_db(root, alice_hex, 'ProjectX')}")
+    try:
+        with engine.begin() as conn:
+            stored = provisioning._merge_device_prekey_bundle(
+                conn, device_key_id, bundle_json, team_id=team_id, trusted_public_key=public_key,
+            )
+            current = conn.execute(
+                text("SELECT prekey_bundle_json FROM device_prekey_bundle WHERE device_key_id = :d"),
+                {"d": device_key_id},
+            ).fetchone()[0]
+    finally:
+        engine.dispose()
+    return stored, current
+
+
+def test_integration_takes_only_a_newer_valid_prekey_bundle(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice_hex, team_id, device, public_key, private_key, local = _alice_bundle(root)
+    older = _resigned_at(local, private_key, "2000-01-01T00:00:00+00:00")
+    newer = _resigned_at(local, private_key, "2999-01-01T00:00:00+00:00")
+
+    assert _merge(root, alice_hex, team_id, device, public_key, older) == (False, local)
+    assert _merge(root, alice_hex, team_id, device, public_key, local) == (False, local)
+    assert _merge(root, alice_hex, team_id, device, public_key, newer) == (True, newer)
+
+
+def test_integration_keeps_a_usable_bundle_over_one_that_does_not_verify(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice_hex, team_id, device, public_key, private_key, local = _alice_bundle(root)
+    forged = json.loads(_resigned_at(local, private_key, "2999-01-01T00:00:00+00:00"))
+    forged["payload"]["published_at"] = "2999-06-01T00:00:00+00:00"  # no longer what was signed
+    forged = json.dumps(forged, sort_keys=True)
+    wrong_signer = _resigned_at(local, generate_key_pair(ProtectionLevel.DAILY)[1], "2999-01-01T00:00:00+00:00")
+
+    assert _merge(root, alice_hex, team_id, device, public_key, forged) == (False, local)
+    assert _merge(root, alice_hex, team_id, device, public_key, wrong_signer) == (False, local)
+
+
+def test_integration_replaces_a_local_bundle_that_does_not_verify(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice_hex, team_id, device, public_key, private_key, local = _alice_bundle(root)
+    broken = json.loads(local)
+    broken["signature"] = "00" * 64
+    with sqlite3.connect(_team_db(root, alice_hex, "ProjectX")) as conn:
+        conn.execute(
+            "UPDATE device_prekey_bundle SET prekey_bundle_json = ? WHERE device_key_id = ?",
+            (json.dumps(broken, sort_keys=True), device),
+        )
+    older_but_valid = _resigned_at(local, private_key, "2000-01-01T00:00:00+00:00")
+
+    assert _merge(root, alice_hex, team_id, device, public_key, older_but_valid) == (True, older_but_valid)

@@ -96,6 +96,12 @@ class Report:
             self.path.write_text(json.dumps(self.steps, indent=2))
 
 
+def _ensure_dir(path):
+    path = pathlib.Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _start_hub(root, port):
     env = os.environ.copy()
     env.update(
@@ -109,7 +115,8 @@ def _start_hub(root, port):
         [sys.executable, "-m", "uvicorn", "small_sea_hub.server:app", "--host", "127.0.0.1", "--port", str(port)],
         env=env,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        # Kept so a Hub's 500 can be traced; appended across restarts.
+        stderr=open(_ensure_dir(root) / "hub-stderr.log", "ab"),
     )
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60)
     deadline = time.monotonic() + 10
@@ -473,8 +480,6 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                     alice2_manager.reconcile_team_route, TEAM, app_name=app_name))
                 entry[f"route_{app_name}"] = report_
                 assert report_["route"] == "ready", report_
-            alice2_core = _session(alice2_http, "Alice", TEAM, app_name=_CORE_APP)
-            _push_core(alice2_http, alice2_root, alice2_core, alice)
 
         with report.step("alice's second device's Hub prepares her sender-key distribution") as entry:
             # As for Bob above: a restart runs the first watcher pass promptly.
@@ -491,6 +496,13 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             entry["deliveries"] = [row[0].hex() for row in delivered]
             assert bob_device_key_id in [row[0] for row in delivered], (
                 "Alice's second device uploaded no sender-key distribution for Bob's device")
+
+        with report.step("alice's second device publishes Core"):
+            # Only after the distributions: a distribution hands over the chain
+            # at its current position, so a link encrypted earlier is one Bob
+            # could never decrypt.
+            alice2_core = _session(alice2_http, "Alice", TEAM, app_name=_CORE_APP)
+            _push_core(alice2_http, alice2_root, alice2_core, alice)
 
         alice2_files = tmp_path / "alice2-files"
         alice2_checkout = tmp_path / "alice2-checkout"
@@ -534,6 +546,9 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             assert held, "Bob's Hub did not receive the sender key of Alice's second device"
 
         with report.step("bob reads the change from alice's second device") as entry:
+            # As for Alice's first device: signing the Files commit recorded the
+            # second device's key delegation, which Bob needs from Core.
+            _push_core(alice2_http, alice2_root, alice2_core, alice)
             anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
             outcomes = bob_manager.integrate_core_sources(TEAM)
             entry["core_outcomes"] = [o["outcome"] for o in outcomes]

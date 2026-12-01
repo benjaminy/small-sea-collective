@@ -43,11 +43,12 @@ def test_storage_selected_bundle_requires_device_signature(tmp_path, monkeypatch
         device_key_id=b'other-device' if attack == 'wrong_device' else target_id,
         prekey_bundle=bundle,
         private_key=attacker.signing_private_key if attack == 'attacker_signed' else target_private,
+        published_at='2026-09-12T00:00:00+00:00',
     )
     if attack == 'unsigned':
         wrapper = p._serialize_prekey_bundle(bundle)
     elif attack == 'version':
-        wrapper['payload']['version'] = 2
+        wrapper['payload']['version'] = 3
     elif attack in ('identity_dh', 'identity_signing'):
         wrapper['payload']['prekey_bundle'][attack + '_public_key'] = ('00' * 32)
     elif attack == 'signed_prekey':
