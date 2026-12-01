@@ -3780,14 +3780,18 @@ def get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, tea
     engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
-            keys = resolve_trusted_device_keys_by_teammate(
-                _load_team_certificates(conn, team_id), team_id,
-            )
-            statuses = _removal_statuses(conn, root_dir, participant_hex, team_id)
-            return {teammate: public_keys for teammate, public_keys in keys.items()
-                    if statuses.get(teammate) != "removed"}
+            return _current_member_device_keys(conn, root_dir, participant_hex, team_id)
     finally:
         engine.dispose()
+
+
+def _current_member_device_keys(conn, root_dir, participant_hex, team_id):
+    keys = resolve_trusted_device_keys_by_teammate(
+        _load_team_certificates(conn, team_id), team_id,
+    )
+    statuses = _removal_statuses(conn, root_dir, participant_hex, team_id)
+    return {teammate: public_keys for teammate, public_keys in keys.items()
+            if statuses.get(teammate) != "removed"}
 
 
 def _team_sync_dir(root_dir, participant_hex, team_name) -> pathlib.Path:
@@ -4594,7 +4598,6 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
         raise ValueError(f"No local sender key found for team '{team_name}'")
 
     sender_distribution = distribution_message_from_record(sender_record)
-    plaintext = _json_bytes(serialize_distribution_message(sender_distribution))
     _sender_private_key, sender_team_device_public_key = get_current_team_device_key(
         root_dir, participant_hex, team_name
     )
@@ -4624,6 +4627,17 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
     skipped = []
     try:
         with engine.begin() as conn:
+            # Every Constitution event this device holds travels with the
+            # sender key, so a recipient who has not yet learned of this device
+            # can check the events that link it (a device introduction).
+            plaintext = _json_bytes({
+                "distribution": serialize_distribution_message(sender_distribution),
+                "constitution_events": [
+                    row[0].hex() for row in conn.execute(
+                        text("SELECT encoded FROM constitution_event ORDER BY event_id")
+                    )
+                ],
+            })
             for device_key_id, public_key in sorted(candidate_public_keys.items()):
                 bundle = _load_device_prekey_bundle(
                     conn, device_key_id, team_id=team_id, trusted_public_key=public_key,
@@ -4695,7 +4709,17 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
     }
 
 
-def receive_sender_key_distribution(root_dir, participant_hex, team_name, distribution_payload):
+def receive_sender_key_distribution(
+    root_dir, participant_hex, team_name, distribution_payload, *, accept_introduction=False,
+):
+    """Install the sender key in a distribution addressed to this device.
+
+    The sender must be a trusted device of a current team member. With
+    `accept_introduction`, a sender this device has not yet learned of is
+    accepted if the Constitution events in the distribution make it one; the
+    events are then stored in Core. Only the Manager passes it, since the Hub
+    does not write Constitution events.
+    """
     root_dir = pathlib.Path(root_dir)
     payload = _untokenize(distribution_payload)
     payload_body = {
@@ -4735,16 +4759,15 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
 
     # Certificate history keeps a removed teammate's devices, and a retired
     # signed prekey can still decrypt a distribution sent before the removal,
-    # so check current membership, not just certificates.
-    trusted_public_keys = {
+    # so check current membership, not just certificates. A device this one
+    # has not yet learned of is checked again below, after its introduction.
+    sender_is_known = sender_team_device_public_key in {
         public_key
         for public_keys in get_current_recipient_device_keys_by_teammate(
             root_dir, participant_hex, team_name
         ).values()
         for public_key in public_keys
     }
-    if sender_team_device_public_key not in trusted_public_keys:
-        raise ValueError("Distribution payload signer is not a current team member's trusted device")
 
     prekey_state = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
     if prekey_state is None:
@@ -4779,13 +4802,21 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
         _deserialize_encrypted_message(payload["ratchet_message"]),
         associated_data=associated_data,
     )
-    distribution = deserialize_distribution_message(json.loads(plaintext.decode("utf-8")))
+    contents = json.loads(plaintext.decode("utf-8"))
+    distribution = deserialize_distribution_message(contents["distribution"])
     if distribution.sender_device_key_id != sender_device_key_id:
         raise ValueError("Distribution payload sender stream does not match decrypted sender key")
     if distribution.sender_chain_id.hex() != payload["sender_chain_id"]:
         raise ValueError("Distribution payload sender chain does not match decrypted sender key")
     if distribution.group_id != team_id:
         raise ValueError("Distribution payload group does not match local team")
+    if not sender_is_known:
+        if not accept_introduction:
+            raise ValueError("Distribution payload signer is not a current team member's trusted device")
+        _accept_device_introduction(
+            root_dir, participant_hex, team_name, team_id,
+            sender_team_device_public_key, contents["constitution_events"],
+        )
     receiver_record = receiver_record_from_distribution(distribution)
     db_path = device_local_db_path(root_dir, participant_hex)
     conn = sqlite3.connect(db_path)
@@ -4802,6 +4833,55 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
         "sender_chain_id_hex": distribution.sender_chain_id.hex(),
         "target_device_key_id_hex": target_device_key_id.hex(),
     }
+
+
+def _accept_device_introduction(
+    root_dir, participant_hex, team_name, team_id, sender_public_key, encoded_events,
+):
+    """Store a distribution's Constitution events if they make its sender a current member's device.
+
+    The events are checked and projected exactly as Core integration would.
+    Unless the sender is then a trusted device of a current team member,
+    nothing is stored.
+    """
+    refused = ValueError("Distribution payload signer is not a current team member's trusted device")
+    try:
+        events = [decode_event(bytes.fromhex(encoded)) for encoded in encoded_events]
+        for event in events:
+            verify_event(event)
+            check_event(event)
+    except (EventInvalidError, ProjectionError, ValueError, TypeError) as exc:
+        raise refused from exc
+    team_sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
+    engine = _sqlite_engine(team_sync_dir / "core.db")
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            try:
+                changed = False
+                try:
+                    for event in events:
+                        status, _stored = store_and_project(conn, event)
+                        changed = changed or status != "already_present"
+                except (EventInvalidError, EventConflictError, ProjectionError) as exc:
+                    raise refused from exc
+                current_keys = _current_member_device_keys(conn, root_dir, participant_hex, team_id)
+                if not any(sender_public_key in keys for keys in current_keys.values()):
+                    raise refused
+                if not changed:
+                    return
+                conn.commit()
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                repo = core_signed_repo(
+                    root_dir, participant_hex, team_name,
+                    _Repo(team_sync_dir / ".git", team_sync_dir),
+                )
+                repo.stage(["core.db"])
+                repo.commit(f"Accepted introduction of device {key_id_from_public(sender_public_key).hex()}")
+            finally:
+                conn.rollback()
+    finally:
+        engine.dispose()
 
 
 def reconcile_runtime_state(root_dir, participant_hex, team_name):

@@ -37,7 +37,7 @@ def _integrate_from(reader_root, reader_hex, source_sync):
     return provisioning.integrate_core_events(reader_root, reader_hex, "ProjectX", head)
 
 
-def _two_distributions_for_alice(root):
+def _bob_links_a_laptop_and_both_distribute(root):
     alice, bob, _acceptance, package = _steward_package(root)
     assert provisioning.import_admission_package(root, bob, "ProjectX", package) is True
     _private, alice_public = provisioning.get_current_team_device_key(root, alice, "ProjectX")
@@ -64,7 +64,11 @@ def _two_distributions_for_alice(root):
     laptop.finalize_linked_device_bootstrap("ProjectX", response["bootstrap_bundle"])
     [second] = provisioning.redistribute_sender_key(laptop_root, bob, "ProjectX", [alice_device])["artifacts"]
     assert first["sender_device_key_id_hex"] != second["sender_device_key_id_hex"]
+    return alice, bob, first, second
 
+
+def _two_distributions_for_alice(root):
+    alice, bob, first, second = _bob_links_a_laptop_and_both_distribute(root)
     # Alice returns and learns of the laptop from Bob's first device's Core.
     bob_sync = root / "Participants" / bob / "ProjectX" / "Sync"
     assert _integrate_from(root, alice, bob_sync)["outcome"] == "integrated"

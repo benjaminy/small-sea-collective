@@ -1713,6 +1713,13 @@ The receiver installs a chain only from a device of a current team member.
 Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a distribution that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
 If a distribution expires unreceived, the sender does not try again: its delivery record, made at upload, still matches the chain and target, and nothing yet clears it.
 Recovering would mean building a new distribution from the recipient's newer bundle, starting at the chain position the recipient originally needed.
+
+Inside its encryption, each distribution carries every Constitution event the sender holds, so it can introduce a device its recipient has not yet learned of, such as one linked while the recipient was offline.
+The receiver uses those events only when called with `accept_introduction`, which only the Manager passes; the Hub does not write Constitution events.
+It then checks and projects them as Core integration would, and accepts the distribution only if the events make the sender a trusted device of a current team member.
+Otherwise it stores none of them, so an introduction cannot undo a removal the receiver already holds.
+When the events are new, the receiver commits them to its Core.
+Nothing yet calls the receiver this way: the Manager does not yet learn which device's distribution to fetch when a Core read fails for a missing sender key.
 Rotation happens only when the device removes a teammate; a periodic rotation schedule is not yet set.
 
 ---

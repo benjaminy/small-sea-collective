@@ -87,4 +87,4 @@ def test_storage_selected_bundle_requires_device_signature(tmp_path, monkeypatch
         associated_data=associated,
     )
     expected = distribution_message_from_record(load_team_sender_key(device_local_db_path(root, participant), team_id))
-    assert json.loads(plaintext) == p.serialize_distribution_message(expected)
+    assert json.loads(plaintext)["distribution"] == p.serialize_distribution_message(expected)

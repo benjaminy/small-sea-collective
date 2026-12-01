@@ -1,4 +1,10 @@
-# Introducing a new device to a teammate who missed its link (design pass, not decided)
+# Introducing a new device to a teammate who missed its link
+
+**Status (December 1):** step 3 and step 4 are implemented in the Manager.
+Each distribution carries the sender's Constitution events inside its encryption, and `receive_sender_key_distribution(..., accept_introduction=True)` checks and projects them before trusting the sender.
+`packages/small-sea-manager/tests/test_device_introduction.py` covers the scoped case and the removal case without a Hub.
+Not yet built: the hint from a failed Core read (step 1), fetching the artifact (step 2), and the retry (step 5).
+The open question from the list below is still which Hub endpoint the Manager reads the artifact through.
 
 ## The problem
 
@@ -91,7 +97,4 @@ This keeps one rule for who may act for Alice: the projection of signed constitu
 
 ## Known limits this does not address
 
-- Two senders that use the same published prekey bundle both pick its first one-time prekey, and Bob can use it only once.
-  More introductions mean more distributions to the same bundle.
-  See `Experiments/autonomous_bootstrap/prekey_consumption/README.md`.
 - A device that loses its bundle row restarts at generation 1 (see the Manager spec).

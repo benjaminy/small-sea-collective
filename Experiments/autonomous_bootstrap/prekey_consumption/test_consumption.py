@@ -87,7 +87,7 @@ def test_invalid_decrypted_distribution_leaves_receiver_state_unchanged(pair, mo
     def invalid_distribution(*args, **kwargs):
         state, plaintext = decrypt(*args, **kwargs)
         data = p.json.loads(plaintext)
-        data[field] = bytes(16).hex()
+        data['distribution'][field] = bytes(16).hex()
         return state, p._json_bytes(data)
 
     with monkeypatch.context() as patch:
