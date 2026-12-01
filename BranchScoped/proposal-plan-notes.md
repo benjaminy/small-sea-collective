@@ -152,7 +152,9 @@ Candidates, all compatible with ciphertext-only storage:
   - Design for using this: `BranchScoped/r2-public-reads-design.md`.
 - **The two-person experiment passes with Alice and Bob both on R2** (one test account, two buckets each, November 30).
   Teammates read each other through signed `r2.dev` read URLs, and the owners write through S3 with conditional writes.
-  The experiment sets up Alice's Core berth by hand, because nothing else runs explicit setup for the team creator's Core (see the design note).
+  That run set up Alice's Core berth by hand, because nothing else ran explicit setup for the team creator's Core.
+  Now the experiment calls `reconcile_team_route` after `create_team`, which sets up storage before the first announcement (see the design note).
+  That flow also passed on R2 (same account, November 30), with invitations requiring a ready route.
   Not yet tried: ntfy, two separate accounts, or a second provider.
 - **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
   1. A device uploads a new head with a plain write; the head records the head it replaced.
