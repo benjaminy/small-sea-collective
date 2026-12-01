@@ -814,6 +814,7 @@ During the normal first-contact ceremony, Manager attempts to prepare the route 
 Route delivery is optional and never blocks admission: when preparation and import succeed, the inviter holds the announcement when admission finalizes; otherwise finalization may leave the teammate's Core route `missing`.
 After the inviter publishes the completed transcript, the new teammate publishes their own sender key via `redistribute_sender_key(...)`.
 When the new teammate imports the admission package, their device also publishes its signed prekey bundle in their Core.
+It does so even if Core integration delivered the admission events first; importing the package again changes nothing once both the events and the bundle are present.
 Without it, no teammate's device can send them a sender key, so they could read only the inviter's key from the invitation.
 The general post-admission storage-configuration flow (B7) — a teammate adding storage later, or changing providers — is not implemented.
 Whether a peer accepts those publications or distributes future key material depends on that peer's admission and encryption policy.
@@ -1692,8 +1693,11 @@ CREATE TABLE IF NOT EXISTS device_prekey_bundle (
 );
 ```
 
-A device prekey bundle is signed by its device's team-device key, and the signature covers `published_at`.
-Core integration copies a teammate's bundle only if a currently trusted key of that device signed it and it is newer than the local bundle for that device.
+A device prekey bundle is signed by its device's team-device key.
+The signed payload carries a `generation`, which the device sets one past its current bundle's each time it replaces that bundle.
+Core integration copies a teammate's bundle only if a currently trusted key of that device signed it and its generation is higher than the local bundle's.
+Ordering by generation rather than `published_at` keeps a replacement newer even if the device's clock has moved backward.
+A device that loses its own bundle row starts again at generation 1, and peers keep its older bundle until it publishes past their copy's generation.
 A local bundle that does not verify is replaced by any valid one.
 There is one row per device, so an invalid or older copy must not displace a usable bundle; checking at use time would catch a bad signature only after the good row was gone.
 

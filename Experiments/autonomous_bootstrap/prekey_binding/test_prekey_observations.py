@@ -44,6 +44,7 @@ def test_storage_selected_bundle_requires_device_signature(tmp_path, monkeypatch
         prekey_bundle=bundle,
         private_key=attacker.signing_private_key if attack == 'attacker_signed' else target_private,
         published_at='2026-09-12T00:00:00+00:00',
+        generation=1,
     )
     if attack == 'unsigned':
         wrapper = p._serialize_prekey_bundle(bundle)

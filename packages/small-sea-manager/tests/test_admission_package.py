@@ -402,3 +402,27 @@ def test_an_admitted_device_publishes_a_prekey_bundle_its_teammates_can_use(play
     redistribution = provisioning.redistribute_sender_key(root, alice_hex, "ProjectX", [bob_device])
     assert [a["target_device_key_id_hex"] for a in redistribution["artifacts"]] == [bob_device.hex()]
     assert redistribution["skipped_device_key_ids_hex"] == []
+
+
+def test_import_after_core_integration_still_publishes_the_bundle(playground_dir):
+    """Bob's device may integrate the admission events from Alice's Core before the package arrives."""
+    root = pathlib.Path(playground_dir)
+    alice_hex, bob_hex, acceptance, raw = _steward_package(root)
+    bob_device = provisioning.key_id_from_public(bytes.fromhex(acceptance["invitee_device_public_key"]))
+    alice_sync = root / "Participants" / alice_hex / "ProjectX" / "Sync"
+    alice_head = subprocess.run(
+        ["git", "-C", str(alice_sync), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    bob_sync = root / "Participants" / bob_hex / "ProjectX" / "Sync"
+    subprocess.run(
+        ["git", "-C", str(bob_sync), "fetch", "--no-tags", str(alice_sync), alice_head],
+        capture_output=True, text=True, check=True,
+    )
+    assert provisioning.integrate_core_events(root, bob_hex, "ProjectX", alice_head)["outcome"] == "integrated"
+    assert bob_device not in _bundle_rows(root, bob_hex)
+
+    assert provisioning.import_admission_package(root, bob_hex, "ProjectX", raw) is True
+    assert bob_device in _bundle_rows(root, bob_hex)
+    after = _bob_state(root, bob_hex)
+    assert provisioning.import_admission_package(root, bob_hex, "ProjectX", raw) is False
+    assert _bob_state(root, bob_hex) == after

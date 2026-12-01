@@ -824,13 +824,16 @@ def _signed_device_prekey_bundle(
     prekey_bundle: PrekeyBundle,
     private_key: bytes,
     published_at: str,
+    generation: int,
 ) -> dict:
-    # published_at is signed so Core integration can tell a newer bundle from
-    # a replayed older one.
+    # The device advances generation each time it replaces its bundle, so Core
+    # integration can tell a newer bundle from a replayed older one without
+    # trusting the publisher's clock.
     payload = {
         "version": 2,
         "team_id": team_id.hex(),
         "device_key_id": device_key_id.hex(),
+        "generation": generation,
         "published_at": published_at,
         "prekey_bundle": _serialize_prekey_bundle(prekey_bundle),
     }
@@ -871,10 +874,10 @@ def _upsert_device_prekey_bundle(
 
 def _verified_device_prekey_bundle(
     bundle_json: str, device_key_id: bytes, *, team_id: bytes, trusted_public_key: bytes,
-) -> tuple[PrekeyBundle, datetime]:
+) -> tuple[PrekeyBundle, int]:
     """Check a stored bundle against its device's trusted key.
 
-    Returns the bundle and its signed publication time; raises ValueError for
+    Returns the bundle and its signed generation; raises ValueError for
     anything that does not verify.
     """
     try:
@@ -893,13 +896,15 @@ def _verified_device_prekey_bundle(
             )
         ):
             raise ValueError("Invalid device prekey bundle binding")
-        published_at = datetime.fromisoformat(payload["published_at"])
-        if published_at.tzinfo is None:
-            raise ValueError("Device prekey bundle time has no zone")
+        generation = payload["generation"]
+        if type(generation) is not int or generation < 1:
+            raise ValueError("Invalid device prekey bundle generation")
+        if type(payload["published_at"]) is not str:
+            raise ValueError("Invalid device prekey bundle time")
         bundle = _deserialize_prekey_bundle(payload["prekey_bundle"])
         if bundle.participant_id != device_key_id:
             raise ValueError("Invalid device prekey bundle participant")
-        return bundle, published_at
+        return bundle, generation
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("Invalid signed device prekey bundle") from exc
 
@@ -916,10 +921,26 @@ def _load_device_prekey_bundle(
     ).fetchone()
     if row is None:
         return None
-    bundle, _published_at = _verified_device_prekey_bundle(
+    bundle, _generation = _verified_device_prekey_bundle(
         row[0], device_key_id, team_id=team_id, trusted_public_key=trusted_public_key,
     )
     return bundle
+
+
+def _next_device_prekey_generation(conn, device_key_id: bytes) -> int:
+    """One past the generation of this device's current bundle row, or 1 if it has none."""
+    _ensure_device_prekey_bundle_table(conn)
+    row = conn.execute(
+        text("SELECT prekey_bundle_json FROM device_prekey_bundle WHERE device_key_id = :device_key_id"),
+        {"device_key_id": device_key_id},
+    ).fetchone()
+    if row is None:
+        return 1
+    try:
+        generation = json.loads(row[0])["payload"]["generation"]
+    except (KeyError, TypeError, ValueError):
+        return 1
+    return generation + 1 if type(generation) is int and generation >= 1 else 1
 
 
 def _merge_device_prekey_bundle(
@@ -932,7 +953,7 @@ def _merge_device_prekey_bundle(
     bundle. Returns True when the incoming bundle was stored.
     """
     try:
-        _bundle, incoming_at = _verified_device_prekey_bundle(
+        _bundle, incoming_generation = _verified_device_prekey_bundle(
             bundle_json, device_key_id, team_id=team_id, trusted_public_key=trusted_public_key,
         )
     except ValueError:
@@ -944,12 +965,12 @@ def _merge_device_prekey_bundle(
     ).fetchone()
     if row is not None:
         try:
-            _local, local_at = _verified_device_prekey_bundle(
+            _local, local_generation = _verified_device_prekey_bundle(
                 row[0], device_key_id, team_id=team_id, trusted_public_key=trusted_public_key,
             )
         except ValueError:
-            local_at = None
-        if local_at is not None and incoming_at <= local_at:
+            local_generation = None
+        if local_generation is not None and incoming_generation <= local_generation:
             return False
     _upsert_device_prekey_bundle(
         conn,
@@ -1839,18 +1860,22 @@ def _publish_local_device_prekey_bundle(
         one_time_prekeys=[prekey for prekey, _private in one_time_prekeys],
     )
     published_at = _now_iso()
-    signed_bundle = _signed_device_prekey_bundle(
-        team_id=team_id, device_key_id=device_key_id,
-        prekey_bundle=bundle, private_key=private_key, published_at=published_at,
-    )
 
-    if conn is not None:
+    def store(store_conn) -> None:
+        signed_bundle = _signed_device_prekey_bundle(
+            team_id=team_id, device_key_id=device_key_id,
+            prekey_bundle=bundle, private_key=private_key, published_at=published_at,
+            generation=_next_device_prekey_generation(store_conn, device_key_id),
+        )
         _upsert_device_prekey_bundle(
-            conn,
+            store_conn,
             device_key_id=device_key_id,
             signed_bundle=signed_bundle,
             published_at=published_at,
         )
+
+    if conn is not None:
+        store(conn)
     else:
         team_sync_dir = pathlib.Path(root_dir) / "Participants" / participant_hex / team_name / "Sync"
         team_db_path = team_sync_dir / "core.db"
@@ -1858,12 +1883,7 @@ def _publish_local_device_prekey_bundle(
         engine = _sqlite_engine(team_db_path)
         try:
             with engine.begin() as local_conn:
-                _upsert_device_prekey_bundle(
-                    local_conn,
-                    device_key_id=device_key_id,
-                    signed_bundle=signed_bundle,
-                    published_at=published_at,
-                )
+                store(local_conn)
         finally:
             engine.dispose()
         if commit_message is not None:
@@ -7052,7 +7072,15 @@ def import_admission_package(root_dir, participant_hex, team_name, package_bytes
                     raise reject("conflicting_record", str(exc)) from exc
                 except ProjectionError as exc:
                     raise reject("conflicting_record", str(exc)) from exc
-                if not changed:
+                # Core integration may have delivered these events before the
+                # package arrived, so the import is complete only once this
+                # device's bundle is published too.
+                _ensure_device_prekey_bundle_table(conn)
+                has_bundle = conn.execute(
+                    text("SELECT 1 FROM device_prekey_bundle WHERE device_key_id = :device_key_id"),
+                    {"device_key_id": key_id_from_public(own_public_key)},
+                ).fetchone() is not None
+                if not changed and has_bundle:
                     conn.rollback()
                     return False
                 touched_modes = [
