@@ -4,6 +4,7 @@
 import hashlib
 import json
 import threading
+import time
 
 import httpx
 import pytest
@@ -228,7 +229,7 @@ def test_a_reader_gives_up_on_a_read_url_that_keeps_refusing(r2_env, fake_clock)
         "read_url": "https://pub-abc.r2.dev",
     }),
     ("/bootstrap/cloud_file", "bootstrap_cloud_file", {"path": "latest-link.yaml"}),
-    ("/peer_cloud_file", "download_from_peer", {"teammate_id": "ab" * 16, "path": "latest-link.yaml"}),
+    ("/peer_cloud_file", "_download_peer_file", {"teammate_id": "ab" * 16, "path": "latest-link.yaml"}),
 ])
 def test_a_read_that_keeps_retrying_does_not_stall_other_requests(r2_env, monkeypatch, route, method, params):
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -258,6 +259,45 @@ def test_a_read_that_keeps_retrying_does_not_stall_other_requests(r2_env, monkey
         finally:
             release.set()
             reader.join(10)
+
+
+def test_peer_reads_fetch_together_but_decrypt_one_at_a_time(r2_env, monkeypatch):
+    """Decrypting saves sender-key state; two reads on one chain must not interleave their saves."""
+    both_fetching = threading.Barrier(2, timeout=5)
+    decrypting = []
+    most_at_once = [0]
+
+    def fetch(*_args):
+        both_fetching.wait()  # each fetch waits for the other, so both are off the event loop
+        return True, b"envelope", "etag"
+
+    def decrypt(_session_hex, _teammate_id_hex, _path, data):
+        decrypting.append(1)
+        most_at_once[0] = max(most_at_once[0], len(decrypting))
+        time.sleep(0.2)
+        decrypting.pop()
+        return data
+
+    backend = r2_env["backend"]
+    monkeypatch.setattr(backend, "_download_peer_file", fetch)
+    monkeypatch.setattr(backend, "accept_peer_download", decrypt)
+    auth = {"Authorization": f"Bearer {r2_env['session_hex']}"}
+    params = {"teammate_id": "ab" * 16, "path": "latest-link.yaml"}
+    statuses = []
+    with TestClient(app) as client:
+        readers = [
+            threading.Thread(target=lambda: statuses.append(
+                client.get("/peer_cloud_file", params=params, headers=auth).status_code
+            ))
+            for _ in range(2)
+        ]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(10)
+
+    assert statuses == [200, 200]
+    assert most_at_once[0] == 1
 
 
 def _adapter(handle):

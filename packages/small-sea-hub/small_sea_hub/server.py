@@ -513,35 +513,42 @@ async def _watcher_pass(app: FastAPI):
             )
             if signals is None:
                 continue
-            if etag == state.get("etag"):
-                continue  # unchanged
 
-            prev = state.get("signals", {})
             changed = False
-            for bid, count in signals.items():
-                if bid == "version":
-                    continue
-                if count > prev.get(bid, 0):
-                    # Key by the watching berth (berth_id_hex) so that
-                    # /notifications/watch _check() can find it by session.
-                    peer_key = (berth_id_hex, teammate_id_hex)
-                    if count > app.state.peer_counts.get(peer_key, 0):
-                        app.state.peer_counts[peer_key] = count
-                    changed = True
-                    logger.info(
-                        f"Peer {teammate_id_hex[:8]} berth {bid[:8]}: count={count}"
-                    )
+            if etag != state.get("etag"):
+                prev = state.get("signals", {})
+                for bid, count in signals.items():
+                    if bid == "version":
+                        continue
+                    if count > prev.get(bid, 0):
+                        # Key by the watching berth (berth_id_hex) so that
+                        # /notifications/watch _check() can find it by session.
+                        peer_key = (berth_id_hex, teammate_id_hex)
+                        if count > app.state.peer_counts.get(peer_key, 0):
+                            app.state.peer_counts[peer_key] = count
+                        changed = True
+                        logger.info(
+                            f"Peer {teammate_id_hex[:8]} berth {bid[:8]}: count={count}"
+                        )
 
-            state["etag"] = etag
-            state["signals"] = {k: v for k, v in signals.items() if k != "version"}
+                state["etag"] = etag
+                state["signals"] = {k: v for k, v in signals.items() if k != "version"}
 
+            # The inbox scan stays pending until it finishes, separately from
+            # the etag, so a failed read is retried without notifying again.
+            # It runs before the pulse so a woken app finds the sender key.
             if changed and berth_id_hex:
-                await _process_runtime_inbox_from_teammate(
+                state["inbox_pending"] = True
+            if state.get("inbox_pending"):
+                if await _process_runtime_inbox_from_teammate(
                     app,
                     session_hex,
                     teammate_id_hex,
                     use_local_bucket=False,
-                )
+                ):
+                    state["inbox_pending"] = False
+
+            if changed and berth_id_hex:
                 _pulse_berth_event(app, berth_id_hex)
                 if berth_id_hex not in notified_berths:
                     notified_berths.add(berth_id_hex)
@@ -1398,8 +1405,12 @@ async def download_peer_cloud_file(
     small_sea = app.state.backend
     try:
         ok, data, etag = await _in_thread(
-            small_sea.download_from_peer, session_hex, teammate_id, path
+            small_sea._download_peer_file, session_hex, teammate_id, path
         )
+        if ok:
+            # Decryption saves sender-key state, so it stays on the event loop,
+            # where two reads on the same chain cannot interleave their saves.
+            data = small_sea.accept_peer_download(session_hex, teammate_id, path, data)
     except SmallSeaNotFoundExn as exn:
         # No known storage for this peer is a routing gap, not an absent
         # object: the peer may well have published.

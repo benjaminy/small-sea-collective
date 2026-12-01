@@ -21,7 +21,12 @@ class _RaisingBackend:
     def __init__(self, failure):
         self.failure = failure
 
-    def download_from_peer(self, session_hex, teammate_id_hex, path):
+    def _download_peer_file(self, session_hex, teammate_id_hex, path):
+        if isinstance(self.failure, SmallSea.SmallSeaNotFoundExn):
+            raise self.failure
+        return True, b"envelope", "etag"
+
+    def accept_peer_download(self, session_hex, teammate_id_hex, path, data):
         raise self.failure
 
 

@@ -519,6 +519,7 @@ A refused read leaves persisted receiver records and in-memory skipped-key maps 
 The Hub selects receiver state by team, sending device, and the chain ID named in the message.
 Rotation preserves earlier chains, including their chain keys and retained message keys, so old objects remain readable even if first fetched after rotation.
 Saving a successful read updates only that chain.
+Loading, advancing and saving that state is not one transaction, so the Hub decrypts one object at a time on its event loop; only the provider fetch runs in a worker thread.
 Keeping decryption keys does not decide which publications belong to accepted history.
 
 ### Read outcomes

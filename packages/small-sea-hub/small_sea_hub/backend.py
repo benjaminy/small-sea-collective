@@ -1710,18 +1710,22 @@ class SmallSeaBackend:
     def ensure_cloud_ready(self, session_hex):
         return self.materialize_for_session(session_hex)
 
-    def download_from_peer(self, session_hex, teammate_id_hex, path):
-        """Download a file from a peer's public cloud location via the Hub proxy."""
+    def accept_peer_download(self, session_hex, teammate_id_hex, path, data):
+        """Return the plaintext of an object fetched from a peer's cloud location.
+
+        Fetch the object with _download_peer_file first. Decrypting saves the
+        receiver's sender-key state, so callers must not run two of these at
+        once: a read on the same chain could save an older state last.
+        """
         ss_session = self._lookup_session(session_hex)
-        ok, data, etag = self._download_peer_file(session_hex, teammate_id_hex, path)
-        if ok and ss_session.mode == "encrypted":
-            # The teammate the request named is the expected publisher. Which
-            # of that teammate's devices wrote the object is not this read's
-            # business, and a key that decrypts does not get to choose either.
-            data = self._accept_publication(
-                ss_session, data, path, bytes.fromhex(teammate_id_hex)
-            )
-        return ok, data, etag
+        if ss_session.mode != "encrypted":
+            return data
+        # The teammate the request named is the expected publisher. Which
+        # of that teammate's devices wrote the object is not this read's
+        # business, and a key that decrypts does not get to choose either.
+        return self._accept_publication(
+            ss_session, data, path, bytes.fromhex(teammate_id_hex)
+        )
 
     def list_peers(self, session_hex):
         """Return peer details visible to the current team session.
@@ -2064,7 +2068,7 @@ class SmallSeaBackend:
     def get_peer_signal(self, session_hex, teammate_id_hex):
         """Return (signals_dict, etag) from a peer's public signals.yaml.
 
-        Uses the same anonymous S3 read path as download_from_peer.
+        Reads through the same peer route as object downloads.
         Returns (None, None) if the file does not exist yet.
         """
         ok, data, etag = self._download_peer_file(
@@ -2183,7 +2187,7 @@ class SmallSeaBackend:
         return True, data_bytes, etag
 
     def _download_peer_file(self, session_hex, teammate_id_hex, path):
-        """Core of download_from_peer, factored out for reuse."""
+        """Fetch an object from a teammate's announced location for this berth, without decrypting it."""
         return self._download_peer_file_for(
             self._lookup_session(session_hex), teammate_id_hex, path
         )
