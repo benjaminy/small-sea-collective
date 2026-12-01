@@ -105,13 +105,15 @@ CREATE TABLE IF NOT EXISTS redistribution_prekey_state (
     updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS redistribution_one_time_prekey (
+-- Signed prekeys replaced by a rotation, kept for a grace period so
+-- distributions built from the older bundle still decrypt.
+CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (
     team_id BLOB NOT NULL,
-    prekey_id BLOB NOT NULL,
-    public_key BLOB NOT NULL,
-    private_key BLOB,
-    consumed_at TEXT,
-    PRIMARY KEY (team_id, prekey_id)
+    signed_prekey_id BLOB NOT NULL,
+    signed_prekey_public_key BLOB NOT NULL,
+    signed_prekey_private_key BLOB NOT NULL,
+    retired_at TEXT NOT NULL,
+    PRIMARY KEY (team_id, signed_prekey_id)
 );
 
 CREATE TABLE IF NOT EXISTS redistribution_delivery (

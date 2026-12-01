@@ -8,6 +8,7 @@ coming back. See BranchScoped/prekey-collision-design.md.
 """
 
 import pathlib
+import sqlite3
 import subprocess
 
 import anyio
@@ -17,10 +18,6 @@ import small_sea_manager.provisioning as provisioning
 from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
 
 from test_admission_package import _steward_package
-
-
-class SharedOneTimePrekey(Exception):
-    """Alice refused a distribution because another one already consumed its one-time prekey."""
 
 
 def _head(sync):
@@ -75,19 +72,15 @@ def _two_distributions_for_alice(root):
 
 
 def _receive(root, alice, artifact):
-    try:
-        return provisioning.receive_sender_key_distribution(root, alice, "ProjectX", artifact["distribution_payload"])
-    except ValueError as exn:
-        if str(exn) == "Distribution payload consumed an unavailable one-time prekey":
-            raise SharedOneTimePrekey(str(exn)) from exn
-        raise
+    return provisioning.receive_sender_key_distribution(root, alice, "ProjectX", artifact["distribution_payload"])
+
+
+def _peer_sender_keys(root, alice):
+    with sqlite3.connect(provisioning.device_local_db_path(root, alice)) as conn:
+        return conn.execute("SELECT * FROM peer_sender_key ORDER BY sender_device_key_id, chain_id").fetchall()
 
 
 @pytest.mark.usefixtures("note_to_self_passthrough")
-@pytest.mark.xfail(
-    strict=True, raises=SharedOneTimePrekey,
-    reason="Every distribution takes the bundle's first one-time prekey, so Alice can accept only one",
-)
 @pytest.mark.parametrize("known_sender_first", [True, False], ids=["first-device-first", "laptop-first"])
 def test_alice_accepts_distributions_from_two_senders_built_from_one_bundle(playground_dir, known_sender_first):
     root = pathlib.Path(playground_dir)
@@ -97,3 +90,46 @@ def test_alice_accepts_distributions_from_two_senders_built_from_one_bundle(play
     received = [_receive(root, alice, artifact) for artifact in ordered]
 
     assert [r["sender_device_key_id_hex"] for r in received] == [a["sender_device_key_id_hex"] for a in ordered]
+
+
+@pytest.mark.usefixtures("note_to_self_passthrough")
+def test_a_replayed_distribution_does_not_rewind_a_chain(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice, first, _second = _two_distributions_for_alice(root)
+    _receive(root, alice, first)
+    # Stand in for messages Alice has read since: her chain has moved on.
+    with sqlite3.connect(provisioning.device_local_db_path(root, alice)) as conn:
+        conn.execute(
+            "UPDATE peer_sender_key SET iteration = iteration + 5, chain_key = ? WHERE sender_device_key_id = ?",
+            (b"\x01" * 32, bytes.fromhex(first["sender_device_key_id_hex"])),
+        )
+    advanced = _peer_sender_keys(root, alice)
+
+    _receive(root, alice, first)
+
+    assert _peer_sender_keys(root, alice) == advanced
+
+
+@pytest.mark.usefixtures("note_to_self_passthrough")
+def test_a_distribution_from_before_a_rotation_is_accepted_within_the_grace_period(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice, first, second = _two_distributions_for_alice(root)
+    provisioning._publish_local_device_prekey_bundle(root, alice, "ProjectX", refresh=True)
+
+    assert _receive(root, alice, first)["sender_device_key_id_hex"] == first["sender_device_key_id_hex"]
+    assert _receive(root, alice, second)["sender_device_key_id_hex"] == second["sender_device_key_id_hex"]
+
+
+@pytest.mark.usefixtures("note_to_self_passthrough")
+def test_a_distribution_from_before_a_rotation_is_refused_after_the_grace_period(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice, first, _second = _two_distributions_for_alice(root)
+    provisioning._publish_local_device_prekey_bundle(root, alice, "ProjectX", refresh=True)
+    db = provisioning.device_local_db_path(root, alice)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE redistribution_retired_signed_prekey SET retired_at = '2000-01-01T00:00:00+00:00'")
+
+    with pytest.raises(ValueError, match="signed prekey this device no longer holds"):
+        _receive(root, alice, first)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM redistribution_retired_signed_prekey").fetchone() == (0,)

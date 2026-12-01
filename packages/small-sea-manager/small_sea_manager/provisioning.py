@@ -21,7 +21,7 @@ import sys
 import tempfile
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -95,7 +95,7 @@ from cuttlefish.ratchet import (
     initialize_as_receiver,
     initialize_as_sender,
 )
-from cuttlefish.x3dh import X3DHInitialMessage, x3dh_receive, x3dh_send
+from cuttlefish.x3dh import PrekeyExhaustionPolicy, X3DHInitialMessage, x3dh_receive, x3dh_send
 from small_sea_note_to_self.db import (
     attached_note_to_self_connection,
     device_local_db_path,
@@ -592,7 +592,11 @@ def _pending_bootstrap_matches_request(
     )
 
 
-REDISTRIBUTION_ONE_TIME_PREKEY_COUNT = 5
+# Distributions use the signed prekey alone, so two senders can build them
+# from one published bundle. After a rotation this device keeps the previous
+# signed prekey's private key for this long, so distributions built from the
+# older bundle still decrypt; then it deletes the key.
+REDISTRIBUTION_SIGNED_PREKEY_GRACE = timedelta(days=30)
 
 
 def _redistribution_prekey_state_row(root_dir, participant_hex: str, team_id: bytes):
@@ -616,20 +620,6 @@ def _redistribution_prekey_state_row(root_dir, participant_hex: str, team_id: by
             """,
             (team_id,),
         ).fetchone()
-
-
-def _available_redistribution_one_time_prekeys(root_dir, participant_hex: str, team_id: bytes):
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.row_factory = sqlite3.Row
-        return conn.execute(
-            """
-            SELECT prekey_id, public_key, private_key
-            FROM redistribution_one_time_prekey
-            WHERE team_id = ? AND private_key IS NOT NULL AND consumed_at IS NULL
-            ORDER BY prekey_id
-            """,
-            (team_id,),
-        ).fetchall()
 
 
 def _store_redistribution_prekey_state(
@@ -678,56 +668,59 @@ def _store_redistribution_prekey_state(
         conn.commit()
 
 
-def _replace_redistribution_one_time_prekeys(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    one_time_prekeys: list[tuple[OneTimePrekey, bytes]],
-) -> None:
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.execute(
-            "DELETE FROM redistribution_one_time_prekey WHERE team_id = ?",
+def _retire_redistribution_signed_prekey(conn, team_id: bytes, state_row) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO redistribution_retired_signed_prekey (
+            team_id, signed_prekey_id, signed_prekey_public_key, signed_prekey_private_key, retired_at
+        ) VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            team_id,
+            state_row["signed_prekey_id"],
+            state_row["signed_prekey_public_key"],
+            state_row["signed_prekey_private_key"],
+            _now_iso(),
+        ),
+    )
+
+
+def _prune_retired_redistribution_signed_prekeys(conn, team_id: bytes) -> None:
+    """Delete retired signed prekeys whose grace period has passed."""
+    cutoff = datetime.now(timezone.utc) - REDISTRIBUTION_SIGNED_PREKEY_GRACE
+    expired = [
+        (team_id, prekey_id)
+        for prekey_id, retired_at in conn.execute(
+            "SELECT signed_prekey_id, retired_at FROM redistribution_retired_signed_prekey WHERE team_id = ?",
             (team_id,),
         )
-        conn.executemany(
-            """
-            INSERT INTO redistribution_one_time_prekey (
-                team_id, prekey_id, public_key, private_key, consumed_at
-            ) VALUES (?, ?, ?, ?, NULL)
-            """,
-            [
-                (
-                    team_id,
-                    one_time_prekey.prekey_id,
-                    one_time_prekey.public_key,
-                    one_time_prekey_private_key,
-                )
-                for one_time_prekey, one_time_prekey_private_key in one_time_prekeys
-            ],
-        )
-        conn.commit()
+        if datetime.fromisoformat(retired_at) < cutoff
+    ]
+    conn.executemany(
+        "DELETE FROM redistribution_retired_signed_prekey WHERE team_id = ? AND signed_prekey_id = ?",
+        expired,
+    )
 
 
-def _redistribution_one_time_prekey_private(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    prekey_id: bytes,
-) -> bytes | None:
+def _redistribution_signed_prekey_pair(
+    root_dir, participant_hex: str, team_id: bytes, prekey_id: bytes,
+) -> tuple[bytes, bytes] | None:
+    """This signed prekey's (public, private) keys, if it is current or retired within the grace period."""
+    state_row = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
+    if state_row is not None and state_row["signed_prekey_id"] == prekey_id:
+        return state_row["signed_prekey_public_key"], state_row["signed_prekey_private_key"]
     with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
+        _prune_retired_redistribution_signed_prekeys(conn, team_id)
         row = conn.execute(
             """
-            SELECT private_key
-            FROM redistribution_one_time_prekey
-            WHERE team_id = ? AND prekey_id = ?
+            SELECT signed_prekey_public_key, signed_prekey_private_key
+            FROM redistribution_retired_signed_prekey
+            WHERE team_id = ? AND signed_prekey_id = ?
             """,
             (team_id, prekey_id),
         ).fetchone()
-    if row is None:
-        return None
-    return row[0]
+        conn.commit()
+    return None if row is None else (row[0], row[1])
 
 
 def _ensure_redistribution_prekey_material(
@@ -736,14 +729,13 @@ def _ensure_redistribution_prekey_material(
     *,
     team_id: bytes,
     refresh: bool = False,
-) -> tuple[IdentityKeyPair, SignedPrekey, bytes, list[tuple[OneTimePrekey, bytes]]]:
+) -> tuple[IdentityKeyPair, SignedPrekey, bytes]:
     state_row = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
     if state_row is None:
         identity = generate_identity_key_pair()
         signed_prekey, signed_prekey_private_key = generate_signed_prekey(
             identity.signing_private_key
         )
-        one_time_prekeys = generate_one_time_prekeys(REDISTRIBUTION_ONE_TIME_PREKEY_COUNT)
         _store_redistribution_prekey_state(
             root_dir,
             participant_hex,
@@ -752,13 +744,7 @@ def _ensure_redistribution_prekey_material(
             signed_prekey=signed_prekey,
             signed_prekey_private_key=signed_prekey_private_key,
         )
-        _replace_redistribution_one_time_prekeys(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            one_time_prekeys=one_time_prekeys,
-        )
-        return identity, signed_prekey, signed_prekey_private_key, one_time_prekeys
+        return identity, signed_prekey, signed_prekey_private_key
 
     identity = IdentityKeyPair(
         dh_public_key=state_row["identity_dh_public_key"],
@@ -770,7 +756,10 @@ def _ensure_redistribution_prekey_material(
         signed_prekey, signed_prekey_private_key = generate_signed_prekey(
             identity.signing_private_key
         )
-        one_time_prekeys = generate_one_time_prekeys(REDISTRIBUTION_ONE_TIME_PREKEY_COUNT)
+        with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
+            _retire_redistribution_signed_prekey(conn, team_id, state_row)
+            _prune_retired_redistribution_signed_prekeys(conn, team_id)
+            conn.commit()
         _store_redistribution_prekey_state(
             root_dir,
             participant_hex,
@@ -779,30 +768,14 @@ def _ensure_redistribution_prekey_material(
             signed_prekey=signed_prekey,
             signed_prekey_private_key=signed_prekey_private_key,
         )
-        _replace_redistribution_one_time_prekeys(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            one_time_prekeys=one_time_prekeys,
-        )
-        return identity, signed_prekey, signed_prekey_private_key, one_time_prekeys
+        return identity, signed_prekey, signed_prekey_private_key
 
     signed_prekey = SignedPrekey(
         prekey_id=state_row["signed_prekey_id"],
         public_key=state_row["signed_prekey_public_key"],
         signature=state_row["signed_prekey_signature"],
     )
-    one_time_prekeys = [
-        (
-            OneTimePrekey(
-                prekey_id=row["prekey_id"],
-                public_key=row["public_key"],
-            ),
-            row["private_key"],
-        )
-        for row in _available_redistribution_one_time_prekeys(root_dir, participant_hex, team_id)
-    ]
-    return identity, signed_prekey, state_row["signed_prekey_private_key"], one_time_prekeys
+    return identity, signed_prekey, state_row["signed_prekey_private_key"]
 
 
 def _ensure_device_prekey_bundle_table(conn) -> None:
@@ -1845,19 +1818,18 @@ def _publish_local_device_prekey_bundle(
     elif team_device_public_key != local_public_key:
         raise ValueError("Cannot publish prekeys for another device")
     device_key_id = key_id_from_public(team_device_public_key)
-    identity, signed_prekey, _signed_prekey_private_key, one_time_prekeys = (
-        _ensure_redistribution_prekey_material(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            refresh=refresh,
-        )
+    identity, signed_prekey, _signed_prekey_private_key = _ensure_redistribution_prekey_material(
+        root_dir,
+        participant_hex,
+        team_id=team_id,
+        refresh=refresh,
     )
+    # No one-time prekeys: distributions use the signed prekey alone.
     bundle = build_prekey_bundle(
         participant_id=device_key_id,
         identity=identity,
         signed_prekey=signed_prekey,
-        one_time_prekeys=[prekey for prekey, _private in one_time_prekeys],
+        one_time_prekeys=[],
     )
     published_at = _now_iso()
 
@@ -4656,7 +4628,13 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
                     skipped.append(device_key_id.hex())
                     continue
                 sender_identity = generate_identity_key_pair()
-                x3dh_result = x3dh_send(sender_identity, bundle)
+                # The signed prekey alone, even if an older bundle still lists
+                # one-time prekeys: another sender may already have used them.
+                x3dh_result = x3dh_send(
+                    sender_identity,
+                    replace(bundle, one_time_prekeys=[]),
+                    PrekeyExhaustionPolicy.DEGRADE,
+                )
                 ratchet_state = initialize_as_sender(
                     x3dh_result.shared_secret,
                     x3dh_result.signed_prekey_public,
@@ -4679,6 +4657,7 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
                     "sender_device_key_id": sender_device_key_id.hex(),
                     "sender_chain_id": sender_distribution.sender_chain_id.hex(),
                     "target_device_key_id": device_key_id.hex(),
+                    "signed_prekey_id": bundle.signed_prekey.prekey_id.hex(),
                     "x3dh_initial_message": _serialize_x3dh_initial_message(
                         x3dh_result.initial_message
                     ),
@@ -4721,6 +4700,7 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
         "sender_device_key_id": payload["sender_device_key_id"],
         "sender_chain_id": payload["sender_chain_id"],
         "target_device_key_id": payload["target_device_key_id"],
+        "signed_prekey_id": payload["signed_prekey_id"],
         "x3dh_initial_message": payload["x3dh_initial_message"],
         "ratchet_message": payload["ratchet_message"],
     }
@@ -4770,31 +4750,16 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
         signing_private_key=prekey_state["identity_signing_private_key"],
     )
     initial_message = _deserialize_x3dh_initial_message(payload["x3dh_initial_message"])
-    used_otp_id = initial_message.used_one_time_prekey_id
-    otp_private_key = None
-    if used_otp_id is not None:
-        otp_private_key = _redistribution_one_time_prekey_private(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            prekey_id=used_otp_id,
-        )
-        if otp_private_key is None:
-            raise ValueError("Distribution payload consumed an unavailable one-time prekey")
+    if initial_message.used_one_time_prekey_id is not None:
+        raise ValueError("Distribution payload uses a one-time prekey")
+    signed_prekey_pair = _redistribution_signed_prekey_pair(
+        root_dir, participant_hex, team_id, bytes.fromhex(payload["signed_prekey_id"]),
+    )
+    if signed_prekey_pair is None:
+        raise ValueError("Distribution payload uses a signed prekey this device no longer holds")
 
-    shared_secret = x3dh_receive(
-        identity,
-        prekey_state["signed_prekey_private_key"],
-        otp_private_key,
-        initial_message,
-    )
-    ratchet_state = initialize_as_receiver(
-        shared_secret,
-        (
-            prekey_state["signed_prekey_public_key"],
-            prekey_state["signed_prekey_private_key"],
-        ),
-    )
+    shared_secret = x3dh_receive(identity, signed_prekey_pair[1], None, initial_message)
+    ratchet_state = initialize_as_receiver(shared_secret, signed_prekey_pair)
     associated_data = _json_bytes(
         {
             "team_id": team_id.hex(),
@@ -4819,18 +4784,8 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
     conn = sqlite3.connect(db_path)
     try:
         with conn:
-            if used_otp_id is not None:
-                consumed = conn.execute(
-                    """
-                    UPDATE redistribution_one_time_prekey
-                    SET private_key = NULL, consumed_at = ?
-                    WHERE team_id = ? AND prekey_id = ?
-                      AND private_key IS NOT NULL AND consumed_at IS NULL
-                    """,
-                    (_now_iso(), team_id, used_otp_id),
-                )
-                if consumed.rowcount != 1:
-                    raise ValueError("Distribution payload consumed an unavailable one-time prekey")
+            # A replayed distribution installs nothing: a chain already held
+            # keeps its position and retained keys.
             install_peer_sender_key(db_path, team_id, receiver_record, connection=conn)
     finally:
         conn.close()

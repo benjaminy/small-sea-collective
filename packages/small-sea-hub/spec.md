@@ -552,7 +552,7 @@ Do not describe transport success on any of them as authenticated publication.
 | Any passthrough-mode own/peer/inspection read | Returns the bytes the provider holds, including any legacy plaintext NoteToSelf objects | The accepting app |
 | `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | Manager's `decrypt_invitation_bootstrap_payload`, using the invitation token's sender key. It has no team session and no Core, so it cannot check an expected context or device ownership — bootstrap trust is #262 |
 | `GET /bootstrap/cloud_file` with a descriptor-bound token | Raw bytes from the bound location | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
-| Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check. Its expected-source binding and prekey-consumption ordering are known gaps |
+| Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check. Its expected-source binding is a known gap |
 | Notification signals | Hints, not authenticated object bodies | — |
 
 A bootstrap token bound to a pending identity join is not raw transport: the Hub decrypts through it as described under [NoteToSelf](#notetoself).

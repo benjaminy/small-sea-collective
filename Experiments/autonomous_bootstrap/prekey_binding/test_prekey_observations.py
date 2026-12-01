@@ -75,7 +75,9 @@ def test_storage_selected_bundle_requires_device_signature(tmp_path, monkeypatch
     payload = p._untokenize(result['artifacts'][0]['distribution_payload'])
     assert payload['target_device_key_id'] == target_id.hex()
     initial = p._deserialize_x3dh_initial_message(payload['x3dh_initial_message'])
-    secret = p.x3dh_receive(attacker, signed_private, one_time[0][1], initial)
+    # Senders ignore one-time prekeys that an older bundle still lists.
+    assert initial.used_one_time_prekey_id is None
+    secret = p.x3dh_receive(attacker, signed_private, None, initial)
     state = p.initialize_as_receiver(secret, (signed_prekey.public_key, signed_private))
     associated = p._json_bytes({key: payload[key] for key in (
         'team_id', 'sender_device_key_id', 'target_device_key_id'

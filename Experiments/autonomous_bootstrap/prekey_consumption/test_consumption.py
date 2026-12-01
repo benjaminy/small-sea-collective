@@ -43,25 +43,22 @@ def receive(pair, payload):
     return p.receive_sender_key_distribution(pair['bob_root'], pair['bob_hex'], 'ProjectX', payload)
 
 
-def test_two_distributions_from_unchanged_bundle_cannot_both_be_received(pair):
+def test_two_distributions_from_unchanged_bundle_are_both_received(pair):
     first, second = artifact(pair), artifact(pair)
     a, b = p._untokenize(first), p._untokenize(second)
-    assert a['x3dh_initial_message']['used_one_time_prekey_id'] == b['x3dh_initial_message']['used_one_time_prekey_id']
+    assert a['x3dh_initial_message']['used_one_time_prekey_id'] is None
+    assert b['x3dh_initial_message']['used_one_time_prekey_id'] is None
     assert receive(pair, first)['target_device_key_id_hex'] == pair['bob_device_key_id'].hex()
-    with pytest.raises(ValueError, match='unavailable one-time prekey'):
-        receive(pair, second)
+    assert receive(pair, second)['target_device_key_id_hex'] == pair['bob_device_key_id'].hex()
 
 
 def stored_state(pair):
     with sqlite3.connect(p.device_local_db_path(pair['bob_root'], pair['bob_hex'])) as conn:
-        return (
-            conn.execute('SELECT * FROM redistribution_one_time_prekey ORDER BY prekey_id').fetchall(),
-            conn.execute('SELECT * FROM peer_sender_key ORDER BY sender_device_key_id').fetchall(),
-        )
+        return conn.execute('SELECT * FROM peer_sender_key ORDER BY sender_device_key_id').fetchall()
 
 
 @pytest.mark.parametrize('after_write', [False, True])
-def test_interruption_rolls_back_prekey_and_receiver_record_and_allows_retry(pair, monkeypatch, after_write):
+def test_interruption_rolls_back_receiver_record_and_allows_retry(pair, monkeypatch, after_write):
     p.rotate_team_sender_key(pair['alice_root'], pair['alice_hex'], 'ProjectX')
     payload = artifact(pair)
     before = stored_state(pair)
@@ -78,13 +75,11 @@ def test_interruption_rolls_back_prekey_and_receiver_record_and_allows_retry(pai
             receive(pair, payload)
     assert stored_state(pair) == before
     assert receive(pair, payload)['target_device_key_id_hex'] == pair['bob_device_key_id'].hex()
-    after = stored_state(pair)
-    assert after[0] != before[0]
-    assert after[1] != before[1]
+    assert stored_state(pair) != before
 
 
 @pytest.mark.parametrize('field', ['sender_device_key_id', 'sender_chain_id', 'group_id'])
-def test_invalid_decrypted_distribution_does_not_consume_prekey(pair, monkeypatch, field):
+def test_invalid_decrypted_distribution_leaves_receiver_state_unchanged(pair, monkeypatch, field):
     payload = artifact(pair)
     before = stored_state(pair)
     decrypt = p.ratchet_decrypt
@@ -103,7 +98,7 @@ def test_invalid_decrypted_distribution_does_not_consume_prekey(pair, monkeypatc
     receive(pair, payload)
 
 
-def test_concurrent_receivers_cannot_both_consume_prekey(pair, monkeypatch):
+def test_concurrent_receivers_both_accept_and_install_one_chain(pair, monkeypatch):
     payloads = [artifact(pair), artifact(pair)]
     decrypted = Barrier(2)
     decrypt = p.ratchet_decrypt
@@ -129,8 +124,7 @@ def test_concurrent_receivers_cannot_both_consume_prekey(pair, monkeypatch):
                 outcomes.append(future.result(timeout=15))
             except ValueError as error:
                 outcomes.append(error)
-    assert sum(isinstance(result, dict) for result in outcomes) == 1
-    errors = [result for result in outcomes if isinstance(result, ValueError)]
-    assert len(errors) == 1
-    assert 'unavailable one-time prekey' in str(errors[0])
-    assert len(writes) == 1
+    assert all(isinstance(result, dict) for result in outcomes), outcomes
+    assert len(writes) == 2
+    # Both carry the same chain, so the second install adds nothing.
+    assert len(stored_state(pair)) == 1

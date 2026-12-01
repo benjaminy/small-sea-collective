@@ -1,7 +1,6 @@
 """Check that authentic delayed distributions preserve both receiver chains."""
 import importlib.util
 import sqlite3
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -37,30 +36,19 @@ def chains(pair, sender):
 
 
 @pytest.mark.parametrize('reverse', [False, True], ids=['ordered-control', 'delayed-old-distribution'])
-def test_delivery_order_preserves_both_chains(pair, monkeypatch, reverse):
+def test_delivery_order_preserves_both_chains(pair, reverse):
     old = distribute(pair)
     p.rotate_team_sender_key(pair['alice_root'], pair['alice_hex'], 'ProjectX')
-    send = p.x3dh_send
-
-    def choose_second_advertised_prekey(identity, bundle):
-        # A sender may choose another advertised prekey; all private keys stay
-        # with Bob. This avoids the known first-prekey collision obscuring order.
-        assert len(bundle.one_time_prekeys) >= 2
-        return send(identity, replace(bundle, one_time_prekeys=bundle.one_time_prekeys[1:]))
-
-    with monkeypatch.context() as patch:
-        patch.setattr(p, 'x3dh_send', choose_second_advertised_prekey)
-        new = distribute(pair)
+    new = distribute(pair)
     old_body, new_body = p._untokenize(old), p._untokenize(new)
     old_chain, new_chain = old_body['sender_chain_id'], new_body['sender_chain_id']
     assert old_chain != new_chain
-    assert old_body['x3dh_initial_message']['used_one_time_prekey_id'] != new_body['x3dh_initial_message']['used_one_time_prekey_id']
     first, last = (new, old) if reverse else (old, new)
     sender = old_body['sender_device_key_id']
     receive(pair, first)
     assert chains(pair, sender) == ({old_chain, new_chain} if reverse else {old_chain})
     receive(pair, last)
     assert chains(pair, sender) == {old_chain, new_chain}
-    # Receipt protection still works for exact replay of a consumed prekey.
-    with pytest.raises(ValueError, match='unavailable one-time prekey'):
-        receive(pair, last)
+    # An exact replay installs nothing new.
+    receive(pair, last)
+    assert chains(pair, sender) == {old_chain, new_chain}

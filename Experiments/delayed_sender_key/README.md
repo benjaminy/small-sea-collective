@@ -4,6 +4,10 @@ The micro tests now require both chains to survive either delivery order.
 Receiver storage identifies each chain separately; receiving another distribution no longer replaces a different chain.
 The original observations below describe the failure before this fix.
 
+Distributions no longer use one-time prekeys (December 1; see `BranchScoped/prekey-collision-design.md`).
+The test therefore builds both distributions from the unchanged bundle, without the second-prekey helper described under "Simplification".
+An exact replay of the last artifact now succeeds and installs nothing new, instead of failing on a consumed prekey.
+
 ## Original observations
 
 A valid old sender-key distribution can replace newer receiver state when it arrives for the first time after a rotation.

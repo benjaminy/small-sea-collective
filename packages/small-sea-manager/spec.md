@@ -1701,6 +1701,14 @@ A device that loses its own bundle row starts again at generation 1, and peers k
 A local bundle that does not verify is replaced by any valid one.
 There is one row per device, so an invalid or older copy must not displace a usable bundle; checking at use time would catch a bad signature only after the good row was gone.
 
+A bundle carries no one-time prekeys.
+Sender-key distributions use X3DH with the signed prekey alone, so any number of senders, including devices linked while the recipient was offline, can build distributions from one published bundle, and the recipient accepts all of them in any order.
+Each distribution names the signed prekey it used, and its sender's team-device signature covers that name.
+When a device rotates its signed prekey, it keeps the previous private key for 30 days (`REDISTRIBUTION_SIGNED_PREKEY_GRACE`), so distributions built from the older bundle still decrypt; after that it deletes the key and refuses them.
+The cost is weaker forward secrecy: a distribution can be decrypted by whoever later obtains the signed prekey it used, until the device deletes that key.
+A replayed distribution installs nothing, because a chain already held keeps its position.
+Rotation happens only when the device removes a teammate; a periodic rotation schedule is not yet set.
+
 ---
 
 ## Open Questions and Known Issues

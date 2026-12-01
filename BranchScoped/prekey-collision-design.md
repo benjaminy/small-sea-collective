@@ -1,4 +1,8 @@
-# Two senders, one published bundle (design pass, not decided)
+# Two senders, one published bundle
+
+**Status (December 1):** option 6 is implemented, with a 30-day grace period for retired signed prekeys.
+`packages/small-sea-manager/tests/test_shared_bundle_distributions.py` covers the case below, replay, and the grace period.
+Still open: a periodic rotation schedule (today a device rotates only when it removes a teammate), and whether receipts can ever be pruned.
 
 ## The case
 

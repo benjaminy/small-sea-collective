@@ -6,7 +6,7 @@ from pathlib import Path
 SHARED_DB_FILENAME = "core.db"
 LOCAL_DB_FILENAME = "device_local.db"
 SHARED_SCHEMA_VERSION = 60
-LOCAL_SCHEMA_VERSION = 18
+LOCAL_SCHEMA_VERSION = 19
 
 
 class FutureNoteToSelfDatabaseVersionError(Exception):
@@ -103,7 +103,7 @@ def initialize_device_local_db(local_db_path: str | Path) -> None:
 
 def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> None:
     """Preserve local keys and credentials while upgrading the device's tables."""
-    if current_version not in (13, 14, 15, 16, 17):
+    if current_version not in (13, 14, 15, 16, 17, 18):
         raise NotImplementedError(
             "Pre-alpha NoteToSelf device-local DB migrations are not supported "
             f"from schema {current_version} to {LOCAL_SCHEMA_VERSION}. "
@@ -129,6 +129,10 @@ def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> 
     conn.execute("DROP TABLE IF EXISTS pending_identity_bootstrap")
     schema = (_sql_dir() / "device_local_schema.sql").read_text()
     start = schema.index("CREATE TABLE IF NOT EXISTS pending_identity_bootstrap (")
+    conn.execute(schema[start:schema.index(";", start) + 1])
+    # Distributions no longer use one-time prekeys; unused ones protect nothing.
+    conn.execute("DROP TABLE IF EXISTS redistribution_one_time_prekey")
+    start = schema.index("CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (")
     conn.execute(schema[start:schema.index(";", start) + 1])
 
 
