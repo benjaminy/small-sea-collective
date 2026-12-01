@@ -167,7 +167,18 @@ Candidates, all compatible with ciphertext-only storage:
   Both of Alice's devices write her Core to one bucket, so the laptop's push replaced the newest link with one under its own sender key.
   Bob's Hub reads sender keys only from devices he trusts, and he could learn to trust the laptop only from that Core.
   So Bob cannot recover through the current discovery path; the experiment records this as a strict expected failure.
-  Not tested: whether a later push from Alice's first device restores Bob's access.
+- **A later Core push from Alice's first device does not restore Bob's access** (local MinIO, December 1; probe in `Scratch/republish_probe/`, which Git ignores).
+  The first device met three obstacles in turn:
+  1. It could not read the bucket's newest link either, because its Hub rejected the laptop's distribution: "Distribution payload consumed an unavailable one-time prekey".
+     Bob's earlier distribution to the first device had used the first one-time prekey in its published bundle, and the laptop then used the same one.
+     This is the collision described in `Experiments/autonomous_bootstrap/prekey_consumption/README.md`, now seen in the real flow.
+     The probe worked around it by republishing the first device's bundle before the laptop joined.
+  2. With the laptop's key, its publish stopped with `integration_required`: the bucket's head was the laptop's.
+     `integrate_core_events` unions the laptop's events, but the Manager has no operation that merges Core Git histories (#185, #48), so the publish refused again.
+     The probe stood in for that operation with a signed `git merge -s ours` that kept the integrated `core.db`.
+  3. The publish then succeeded, and Bob could read the newest link.
+     But Bob's fetch walks back through every link since the head he knows, and failed at `L-de9182b3745151b0.yaml`, which the laptop had encrypted.
+  So once a device Bob does not trust has published into a chain, no later publication by a trusted device makes that chain readable to him.
 - **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
   1. A device uploads a new head with a plain write; the head records the head it replaced.
   2. It lists the head's versions.

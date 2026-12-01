@@ -85,8 +85,9 @@ This keeps one rule for who may act for Alice: the projection of signed constitu
 1. The scoped case above, as a third variant of the real-provider experiment, with Alice's first device stopped before Bob returns.
 2. A micro test for the negative case: Bob integrates Alice's removal, then receives the laptop's distribution with its events.
    The Manager refuses them, the laptop stays untrusted, and the removal stays in Bob's Core.
-3. Not part of the design, but cheap to check first: whether a later Core push from Alice's first device restores Bob's access.
-   If it does, the problem is only that the first device must be online later; if not, the first device cannot fix it either.
+3. Checked (see the branch notes): a later Core push from Alice's first device does not restore Bob's access.
+   Bob's fetch must decrypt every link since the head he knows, including the laptop's, so the introduction has to come before any of the laptop's links can be read.
+   The check also hit the one-time prekey collision in the real flow, and found that the Manager cannot yet merge Core histories that two of a person's devices published.
 
 ## Known limits this does not address
 
