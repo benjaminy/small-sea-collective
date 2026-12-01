@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import threading
 
 import httpx
 import pytest
@@ -12,6 +13,8 @@ import small_sea_manager.provisioning as Provisioning
 from fastapi.testclient import TestClient
 from small_sea_hub.adapters import r2 as r2_module
 from small_sea_hub.adapters.r2 import SmallSeaR2Adapter, parse_r2_endpoint, r2_s3_credentials
+from small_sea_hub import server as server_module
+from small_sea_hub.cloud_errors import provider_failure
 from small_sea_hub.server import app
 
 ACCOUNT = "0123456789abcdef0123456789abcdef"
@@ -217,6 +220,44 @@ def test_a_reader_gives_up_on_a_read_url_that_keeps_refusing(r2_env, fake_clock)
     assert "HTTP 401" in str(found[2])
     assert fake_clock[0] == SmallSea.READ_URL_REFUSAL_RETRY_SECONDS
     assert route.call_count == SmallSea.READ_URL_REFUSAL_RETRY_SECONDS + 1
+
+
+@pytest.mark.parametrize("route, method, params", [
+    ("/cloud_proxy", "proxy_cloud_file", {
+        "protocol": "r2", "url": ENDPOINT, "bucket": "ss-bucket", "path": "latest-link.yaml",
+        "read_url": "https://pub-abc.r2.dev",
+    }),
+    ("/bootstrap/cloud_file", "bootstrap_cloud_file", {"path": "latest-link.yaml"}),
+    ("/peer_cloud_file", "download_from_peer", {"teammate_id": "ab" * 16, "path": "latest-link.yaml"}),
+])
+def test_a_read_that_keeps_retrying_does_not_stall_other_requests(r2_env, monkeypatch, route, method, params):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_read(*_args, **_kwargs):
+        started.set()
+        release.wait(10)
+        finished.set()
+        return False, None, provider_failure("refused")
+
+    monkeypatch.setattr(r2_env["backend"], method, slow_read)
+    monkeypatch.setitem(
+        app.dependency_overrides, server_module._require_bootstrap_session,
+        lambda: r2_env["session_hex"],
+    )
+    auth = {"Authorization": f"Bearer {r2_env['session_hex']}"}
+    # Entered, the client serves every request on one event loop, as the Hub does.
+    with TestClient(app) as client:
+        reader = threading.Thread(target=lambda: client.get(route, params=params, headers=auth))
+        reader.start()
+        try:
+            assert started.wait(5)
+            info = client.get("/session/info", headers=auth)
+            # Had the read held the event loop, this answer would wait for it to finish.
+            assert info.status_code == 200
+            assert not finished.is_set()
+        finally:
+            release.set()
+            reader.join(10)
 
 
 def _adapter(handle):

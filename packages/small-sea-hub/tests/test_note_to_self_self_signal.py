@@ -190,13 +190,13 @@ def test_one_sessions_storage_error_does_not_stop_the_watcher_pass(playground_di
 
     read = []
 
-    def get_local_signal(session_hex):
+    def get_own_core_signal_etag(session_hex):
         read.append(session_hex)
         if session_hex == broken:
             raise RuntimeError("storage unreachable")
-        return None, None
+        return None
 
-    monkeypatch.setattr(backend, "get_local_signal", get_local_signal)
+    monkeypatch.setattr(backend, "get_own_core_signal_etag", get_own_core_signal_etag)
 
     anyio.run(Server._watcher_pass, app)
 

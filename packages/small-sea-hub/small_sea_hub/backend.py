@@ -1970,6 +1970,16 @@ class SmallSeaBackend:
         )
         return etag if ok else None
 
+    def get_own_core_signal_etag(self, session_hex):
+        """Return the etag of this team's own Core signals.yaml, or None.
+
+        Our other devices bump it when they deliver to us, so a session on
+        any berth reads this to learn of those deliveries.
+        """
+        core_view = self._core_berth_view(self._lookup_session(session_hex))
+        ok, _data, etag = self._make_storage_adapter(core_view).download(self._SIGNAL_PATH)
+        return etag if ok else None
+
     def get_local_signal(self, session_hex):
         """Return (signals_dict, etag) from this session's own signals.yaml."""
         ss_session = self._lookup_session(session_hex)

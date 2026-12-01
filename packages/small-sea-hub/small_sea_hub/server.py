@@ -302,7 +302,12 @@ async def _process_runtime_inbox_from_teammate(
     teammate_id_hex: str,
     *,
     use_local_bucket: bool,
-):
+) -> bool:
+    """Receive the sender-key distributions this teammate's devices left for us.
+
+    Returns False if a download failed for a reason other than absence, so
+    the caller keeps the signal it saw pending and checks again next pass.
+    """
     ss_session = app.state.backend._lookup_session(session_hex)
     root_dir = app.state.backend.root_dir
     participant_hex = ss_session.participant_id.hex()
@@ -321,8 +326,9 @@ async def _process_runtime_inbox_from_teammate(
     )
     teammate_id = bytes.fromhex(teammate_id_hex)
     if teammate_id not in trusted_public_keys_by_teammate:
-        return
+        return True
 
+    complete = True
     for public_key in trusted_public_keys_by_teammate[teammate_id]:
         sender_device_key_id = Provisioning.key_id_from_public(public_key)
         if sender_device_key_id == local_device_key_id:
@@ -332,19 +338,21 @@ async def _process_runtime_inbox_from_teammate(
             sender_device_key_id,
         )
         if use_local_bucket:
-            ok, data, _etag = await _in_thread(
+            ok, data, etag = await _in_thread(
                 app.state.backend.download_runtime_artifact_from_cloud,
                 session_hex,
                 artifact_path,
             )
         else:
-            ok, data, _etag = await _in_thread(
+            ok, data, etag = await _in_thread(
                 app.state.backend.download_runtime_artifact_from_peer,
                 session_hex,
                 teammate_id_hex,
                 artifact_path,
             )
         if not ok:
+            if not etag.absent:
+                complete = False
             continue
         distribution_payload = data.decode("utf-8")
         metadata = Provisioning.peek_redistribution_payload_metadata(distribution_payload)
@@ -380,6 +388,7 @@ async def _process_runtime_inbox_from_teammate(
             sender_chain_id=bytes.fromhex(received["sender_chain_id_hex"]),
             target_device_key_id=bytes.fromhex(received["target_device_key_id_hex"]),
         )
+    return complete
 
 
 async def _refresh_local_runtime_signal(app: FastAPI, session_hex: str):
@@ -388,10 +397,12 @@ async def _refresh_local_runtime_signal(app: FastAPI, session_hex: str):
         return
     if session_info.get("watch_self_only"):
         return
-    signals, etag = await _in_thread(app.state.backend.get_local_signal, session_hex)
-    if signals is None or etag is None:
+    # Our other devices deliver to our shared Core, whichever berth this
+    # session watches, so Core's signal is the one to follow.
+    etag = await _in_thread(app.state.backend.get_own_core_signal_etag, session_hex)
+    if etag is None:
         return
-    if etag == session_info.get("self_signal_etag"):
+    if etag == session_info.get("own_core_signal_etag"):
         return
     ss_session = app.state.backend._lookup_session(session_hex)
     try:
@@ -402,13 +413,13 @@ async def _refresh_local_runtime_signal(app: FastAPI, session_hex: str):
         )
     except Exception:
         return
-    await _process_runtime_inbox_from_teammate(
+    if await _process_runtime_inbox_from_teammate(
         app,
         session_hex,
         self_in_team.hex(),
         use_local_bucket=True,
-    )
-    session_info["self_signal_etag"] = etag
+    ):
+        session_info["own_core_signal_etag"] = etag
 
 
 async def _refresh_note_to_self_self_signal(app: FastAPI, session_hex: str):
@@ -486,13 +497,13 @@ async def _watcher_pass(app: FastAPI):
                 app.state.backend.get_peer_core_signal_etag, session_hex, teammate_id_hex
             )
             if core_etag is not None and core_etag != state.get("core_etag"):
-                await _process_runtime_inbox_from_teammate(
+                if await _process_runtime_inbox_from_teammate(
                     app,
                     session_hex,
                     teammate_id_hex,
                     use_local_bucket=False,
-                )
-                state["core_etag"] = core_etag
+                ):
+                    state["core_etag"] = core_etag
         except Exception as exc:
             logger.warning(f"Peer Core watcher error for {teammate_id_hex[:8]}: {exc}")
 
@@ -781,7 +792,7 @@ def _register_session_peers(session_hex: str):
             "team_db_revision": None,
             "linked_device_notification_revision": None,
             "linked_device_notification_retry_needed": False,
-            "self_signal_etag": None,
+            "own_core_signal_etag": None,
             "self_in_team": Provisioning._team_row(
                 app.state.backend.root_dir,
                 ss_session.participant_id.hex(),
@@ -1386,7 +1397,9 @@ async def download_peer_cloud_file(
 ):
     small_sea = app.state.backend
     try:
-        ok, data, etag = small_sea.download_from_peer(session_hex, teammate_id, path)
+        ok, data, etag = await _in_thread(
+            small_sea.download_from_peer, session_hex, teammate_id, path
+        )
     except SmallSeaNotFoundExn as exn:
         # No known storage for this peer is a routing gap, not an absent
         # object: the peer may well have published.
@@ -1457,8 +1470,8 @@ async def proxy_cloud_file(
     cloud storage directly.
     """
     small_sea = app.state.backend
-    ok, data, etag = small_sea.proxy_cloud_file(
-        session_hex, protocol, url, bucket, path, read_url=read_url
+    ok, data, etag = await _in_thread(
+        small_sea.proxy_cloud_file, session_hex, protocol, url, bucket, path, read_url=read_url
     )
     if not ok:
         return _download_failure_response(path, etag)
@@ -1471,7 +1484,9 @@ async def bootstrap_cloud_file(
     session_hex: str = Depends(_require_bootstrap_session),
 ):
     try:
-        ok, data, etag = app.state.backend.bootstrap_cloud_file(session_hex, path)
+        ok, data, etag = await _in_thread(
+            app.state.backend.bootstrap_cloud_file, session_hex, path
+        )
     except PublicationExn as exn:
         return _publication_failure_response(exn)
     if not ok:

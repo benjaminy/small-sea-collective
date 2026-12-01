@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import small_sea_hub.backend as SmallSea
 import small_sea_hub.server as Server
+from small_sea_hub.cloud_errors import absent, provider_failure
 from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
 from small_sea_hub.server import app, _register_session_peers, _run_runtime_reconciliation_for_session
@@ -426,11 +427,13 @@ def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_di
     assert backend.download_runtime_artifact_from_cloud(other_session, path)[0]
 
 
-def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(playground_dir, monkeypatch):
-    """A delivery that changes only Core still reaches a watcher of another berth.
-
-    Bob has only OtherApp open. Alice's OtherApp and Core signals live in
+def _bob_watches_only_other_app(playground_dir, monkeypatch, inbox_results):
+    """Bob has only OtherApp open. Alice's OtherApp and Core signals live in
     separate stores; her delivery bumps Core and leaves OtherApp alone.
+
+    Inbox scans are recorded and report the next of inbox_results, or True.
+    Returns Bob's session, Alice's teammate ID, a one-item list holding
+    Alice's Core write count, and the recorded scans.
     """
     root = Path(playground_dir)
     alice_hex, bob_hex = _create_shared_team_with_bob(root)
@@ -464,6 +467,7 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(play
 
     async def check_inbox(_app, session, teammate, *, use_local_bucket):
         inbox_checks.append((session, teammate))
+        return inbox_results.pop(0) if inbox_results else True
 
     async def nothing(*_args):
         return None
@@ -478,8 +482,135 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(play
     inbox_checks.clear()
     anyio.run(Server._watcher_pass, app)
     assert inbox_checks == []
+    return session_hex, alice_teammate_hex, core_writes, inbox_checks
+
+
+def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(playground_dir, monkeypatch):
+    """A delivery that changes only Core still reaches a watcher of another berth."""
+    session_hex, alice_teammate_hex, core_writes, inbox_checks = _bob_watches_only_other_app(
+        playground_dir, monkeypatch, []
+    )
 
     core_writes[0] += 1  # Alice delivers a sender key; OtherApp is unchanged.
     anyio.run(Server._watcher_pass, app)
 
     assert inbox_checks == [(session_hex, alice_teammate_hex)]
+
+
+def test_a_watcher_checks_the_inbox_again_after_a_scan_that_did_not_finish(playground_dir, monkeypatch):
+    """Alice may send nothing more, so a failed read must not use up her Core change."""
+    inbox_results = []
+    session_hex, alice_teammate_hex, core_writes, inbox_checks = _bob_watches_only_other_app(
+        playground_dir, monkeypatch, inbox_results
+    )
+
+    core_writes[0] += 1
+    inbox_results.append(False)  # say, the artifact read timed out
+    anyio.run(Server._watcher_pass, app)
+    anyio.run(Server._watcher_pass, app)
+    anyio.run(Server._watcher_pass, app)
+
+    assert inbox_checks == [(session_hex, alice_teammate_hex)] * 2
+
+
+def test_an_inbox_scan_with_a_failed_read_reports_that_it_did_not_finish(playground_dir, monkeypatch):
+    root = Path(playground_dir)
+    alice_hex = provisioning.create_new_participant(playground_dir, "alice")
+    provisioning.create_team(playground_dir, alice_hex, "ProjectX")
+    _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
+    alice_teammate_hex = provisioning._team_row(root, alice_hex, "ProjectX")[1].hex()
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    app.state.backend = backend
+    app.state.logger = backend.logger
+    pending, pin = backend.request_session("alice", "SmallSeaCollectiveCore", "ProjectX", "Smoke Tests")
+    session_hex = backend.confirm_session(pending, pin).hex()
+    scan = functools.partial(
+        Server._process_runtime_inbox_from_teammate,
+        app, session_hex, alice_teammate_hex, use_local_bucket=True,
+    )
+    reads = []
+
+    def download(_session_hex, path, failure):
+        reads.append(path)
+        return False, None, failure
+
+    monkeypatch.setattr(
+        backend, "download_runtime_artifact_from_cloud",
+        lambda s, path: download(s, path, provider_failure("timed out")),
+    )
+    assert anyio.run(scan) is False
+    assert reads  # the linked device's artifact was looked for
+
+    monkeypatch.setattr(
+        backend, "download_runtime_artifact_from_cloud",
+        lambda s, path: download(s, path, absent("404")),
+    )
+    assert anyio.run(scan) is True
+
+
+def test_an_app_only_watcher_checks_the_inbox_when_a_sibling_device_delivers_to_core(
+    playground_dir, monkeypatch,
+):
+    """Alice's other device delivers to her own Core; her OtherApp signal stays the same."""
+    root = Path(playground_dir)
+    alice_hex = provisioning.create_new_participant(playground_dir, "alice")
+    provisioning.create_team(playground_dir, alice_hex, "ProjectX")
+    provisioning.register_app_for_participant(root, alice_hex, "OtherApp")
+    provisioning.activate_app_for_team(root, alice_hex, "ProjectX", "OtherApp")
+    alice_teammate_hex = provisioning._team_row(root, alice_hex, "ProjectX")[1].hex()
+
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    app.state.backend = backend
+    app.state.watched_sessions = {}
+    app.state.watched_peers = {}
+    app.state.peer_counts = {}
+    app.state.peer_signal_events = {}
+    app.state.self_signal_counts = {}
+    app.state.logger = backend.logger
+    pending, pin = backend.request_session("alice", "OtherApp", "ProjectX", "Smoke Tests")
+    session_hex = backend.confirm_session(pending, pin).hex()
+    _register_session_peers(session_hex)
+
+    core_berth = backend._core_berth_view(backend._lookup_session(session_hex)).berth_id
+    assert core_berth != backend._lookup_session(session_hex).berth_id
+    core_writes = [1]
+
+    def own_adapter(view):
+        etag = f"core-{core_writes[0]}" if view.berth_id == core_berth else "other-1"
+        return SimpleNamespace(download=lambda _path: (True, b"version: 1\n", etag))
+
+    inbox_checks = []
+
+    inbox_results = []
+
+    async def check_inbox(_app, session, teammate, *, use_local_bucket):
+        inbox_checks.append((session, teammate, use_local_bucket))
+        return inbox_results.pop(0) if inbox_results else True
+
+    async def nothing(*_args):
+        return None
+
+    monkeypatch.setattr(backend, "_make_storage_adapter", own_adapter)
+    monkeypatch.setattr(Server, "_process_runtime_inbox_from_teammate", check_inbox)
+    monkeypatch.setattr(Server, "_run_runtime_reconciliation_for_session", nothing)
+    monkeypatch.setattr(Server, "_refresh_note_to_self_self_signal", nothing)
+
+    anyio.run(Server._watcher_pass, app)
+    inbox_checks.clear()
+    anyio.run(Server._watcher_pass, app)
+    assert inbox_checks == []
+
+    core_writes[0] += 1  # Alice's other device delivers a sender key.
+    anyio.run(Server._watcher_pass, app)
+
+    assert inbox_checks == [(session_hex, alice_teammate_hex, True)]
+
+    # A scan that did not finish leaves the change pending for the next pass.
+    inbox_checks.clear()
+    core_writes[0] += 1
+    inbox_results.append(False)
+    anyio.run(Server._watcher_pass, app)
+    anyio.run(Server._watcher_pass, app)
+    anyio.run(Server._watcher_pass, app)
+
+    assert inbox_checks == [(session_hex, alice_teammate_hex, True)] * 2

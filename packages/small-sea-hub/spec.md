@@ -579,6 +579,8 @@ The key lives in each device's device-local database; a new device receives it i
 Signals and runtime artifacts are still outside this encryption.
 Runtime artifacts live in the team's Core berth, whichever of the team's sessions uploads or reads them, so a teammate knows where to look and a recorded delivery is true of Core.
 Uploading one bumps Core's signal, so the peer watcher also reads each teammate's Core signal for sessions on other berths; when it changes, the watcher checks that teammate's runtime inbox without waking or notifying the watched berth.
+Deliveries from this participant's other devices land in the same shared Core, so the watcher follows its own Core signal too, whichever berth the session watches.
+If an inbox read fails for a reason other than absence, the watcher keeps the signal change pending and checks the inbox again on the next pass.
 `signals.yaml` shows the provider the berth ID and an update counter, so the provider can see when the berth changes.
 
 ## HTTP API
