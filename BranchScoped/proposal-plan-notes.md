@@ -169,6 +169,9 @@ Candidates, all compatible with ciphertext-only storage:
   Not checked: whether ntfy.sh's limit is the same 60.
   The same could happen to a real team: each Hub published 12 to 21 times in one short run, and a household's devices behind one router share an address.
   A refused publish is logged only at debug level, and the receiver doesn't hear about the change until its next poll.
+- **Both two-person runs pass on Cloudflare R2 with the local ntfy** (December 1, 347 seconds for the two runs together).
+  This was the first R2 run with the Hub retrying reads that a new `r2.dev` domain refuses, and with the watcher and peer-read fixes from review.
+  Only the pass/fail summary was kept.
 - **Alice's second device works only if Bob is online while it joins** (local MinIO, December 1).
   In the `bob-online` run, Bob integrates Alice's Core after her first device signs the laptop's link and before the laptop publishes; he then reads the laptop's Files change.
   In the `bob-offline` run, Bob is away from before the link until the laptop has published Core and Files.
