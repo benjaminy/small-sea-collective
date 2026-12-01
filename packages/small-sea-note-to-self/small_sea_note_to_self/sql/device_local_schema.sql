@@ -233,6 +233,9 @@ CREATE TABLE IF NOT EXISTS pending_identity_bootstrap (
     remote_protocol TEXT NOT NULL,
     remote_url TEXT NOT NULL,
     remote_bucket TEXT,
+    -- The bucket's public HTTPS read URL, for providers such as R2 that do
+    -- not allow anonymous reads through their S3 API.
+    remote_read_url TEXT,
     note_to_self_team_id BLOB NOT NULL,
     note_to_self_berth_id BLOB NOT NULL,
     expires_at TEXT NOT NULL

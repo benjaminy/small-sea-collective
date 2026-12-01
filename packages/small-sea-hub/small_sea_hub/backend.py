@@ -1207,7 +1207,7 @@ class SmallSeaBackend:
                 raise SmallSeaBackendExn("A decrypting bootstrap session needs the join attempt's secret")
             secret_hash = attempt_secret_hash(attempt_secret)
             pending = self._pending_identity_bootstrap(participant_hex, secret_hash)
-            if pending["remote_protocol"] != "s3":
+            if pending["remote_protocol"] not in ("s3", "r2"):
                 raise SmallSeaBackendExn(
                     f"Unsupported bootstrap protocol: {pending['remote_protocol']}"
                 )
@@ -2098,29 +2098,39 @@ class SmallSeaBackend:
             url, bucket = pending["remote_url"], pending["remote_bucket"]
         else:
             protocol, url, bucket = bootstrap.protocol, bootstrap.url, bootstrap.bucket
-        if protocol != "s3":
+        if protocol == "r2" and pending is not None:
+            # R2 refuses anonymous reads through its S3 API, so the joining
+            # device reads through the bucket's public read URL instead.
+            if not pending["remote_read_url"]:
+                raise SmallSeaBackendExn("An R2 bootstrap needs the bucket's read URL")
+            ok, data_bytes, etag = _download_from_read_url(
+                pending["remote_read_url"], path, "Bootstrap download"
+            )
+            if not ok:
+                return False, None, etag
+        elif protocol == "s3":
+            import boto3
+            from botocore import UNSIGNED
+            from botocore.config import Config as BotoConfig
+
+            s3_client = boto3.client(
+                "s3",
+                endpoint_url=url,
+                config=BotoConfig(signature_version=UNSIGNED),
+                region_name="us-east-1",
+            )
+            try:
+                response = s3_client.get_object(Bucket=bucket, Key=path)
+                data_bytes = response["Body"].read()
+                etag = response["ETag"].strip('"')
+            except ClientError as e:
+                code = e.response["Error"]["Code"]
+                return False, None, _classify_s3_download_error(
+                    code, f"Bootstrap download failed: {code}"
+                )
+        else:
             raise SmallSeaBackendExn(
                 f"Unsupported bootstrap protocol: {protocol}"
-            )
-
-        import boto3
-        from botocore import UNSIGNED
-        from botocore.config import Config as BotoConfig
-
-        s3_client = boto3.client(
-            "s3",
-            endpoint_url=url,
-            config=BotoConfig(signature_version=UNSIGNED),
-            region_name="us-east-1",
-        )
-        try:
-            response = s3_client.get_object(Bucket=bucket, Key=path)
-            data_bytes = response["Body"].read()
-            etag = response["ETag"].strip('"')
-        except ClientError as e:
-            code = e.response["Error"]["Code"]
-            return False, None, _classify_s3_download_error(
-                code, f"Bootstrap download failed: {code}"
             )
         if pending is not None:
             data_bytes = decrypt_epoch_payload(

@@ -66,6 +66,8 @@ The record holds a hash of the attempt's secret; the Manager keeps the secret in
 The participant ID is public, so it alone opens nothing.
 On every read, the Hub takes the location, publication context and expiry from that record, refuses once a retry has replaced the attempt, and decrypts with the key staged with it.
 The Manager removes the record when the attempt succeeds or fails, which ends the token's access; it leaves a newer attempt's record in place.
+The Hub reads an S3 remote with anonymous S3 requests.
+Cloudflare R2 refuses those, so for an R2 remote the record also holds the bucket's public read URL, and the Hub reads through it; a participant-bound token is the only kind that can read R2.
 An installation that already holds the participant has no pending join, so it cannot use this route to read NoteToSelf in plaintext.
 
 These bootstrap tokens are intentionally **not** normal berth sessions:

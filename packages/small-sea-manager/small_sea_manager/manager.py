@@ -524,31 +524,46 @@ class TeamManager:
                 "protocol": "localfolder",
                 "url": cloud["url"],
             }
-        if cloud["protocol"] != "s3":
+        if cloud["protocol"] not in ("s3", "r2"):
             raise ValueError(
                 f"Unsupported identity bootstrap provider: {cloud['protocol']}"
             )
         async with self._hub_http() as http:
             nts_session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             session_info = await nts_session.session_info()
-        berth_id = session_info["berth_id"]
-        allocation = provisioning.get_berth_cloud_allocation_for_berth(
-            self.root_dir,
-            self.participant_hex,
-            berth_id,
-        )
-        if allocation is None:
-            allocation = provisioning.add_berth_cloud_allocation_by_berth_id(
+            berth_id = session_info["berth_id"]
+            allocation = provisioning.get_berth_cloud_allocation_for_berth(
                 self.root_dir,
                 self.participant_hex,
                 berth_id,
-                cloud["id"],
             )
-        return {
+            if allocation is None:
+                allocation = provisioning.add_berth_cloud_allocation_by_berth_id(
+                    self.root_dir,
+                    self.participant_hex,
+                    berth_id,
+                    cloud["id"],
+                )
+            if cloud["protocol"] == "r2":
+                # The joining device has no credentials yet, and R2 refuses
+                # anonymous reads through its S3 API. Storage setup turns on
+                # the bucket's public read URL and records it on the allocation.
+                # NoteToSelf objects are encrypted, so the URL exposes which
+                # objects exist and when they change, not their contents.
+                await nts_session.ensure_cloud_ready()
+                allocation = provisioning.get_berth_cloud_allocation_for_berth(
+                    self.root_dir, self.participant_hex, berth_id,
+                )
+        descriptor = {
             "protocol": cloud["protocol"],
             "url": cloud["url"],
             "bucket": allocation["location"],
         }
+        if cloud["protocol"] == "r2":
+            if not allocation.get("read_url"):
+                raise ValueError("Storage setup recorded no read URL for the NoteToSelf bucket")
+            descriptor["read_url"] = allocation["read_url"]
+        return descriptor
 
     async def _ensure_note_to_self_adopted_count(self, session) -> tuple[bytes, int]:
         berth_id = bytes.fromhex((await session.session_info())["berth_id"])

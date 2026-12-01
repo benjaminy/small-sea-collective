@@ -50,13 +50,14 @@ def save_pending_identity_bootstrap(
             """
             INSERT OR REPLACE INTO pending_identity_bootstrap (
                 id, attempt_secret_hash, remote_protocol, remote_url, remote_bucket,
-                note_to_self_team_id, note_to_self_berth_id, expires_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+                remote_read_url, note_to_self_team_id, note_to_self_berth_id, expires_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 attempt_secret_hash(attempt_secret),
                 remote_descriptor['protocol'], remote_descriptor['url'],
-                remote_descriptor.get('bucket'), note_to_self_team_id,
+                remote_descriptor.get('bucket'), remote_descriptor.get('read_url'),
+                note_to_self_team_id,
                 note_to_self_berth_id, expires_at,
             ),
         )
@@ -75,7 +76,7 @@ def load_pending_identity_bootstrap(local_db_path) -> dict | None:
             row = conn.execute(
                 """
                 SELECT attempt_secret_hash, remote_protocol, remote_url, remote_bucket,
-                       note_to_self_team_id, note_to_self_berth_id, expires_at
+                       remote_read_url, note_to_self_team_id, note_to_self_berth_id, expires_at
                 FROM pending_identity_bootstrap
                 """
             ).fetchone()
@@ -85,7 +86,7 @@ def load_pending_identity_bootstrap(local_db_path) -> dict | None:
     if row is None:
         return None
     keys = ('attempt_secret_hash', 'remote_protocol', 'remote_url', 'remote_bucket',
-            'note_to_self_team_id', 'note_to_self_berth_id', 'expires_at')
+            'remote_read_url', 'note_to_self_team_id', 'note_to_self_berth_id', 'expires_at')
     return dict(zip(keys, row))
 
 

@@ -68,6 +68,7 @@ Nothing outside the R2 adapter knows about R2.
 - **A new device's first read.**
   A welcome bundle's descriptor carries only the bucket (`provisioning.py`, near line 2073), and the Hub's bootstrap reader accepts only S3 (`backend.py`, near line 1968).
   The two-person milestone doesn't need it; the four-device milestone does.
+  **Done (December 1):** for an R2 remote, the Manager sets up the NoteToSelf bucket, which turns on its read URL, and puts the URL in the welcome bundle; the Hub's decrypting bootstrap reader reads through it.
 - **The team creator's Core berth never got explicit setup** (fixed).
   `create_team` used to announce Core before any setup, and route preparation skips a route that already counts as ready, so on R2 the creator's Core had no read URL.
   Now `create_team` is local and announces nothing; the CLI and web UI then run `reconcile_team_route`, which sets up storage before signing the first announcement.

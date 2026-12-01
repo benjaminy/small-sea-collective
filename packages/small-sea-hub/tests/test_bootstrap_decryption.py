@@ -4,8 +4,8 @@ A joining device reads its participant's NoteToSelf before it holds the
 database that names the publication context. The Hub decrypts such reads only
 while this installation is preparing an identity join attempt for that
 participant, only for a caller holding the attempt's secret, and takes the
-location, context and expiry from that attempt. The provider is a dict standing in for an unsigned S3 bucket; the decryption is
-real.
+location, context and expiry from that attempt. The provider is a dict standing in for an unsigned S3 bucket, or for an R2
+bucket's public read URL; the decryption is real.
 """
 
 import json
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import boto3
 import pytest
+import small_sea_hub.backend as backend_module
 from small_sea_hub.backend import (
     SmallSeaBackend,
     SmallSeaBackendExn,
@@ -195,3 +196,64 @@ def test_a_plain_session_still_returns_raw_bytes(env):
 def test_a_decrypting_session_takes_nothing_but_a_plain_participant_id(env, fields):
     with pytest.raises(SmallSeaBackendExn):
         _session(env, **fields)
+
+
+R2_REMOTE = {
+    "protocol": "r2",
+    "url": "https://account.r2.cloudflarestorage.invalid",
+    "bucket": "alice",
+    "read_url": "https://pub-alice.r2.dev",
+}
+
+
+def _pend_r2(env, remote=R2_REMOTE):
+    save_pending_identity_bootstrap(
+        env.local_db,
+        attempt_secret=SECRET,
+        remote_descriptor=remote,
+        note_to_self_team_id=TEAM_ID,
+        note_to_self_berth_id=BERTH_ID,
+        expires_at=(datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
+    )
+
+
+@pytest.fixture()
+def r2_reads(env, monkeypatch):
+    """A dict standing in for R2's public read URL; its S3 API is never used."""
+    reads = {}
+
+    def download_from_read_url(read_url, path, label):
+        key = (read_url, path)
+        if key not in reads:
+            return False, None, SimpleNamespace(absent=True)
+        return True, reads[key], "etag"
+
+    monkeypatch.setattr(backend_module, "_download_from_read_url", download_from_read_url)
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: pytest.fail("R2 read went to the S3 API"))
+    return reads
+
+
+def test_an_r2_join_reads_through_the_buckets_read_url_and_decrypts(env, r2_reads):
+    _pend_r2(env)
+    r2_reads[(R2_REMOTE["read_url"], PATH)] = encrypt_epoch_payload(
+        env.local_db, b"Alice's link", publication_context(TEAM_ID, BERTH_ID, PATH)
+    )
+
+    ok, data, _etag = env.backend.bootstrap_cloud_file(_session(env), PATH)
+
+    assert ok and data == b"Alice's link"
+
+
+def test_an_r2_join_reports_an_absent_object_as_absent(env, r2_reads):
+    _pend_r2(env)
+
+    ok, _data, failure = env.backend.bootstrap_cloud_file(_session(env), PATH)
+
+    assert not ok and failure.absent
+
+
+def test_an_r2_join_without_a_read_url_reads_nothing(env, r2_reads):
+    _pend_r2(env, {key: value for key, value in R2_REMOTE.items() if key != "read_url"})
+
+    with pytest.raises(SmallSeaBackendExn, match="read URL"):
+        env.backend.bootstrap_cloud_file(_session(env), PATH)

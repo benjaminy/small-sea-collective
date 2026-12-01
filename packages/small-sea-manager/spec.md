@@ -202,6 +202,8 @@ Identity join:
    NoteToSelf Hub session when the configured provider supports it,
    signs the welcome bundle plaintext with its NoteToSelf signing key,
    and returns a short-lived encrypted welcome bundle.
+   For a Cloudflare R2 remote, it first asks its Hub to set up the NoteToSelf bucket, which turns on the bucket's public read URL, and puts that URL in the bundle's remote descriptor: the new device has no credentials, and R2 allows no anonymous reads through its S3 API.
+   Anyone who learns the URL can see which NoteToSelf objects exist, their sizes, and when they change, but not their contents, which are encrypted.
 4. On the **new device**: the Manager decrypts the welcome bundle, initializes
    only device-local NoteToSelf state, asks its own local Hub for a
    bootstrap-scoped fetch capability, pulls NoteToSelf from the shared
