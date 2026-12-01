@@ -587,7 +587,7 @@ def test_a_join_request_without_its_own_confirmed_auth_string_admits_nothing(
     ) == join_request["auth_string"]
     confirmed_string = {
         "other_request": other_request["auth_string"],
-        "typo": join_request["auth_string"][:-1] + "0",
+        "typo": join_request["auth_string"][:-1] + ("1" if join_request["auth_string"].endswith("0") else "0"),
         "empty": "",
     }[confirmed]
     assert confirmed_string != join_request["auth_string"]
