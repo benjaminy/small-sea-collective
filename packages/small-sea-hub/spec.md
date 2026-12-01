@@ -233,6 +233,7 @@ Ordinary object I/O never calls Cloudflare's API.
 
 **Reads through a read URL:** when a teammate's selected announcement, or an invitation's inviter route, carries a `read_url`, the Hub fetches `{read_url}/{path}` with an anonymous HTTPS GET instead of using the protocol's own reader.
 A 404 means the object is absent.
+A newly turned-on `r2.dev` domain refuses some reads with 401 for about a minute, so the Hub retries a 401 once a second for up to 90 seconds before reporting a failure.
 The Hub refuses a read URL that is not HTTPS, and encodes the key as a URL path, so characters like `#` and `?` stay part of the key.
 
 **Google Drive** (`protocol = "gdrive"`): OAuth2.

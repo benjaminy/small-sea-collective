@@ -7,6 +7,7 @@ import pathlib
 import secrets
 import sqlite3
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
@@ -85,6 +86,15 @@ def _classify_s3_download_error(code: str, detail: str):
     return provider_failure(detail)
 
 
+#: A newly turned-on read URL can refuse reads with 401 for a while: in one
+#: probe of Cloudflare's r2.dev (December 1), about a third of reads were
+#: refused, at random, until 63 seconds after the domain was turned on.
+#: Readers retry a 401 once a second for up to this long.
+READ_URL_REFUSAL_RETRY_SECONDS = 90
+_read_url_sleep = time.sleep
+_read_url_now = time.monotonic
+
+
 def _download_from_read_url(read_url: str, path: str, label: str):
     """Fetch one object anonymously from an announced HTTPS read URL."""
     import httpx
@@ -94,10 +104,15 @@ def _download_from_read_url(read_url: str, path: str, label: str):
         return False, None, provider_failure(f"{label} failed: read URL is not HTTPS")
     # Encode the key as a path so characters like `#` and `?` stay part of it.
     url = f"{read_url.rstrip('/')}/{quote(path, safe='/')}"
-    try:
-        response = httpx.get(url, timeout=30)
-    except httpx.HTTPError as exn:
-        return False, None, provider_failure(f"{label} failed: {type(exn).__name__}")
+    deadline = _read_url_now() + READ_URL_REFUSAL_RETRY_SECONDS
+    while True:
+        try:
+            response = httpx.get(url, timeout=30)
+        except httpx.HTTPError as exn:
+            return False, None, provider_failure(f"{label} failed: {type(exn).__name__}")
+        if response.status_code != 401 or _read_url_now() >= deadline:
+            break
+        _read_url_sleep(1)
     if response.status_code == 404:
         return False, None, absent(f"{label} failed: 404")
     if response.status_code != 200:

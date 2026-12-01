@@ -173,6 +173,52 @@ def test_a_plain_http_read_url_is_refused(r2_env):
     assert not respx.calls
 
 
+@pytest.fixture()
+def fake_clock(monkeypatch):
+    """Readers retry a refused read once a second; tests advance a fake clock instead."""
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(SmallSea, "_read_url_sleep", sleep)
+    monkeypatch.setattr(SmallSea, "_read_url_now", lambda: clock[0])
+    return clock
+
+
+@respx.mock
+def test_a_reader_retries_while_a_new_read_url_refuses(r2_env, fake_clock):
+    # As in the December 1 probe: refused, served, refused again, then served.
+    route = respx.get("https://pub-abc.r2.dev/latest-link.yaml").mock(side_effect=[
+        httpx.Response(401), httpx.Response(401),
+        httpx.Response(200, content=b"head", headers={"ETag": '"etag-1"'}),
+    ])
+
+    found = r2_env["backend"].proxy_cloud_file(
+        r2_env["session_hex"], "r2", ENDPOINT, "ss-bucket", "latest-link.yaml",
+        read_url="https://pub-abc.r2.dev",
+    )
+
+    assert found == (True, b"head", "etag-1")
+    assert route.call_count == 3
+
+
+@respx.mock
+def test_a_reader_gives_up_on_a_read_url_that_keeps_refusing(r2_env, fake_clock):
+    route = respx.get("https://pub-abc.r2.dev/latest-link.yaml").respond(401)
+
+    found = r2_env["backend"].proxy_cloud_file(
+        r2_env["session_hex"], "r2", ENDPOINT, "ss-bucket", "latest-link.yaml",
+        read_url="https://pub-abc.r2.dev",
+    )
+
+    assert found[0] is False
+    assert not found[2].absent
+    assert "HTTP 401" in str(found[2])
+    assert fake_clock[0] == SmallSea.READ_URL_REFUSAL_RETRY_SECONDS
+    assert route.call_count == SmallSea.READ_URL_REFUSAL_RETRY_SECONDS + 1
+
+
 def _adapter(handle):
     return SmallSeaR2Adapter(
         _BucketOnlyS3(), "ss-bucket", api_token="token-value", account_id=ACCOUNT,

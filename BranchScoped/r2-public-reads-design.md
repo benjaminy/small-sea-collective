@@ -94,6 +94,18 @@ Result (one run, November 30, small objects, one reader location):
 
 Not tested: larger objects, readers in other regions, and many reads in a short time (rate limits).
 
+A newly turned-on `r2.dev` domain does not serve at once.
+The two-person `bob-offline` run failed on December 1 when Alice's second device read her NoteToSelf through `r2.dev` and got 401, seconds after setup had turned the domain on.
+`Experiments/real_providers/probe_r2_dev_enable.py` then measured one new bucket (December 1, one run):
+the object returned 401 until 4.3 seconds, 200 once, then 401 again;
+a missing key returned 401 until it first returned 404 at 10.2 seconds, when that version of the probe stopped.
+A second run of the same test then failed even though setup had waited until a missing key returned 404 five times in a row:
+18 seconds after Alice's Core domain was turned on, Bob read her `latest-link.yaml` and then got 401 for her bundle.
+A two-minute run of the probe, with a new connection for every read, saw about a quarter of reads refused, scattered, until 63 seconds, and none from then until 119 seconds.
+So setup doesn't wait.
+Instead, a Hub reading through any read URL retries a 401 once a second for up to 90 seconds.
+A read URL that stays closed therefore costs each read 90 seconds before it fails.
+
 ## Risks to check while building
 
 - Whether every peer read path goes through one function, or several call the S3 client directly (`backend.py` near lines 1946, 1994 and 2048 each build one).
