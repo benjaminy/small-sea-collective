@@ -424,3 +424,62 @@ def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_di
     assert not any(p.startswith("runtime/") for p in stores.get(other_berth, {}))
     assert backend.download_runtime_artifact_from_cloud(core_session, path)[0]
     assert backend.download_runtime_artifact_from_cloud(other_session, path)[0]
+
+
+def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(playground_dir, monkeypatch):
+    """A delivery that changes only Core still reaches a watcher of another berth.
+
+    Bob has only OtherApp open. Alice's OtherApp and Core signals live in
+    separate stores; her delivery bumps Core and leaves OtherApp alone.
+    """
+    root = Path(playground_dir)
+    alice_hex, bob_hex = _create_shared_team_with_bob(root)
+    provisioning.register_app_for_participant(root, bob_hex, "OtherApp")
+    provisioning.activate_app_for_team(root, bob_hex, "ProjectX", "OtherApp")
+    alice_teammate_hex = provisioning._team_row(root, alice_hex, "ProjectX")[1].hex()
+
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    app.state.backend = backend
+    app.state.watched_sessions = {}
+    app.state.watched_peers = {}
+    app.state.peer_counts = {}
+    app.state.peer_signal_events = {}
+    app.state.self_signal_counts = {}
+    app.state.logger = backend.logger
+    pending, pin = backend.request_session("bob", "OtherApp", "ProjectX", "Smoke Tests")
+    session_hex = backend.confirm_session(pending, pin).hex()
+    _register_session_peers(session_hex)
+    assert (session_hex, alice_teammate_hex) in app.state.watched_peers
+
+    core_berth = backend._core_berth_view(backend._lookup_session(session_hex)).berth_id
+    assert core_berth != backend._lookup_session(session_hex).berth_id
+    core_writes = [1]
+
+    def peer_signal(ss_session, _teammate_id_hex, _path):
+        if ss_session.berth_id == core_berth:
+            return True, b"version: 1\n", f"core-{core_writes[0]}"
+        return True, b"version: 1\n", "other-1"
+
+    inbox_checks = []
+
+    async def check_inbox(_app, session, teammate, *, use_local_bucket):
+        inbox_checks.append((session, teammate))
+
+    async def nothing(*_args):
+        return None
+
+    monkeypatch.setattr(backend, "_download_peer_file_for", peer_signal)
+    monkeypatch.setattr(Server, "_process_runtime_inbox_from_teammate", check_inbox)
+    monkeypatch.setattr(Server, "_run_runtime_reconciliation_for_session", nothing)
+    monkeypatch.setattr(Server, "_refresh_local_runtime_signal", nothing)
+    monkeypatch.setattr(Server, "_refresh_note_to_self_self_signal", nothing)
+
+    anyio.run(Server._watcher_pass, app)
+    inbox_checks.clear()
+    anyio.run(Server._watcher_pass, app)
+    assert inbox_checks == []
+
+    core_writes[0] += 1  # Alice delivers a sender key; OtherApp is unchanged.
+    anyio.run(Server._watcher_pass, app)
+
+    assert inbox_checks == [(session_hex, alice_teammate_hex)]

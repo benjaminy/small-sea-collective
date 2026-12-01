@@ -477,6 +477,25 @@ async def _watcher_pass(app: FastAPI):
     for key, state in list(peers.items()):
         session_hex, teammate_id_hex = key
         berth_id_hex = state.get("berth_id_hex")
+        # Runtime deliveries arrive in the teammate's Core, whichever berth this
+        # session watches, so a change there means checking the inbox without
+        # waking or notifying the watched berth. A failure here must not stop
+        # the watched berth's own check below.
+        try:
+            core_etag = await _in_thread(
+                app.state.backend.get_peer_core_signal_etag, session_hex, teammate_id_hex
+            )
+            if core_etag is not None and core_etag != state.get("core_etag"):
+                await _process_runtime_inbox_from_teammate(
+                    app,
+                    session_hex,
+                    teammate_id_hex,
+                    use_local_bucket=False,
+                )
+                state["core_etag"] = core_etag
+        except Exception as exc:
+            logger.warning(f"Peer Core watcher error for {teammate_id_hex[:8]}: {exc}")
+
         try:
             signals, etag = await _in_thread(
                 app.state.backend.get_peer_signal, session_hex, teammate_id_hex

@@ -120,6 +120,13 @@ def _bootstrap_remote_teammate_installation(
         team_id,
         bob_teammate_id,
     )
+    # Admission would have Bob adopt Alice's anchor; choosing sender-key
+    # recipients reads the view rooted there.
+    provisioning._record_authority_anchor(
+        bob_root, bob_hex, team_id,
+        provisioning.get_authority_anchor(alice_root, alice_hex, team_id)["anchor_public_key"],
+        adopted_via="invitation-acceptance", evidence_ref="test-fixture", enrollment_completed=True,
+    )
 
     bob_team_keys = provisioning._generate_initial_team_device_key(bob_root, bob_hex, team_id)
     alice_private_key, alice_public_key = provisioning.get_current_team_device_key(

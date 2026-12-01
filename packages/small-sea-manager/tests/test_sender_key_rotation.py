@@ -700,17 +700,20 @@ def test_membership_status_uses_only_removal_outcomes(playground_dir, monkeypatc
     monkeypatch.setattr(provisioning, "_load_transitional_view", lambda *args: view)
     members = {m["id"]: m["status"] for m in provisioning.list_teammates(*args, include_removed=True)}
     assert members == {state["alice_teammate_id"].hex(): "active", state["bob_teammate_id"].hex(): status}
-    recipients = provisioning.get_current_recipient_device_keys_by_teammate(*args)
-    assert (state["bob_teammate_id"] in recipients) == (status != "removed")
+    # Recipients come from the view's trusted keys, which already leave out
+    # effective removals, rather than from these injected outcomes.
+    assert provisioning.get_current_recipient_device_keys_by_teammate(*args) == dict(view.trusted_keys)
 
 
 @pytest.mark.parametrize("anchor", [None, {"view_policy": "unsupported"}])
-def test_current_readers_keep_historical_behavior_without_supported_anchor(playground_dir, monkeypatch, anchor):
+def test_without_a_supported_anchor_membership_keeps_history_and_no_one_gets_a_sender_key(playground_dir, monkeypatch, anchor):
     state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
     args = (state["alice_root"], state["alice_hex"], "ProjectX")
     provisioning.remove_teammate(*args, state["bob_teammate_id"])
     monkeypatch.setattr(provisioning, "get_authority_anchor", lambda *args: anchor)
-    assert provisioning.get_current_recipient_device_keys_by_teammate(*args) == provisioning.get_trusted_device_keys_by_teammate(*args)
+    # Certificate history alone would trust any self-issued genesis, so
+    # without an anchor the device pauses distribution rather than guess.
+    assert provisioning.get_current_recipient_device_keys_by_teammate(*args) == {}
     assert {m["status"] for m in provisioning.list_teammates(*args)} == {"active"}
     assert state["bob_teammate_id"].hex() in {m["id"] for m in provisioning.list_teammates(*args)}
 

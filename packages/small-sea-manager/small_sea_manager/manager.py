@@ -524,10 +524,6 @@ class TeamManager:
                 "protocol": "localfolder",
                 "url": cloud["url"],
             }
-        if cloud["protocol"] not in ("s3", "r2"):
-            raise ValueError(
-                f"Unsupported identity bootstrap provider: {cloud['protocol']}"
-            )
         async with self._hub_http() as http:
             nts_session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             session_info = await nts_session.session_info()
@@ -544,7 +540,13 @@ class TeamManager:
                     berth_id,
                     cloud["id"],
                 )
-            if cloud["protocol"] == "r2":
+            # The allocation, not the first registered account, says which
+            # provider holds NoteToSelf; every descriptor field comes from it.
+            if allocation["protocol"] not in ("s3", "r2"):
+                raise ValueError(
+                    f"Unsupported identity bootstrap provider: {allocation['protocol']}"
+                )
+            if allocation["protocol"] == "r2":
                 # The joining device has no credentials yet, and R2 refuses
                 # anonymous reads through its S3 API. Storage setup turns on
                 # the bucket's public read URL and records it on the allocation.
@@ -555,11 +557,11 @@ class TeamManager:
                     self.root_dir, self.participant_hex, berth_id,
                 )
         descriptor = {
-            "protocol": cloud["protocol"],
-            "url": cloud["url"],
+            "protocol": allocation["protocol"],
+            "url": allocation["url"],
             "bucket": allocation["location"],
         }
-        if cloud["protocol"] == "r2":
+        if allocation["protocol"] == "r2":
             if not allocation.get("read_url"):
                 raise ValueError("Storage setup recorded no read URL for the NoteToSelf bucket")
             descriptor["read_url"] = allocation["read_url"]

@@ -3775,17 +3775,12 @@ def _removal_statuses(conn, root_dir, participant_hex, team_id):
 
 
 def get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name):
-    """Choose sender-key recipients, excluding only effective teammate removals."""
+    """Choose sender-key recipients: the devices in the anchored view, with effective removals applied."""
     team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
     engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
-            keys = resolve_trusted_device_keys_by_teammate(
-                _load_team_certificates(conn, team_id), team_id,
-            )
-            statuses = _removal_statuses(conn, root_dir, participant_hex, team_id)
-            return {teammate: public_keys for teammate, public_keys in keys.items()
-                    if statuses.get(teammate) != "removed"}
+            return _anchored_trusted_keys(conn, root_dir, participant_hex, team_id)
     finally:
         engine.dispose()
 
@@ -4846,18 +4841,27 @@ def _sender_not_expected_device():
     return ValueError("Distribution payload signer is not a device of the expected current teammate")
 
 
-def _anchored_owners(conn, root_dir, participant_hex, team_id, public_key) -> set[bytes]:
-    """The teammates whose devices include this key, in the view rooted at the adopted anchor.
+def _anchored_trusted_keys(conn, root_dir, participant_hex, team_id) -> dict[bytes, frozenset]:
+    """Each teammate's devices in the view rooted at the adopted anchor.
 
     The view applies effective removals. Without an adopted anchor, or with an
-    ambiguous Core berth, no teammate owns the key.
+    ambiguous Core berth, no device is trusted.
     """
     try:
         anchor = _adopted_anchor_or_pause(root_dir, participant_hex, team_id)
         view = _load_transitional_view(conn, team_id, anchor)
     except (berth_authority.MissingAuthorityAnchor, AmbiguousCoreBerthError):
-        return set()
-    return {teammate for teammate, keys in view.trusted_keys.items() if public_key in keys}
+        return {}
+    return dict(view.trusted_keys)
+
+
+def _anchored_owners(conn, root_dir, participant_hex, team_id, public_key) -> set[bytes]:
+    """The teammates whose devices include this key, in the anchored view."""
+    return {
+        teammate
+        for teammate, keys in _anchored_trusted_keys(conn, root_dir, participant_hex, team_id).items()
+        if public_key in keys
+    }
 
 
 def _record_uncommitted_core_database(root_dir, participant_hex, team_name) -> None:
@@ -7289,12 +7293,12 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                 for announcement in announcements:
                     if _store_announcement_row(conn, announcement) == "new":
                         new_announcements += 1
-                # Checked against trust as it stands after this source's
-                # events, so a device admitted in this source counts.
+                # Checked against anchored trust as it stands after this
+                # source's events, so a device admitted in this source counts.
                 trusted_keys_by_id = {
                     key_id_from_public(public_key): public_key
-                    for public_keys in resolve_trusted_device_keys_by_teammate(
-                        _load_team_certificates(conn, team_id), team_id,
+                    for public_keys in _anchored_trusted_keys(
+                        conn, root_dir, participant_hex, team_id,
                     ).values()
                     for public_key in public_keys
                 }

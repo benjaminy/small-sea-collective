@@ -108,3 +108,24 @@ def test_an_s3_remote_needs_no_setup_and_no_read_url(playground_dir, monkeypatch
 
     assert session.setups == 0
     assert descriptor["protocol"] == "s3" and "read_url" not in descriptor
+
+
+def test_the_remote_names_the_provider_that_holds_note_to_self(playground_dir, monkeypatch):
+    root = pathlib.Path(playground_dir)
+    alice = _participant(root, "s3")
+    r2_id = provisioning.add_cloud_storage(
+        root, alice, protocol="r2", url="https://account.r2.cloudflarestorage.invalid",
+        access_token="token",
+    )
+    # S3 was registered first, but NoteToSelf lives on R2.
+    provisioning.add_berth_cloud_allocation_by_berth_id(
+        root, alice, _note_to_self_berth(root, alice), r2_id,
+    )
+    manager, session = _manager(root, alice, monkeypatch)
+
+    descriptor = anyio.run(manager._note_to_self_remote_descriptor)
+
+    assert session.setups == 1
+    assert descriptor["protocol"] == "r2"
+    assert descriptor["url"] == "https://account.r2.cloudflarestorage.invalid"
+    assert descriptor["read_url"] == READ_URL

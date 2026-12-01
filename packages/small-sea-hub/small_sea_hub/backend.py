@@ -1940,6 +1940,21 @@ class SmallSeaBackend:
         core_view = self._core_berth_view(self._lookup_session(session_hex))
         return self._download_peer_file_for(core_view, teammate_id_hex, path)
 
+    def get_peer_core_signal_etag(self, session_hex, teammate_id_hex):
+        """Return the etag of a teammate's Core signals.yaml, or None.
+
+        Runtime deliveries bump Core's signal, so a session on another berth
+        reads this to learn of them. A Core session gets None, because its own
+        peer signal read already covers Core; so does a missing file.
+        """
+        ss_session = self._lookup_session(session_hex)
+        if ss_session.app_name == _CORE_APP_NAME:
+            return None
+        ok, _data, etag = self._download_peer_file_for(
+            self._core_berth_view(ss_session), teammate_id_hex, self._SIGNAL_PATH
+        )
+        return etag if ok else None
+
     def get_local_signal(self, session_hex):
         """Return (signals_dict, etag) from this session's own signals.yaml."""
         ss_session = self._lookup_session(session_hex)

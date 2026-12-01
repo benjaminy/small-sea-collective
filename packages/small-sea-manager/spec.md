@@ -1698,6 +1698,7 @@ CREATE TABLE IF NOT EXISTS device_prekey_bundle (
 A device prekey bundle is signed by its device's team-device key.
 The signed payload carries a `generation`, which the device sets one past its current bundle's each time it replaces that bundle.
 Core integration copies a teammate's bundle only if a currently trusted key of that device signed it and its generation is higher than the local bundle's.
+Here "trusted" means trusted in the authority view rooted at this device's adopted anchor, with removals applied; a device whose self-issued genesis membership lies outside that view gets no stored bundle.
 Ordering by generation rather than `published_at` keeps a replacement newer even if the device's clock has moved backward.
 A device that loses its own bundle row starts again at generation 1, and peers keep its older bundle until it publishes past their copy's generation.
 A local bundle that does not verify is replaced by any valid one.
@@ -1712,6 +1713,8 @@ The cost is weaker forward secrecy: a distribution can be decrypted by whoever l
 A device compromise exposes both, so the deletion still matters.
 A replayed distribution installs nothing, because a chain already held keeps its position.
 The receiver installs a chain only from a device of a current team member.
+The sender chooses recipients from that same anchored view, so a device outside it receives no distribution even if its membership and a valid bundle reached the sender's Core.
+Without an adopted anchor, the sender sends its key to no one.
 Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a distribution that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
 If a distribution expires unreceived, the sender does not try again: its delivery record, made at upload, still matches the chain and target, and nothing yet clears it.
 Recovering would mean building a new distribution from the recipient's newer bundle, starting at the chain position the recipient originally needed.
