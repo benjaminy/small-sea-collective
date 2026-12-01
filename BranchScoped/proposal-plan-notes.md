@@ -170,6 +170,11 @@ Candidates, all compatible with ciphertext-only storage:
   **Update (December 1):** device introductions fix this, and the `bob-offline` run now passes with Alice's first device offline when Bob returns.
   The failed read names the laptop; Bob's Manager fetches the laptop's distribution, whose Constitution events introduce it, and reads again.
   See `BranchScoped/device-introduction-design.md`.
+- **The `bob-offline` run passes on Cloudflare R2** (Alice and Bob both on R2, December 1, 85 seconds).
+  Alice's second device joined her identity by reading her NoteToSelf through the bucket's `r2.dev` read URL, which the welcome bundle now carries.
+  Bob then trusted that device through its distribution's introduction, with Alice's first device offline, and read its Files change.
+  Only the pass/fail summary was kept; the step report was not.
+  The `bob-online` run also passes on R2 (December 1, 154 seconds; again only the summary was kept).
 - **A later Core push from Alice's first device does not restore Bob's access** (local MinIO, December 1; probe in `Scratch/republish_probe/`, which Git ignores).
   The first device met three obstacles in turn:
   1. It could not read the bucket's newest link either, because its Hub rejected the laptop's distribution: "Distribution payload consumed an unavailable one-time prekey".
