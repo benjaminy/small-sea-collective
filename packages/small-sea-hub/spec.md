@@ -524,7 +524,7 @@ Missing evidence and refused publications stay distinguishable, and neither may 
 
 | Outcome | HTTP | `error` |
 |---|---|---|
-| No sender key for the named device and chain yet | 409 | `sender_key_unavailable` |
+| No sender key for the named device and chain yet | 409 | `sender_key_unavailable`, with `sender_device_key_id` and `sender_chain_id` from the unauthenticated sender header |
 | No ownership projection for this session at all | 409 | `ownership_projection_absent` |
 | Projection present, no accepted row for the device | 409 | `device_ownership_unavailable` |
 | Device associated with more than one teammate | 409 | `device_ownership_ambiguous` |
@@ -552,7 +552,7 @@ Do not describe transport success on any of them as authenticated publication.
 | Any passthrough-mode own/peer/inspection read | Returns the bytes the provider holds, including any legacy plaintext NoteToSelf objects | The accepting app |
 | `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | Manager's `decrypt_invitation_bootstrap_payload`, using the invitation token's sender key. It has no team session and no Core, so it cannot check an expected context or device ownership — bootstrap trust is #262 |
 | `GET /bootstrap/cloud_file` with a descriptor-bound token | Raw bytes from the bound location | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
-| Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check. Its expected-source binding is a known gap |
+| Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check and requires the sender to be a device of the expected teammate under the adopted anchor |
 | Notification signals | Hints, not authenticated object bodies | — |
 
 A bootstrap token bound to a pending identity join is not raw transport: the Hub decrypts through it as described under [NoteToSelf](#notetoself).
@@ -574,6 +574,7 @@ The key lives in each device's device-local database; a new device receives it i
   Signed Git history identifies the author of a change.
 
 Signals and runtime artifacts are still outside this encryption.
+Runtime artifacts live in the team's Core berth, whichever of the team's sessions uploads or reads them, so a teammate knows where to look and a recorded delivery is true of Core.
 `signals.yaml` shows the provider the berth ID and an update counter, so the provider can see when the berth changes.
 
 ## HTTP API
@@ -824,6 +825,16 @@ Response: the object bytes as `application/octet-stream`, with the object's
 etag in the `ETag` header.
 
 Errors: `404` if peer not found or file not found.
+
+---
+
+**`GET /manager/peer_sender_key_distribution?teammate_id=<hex>&sender_device_key_id=<hex>`** —
+Manager sessions only.
+Return `{ "distribution_payload": "..." }`, the sender-key distribution that the named device of the teammate left for this session's own device, read from the teammate's Core storage.
+The Hub builds the artifact path itself; it does not judge the distribution.
+The Manager uses this after a `sender_key_unavailable` read, to receive a distribution that may introduce a device it does not yet trust.
+
+Errors: `404` if no distribution is stored; `409` `peer_storage_unknown` if the teammate has no known Core route.
 
 ---
 

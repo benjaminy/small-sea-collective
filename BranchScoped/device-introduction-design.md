@@ -1,10 +1,13 @@
 # Introducing a new device to a teammate who missed its link
 
-**Status (December 1):** step 3 and step 4 are implemented in the Manager.
-Each distribution carries the sender's Constitution events inside its encryption, and `receive_sender_key_distribution(..., accept_introduction=True)` checks and projects them before trusting the sender.
-`packages/small-sea-manager/tests/test_device_introduction.py` covers the scoped case and the removal case without a Hub.
-Not yet built: the hint from a failed Core read (step 1), fetching the artifact (step 2), and the retry (step 5).
-The open question from the list below is still which Hub endpoint the Manager reads the artifact through.
+**Status (December 1):** implemented, and the `bob-offline` run of `Experiments/real_providers/test_two_people.py` passes with Alice's first device offline when Bob returns.
+Decisions made while building it:
+the events travel inside the distribution's encryption;
+the receiver accepts the sender only if its anchored authority view names the expected teammate, and only that teammate, as the owner;
+distributions live in the team's Core berth whichever session handles them;
+the Manager reads one through a Manager-only endpoint that takes the teammate and sender device, and checks the device and chain before writing anything.
+Micro tests: `packages/small-sea-manager/tests/test_device_introduction.py` and `packages/small-sea-hub/tests/test_runtime_watch.py`.
+Not addressed: caching hints that lead nowhere, and a distribution path that names the chain, so a sender's older chain stays reachable after it rotates.
 
 ## The problem
 

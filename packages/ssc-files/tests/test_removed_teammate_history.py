@@ -63,7 +63,8 @@ def test_files_history_survives_teammate_removal(playground_dir, minio_server_ge
     distribution = Provisioning.redistribute_sender_key(root, env["bob_hex"], "ProjectX")
     assert len(distribution["artifacts"]) == 1, distribution
     Provisioning.receive_sender_key_distribution(
-        root, env["alice_hex"], "ProjectX", distribution["artifacts"][0]["distribution_payload"])
+        root, env["alice_hex"], "ProjectX", distribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=Provisioning._team_row(root, env["bob_hex"], "ProjectX")[1])
     # Bob signs and publishes a Files commit.
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
     bob_login = anyio.run(functools.partial(sync.login_team, bob_files_root, "ProjectX", env["bob_hex"], _http_client=http, pin_reader=lambda _: ""))

@@ -3780,18 +3780,14 @@ def get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, tea
     engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
-            return _current_member_device_keys(conn, root_dir, participant_hex, team_id)
+            keys = resolve_trusted_device_keys_by_teammate(
+                _load_team_certificates(conn, team_id), team_id,
+            )
+            statuses = _removal_statuses(conn, root_dir, participant_hex, team_id)
+            return {teammate: public_keys for teammate, public_keys in keys.items()
+                    if statuses.get(teammate) != "removed"}
     finally:
         engine.dispose()
-
-
-def _current_member_device_keys(conn, root_dir, participant_hex, team_id):
-    keys = resolve_trusted_device_keys_by_teammate(
-        _load_team_certificates(conn, team_id), team_id,
-    )
-    statuses = _removal_statuses(conn, root_dir, participant_hex, team_id)
-    return {teammate: public_keys for teammate, public_keys in keys.items()
-            if statuses.get(teammate) != "removed"}
 
 
 def _team_sync_dir(root_dir, participant_hex, team_name) -> pathlib.Path:
@@ -4710,11 +4706,14 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
 
 
 def receive_sender_key_distribution(
-    root_dir, participant_hex, team_name, distribution_payload, *, accept_introduction=False,
+    root_dir, participant_hex, team_name, distribution_payload, *,
+    expected_teammate_id: bytes, accept_introduction=False,
 ):
     """Install the sender key in a distribution addressed to this device.
 
-    The sender must be a trusted device of a current team member. With
+    Under the authority view rooted at this device's adopted anchor, with
+    effective removals applied, the sender must be a device of
+    `expected_teammate_id` and of no other teammate. With
     `accept_introduction`, a sender this device has not yet learned of is
     accepted if the Constitution events in the distribution make it one; the
     events are then stored in Core. Only the Manager passes it, since the Hub
@@ -4759,15 +4758,19 @@ def receive_sender_key_distribution(
 
     # Certificate history keeps a removed teammate's devices, and a retired
     # signed prekey can still decrypt a distribution sent before the removal,
-    # so check current membership, not just certificates. A device this one
+    # so check the anchored view, which applies removals. A device this one
     # has not yet learned of is checked again below, after its introduction.
-    sender_is_known = sender_team_device_public_key in {
-        public_key
-        for public_keys in get_current_recipient_device_keys_by_teammate(
-            root_dir, participant_hex, team_name
-        ).values()
-        for public_key in public_keys
-    }
+    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
+    try:
+        with engine.connect() as conn:
+            owners = _anchored_owners(
+                conn, root_dir, participant_hex, team_id, sender_team_device_public_key,
+            )
+    finally:
+        engine.dispose()
+    if owners and owners != {expected_teammate_id}:
+        raise _sender_not_expected_device()
+    sender_is_known = bool(owners)
 
     prekey_state = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
     if prekey_state is None:
@@ -4812,11 +4815,15 @@ def receive_sender_key_distribution(
         raise ValueError("Distribution payload group does not match local team")
     if not sender_is_known:
         if not accept_introduction:
-            raise ValueError("Distribution payload signer is not a current team member's trusted device")
+            raise _sender_not_expected_device()
         _accept_device_introduction(
-            root_dir, participant_hex, team_name, team_id,
+            root_dir, participant_hex, team_name, team_id, expected_teammate_id,
             sender_team_device_public_key, contents["constitution_events"],
         )
+    elif accept_introduction:
+        # An earlier introduction may have stored its events but failed to
+        # record them in Git; record them before installing the key.
+        _record_uncommitted_core_database(root_dir, participant_hex, team_name)
     receiver_record = receiver_record_from_distribution(distribution)
     db_path = device_local_db_path(root_dir, participant_hex)
     conn = sqlite3.connect(db_path)
@@ -4835,16 +4842,45 @@ def receive_sender_key_distribution(
     }
 
 
+def _sender_not_expected_device():
+    return ValueError("Distribution payload signer is not a device of the expected current teammate")
+
+
+def _anchored_owners(conn, root_dir, participant_hex, team_id, public_key) -> set[bytes]:
+    """The teammates whose devices include this key, in the view rooted at the adopted anchor.
+
+    The view applies effective removals. Without an adopted anchor, or with an
+    ambiguous Core berth, no teammate owns the key.
+    """
+    try:
+        anchor = _adopted_anchor_or_pause(root_dir, participant_hex, team_id)
+        view = _load_transitional_view(conn, team_id, anchor)
+    except (berth_authority.MissingAuthorityAnchor, AmbiguousCoreBerthError):
+        return set()
+    return {teammate for teammate, keys in view.trusted_keys.items() if public_key in keys}
+
+
+def _record_uncommitted_core_database(root_dir, participant_hex, team_name) -> None:
+    team_sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
+    repo = core_signed_repo(
+        root_dir, participant_hex, team_name, _Repo(team_sync_dir / ".git", team_sync_dir),
+    )
+    if repo.work_tree_paths_differ_from_head(["core.db"]):
+        repo.stage(["core.db"])
+        repo.commit("Record uncommitted Core database")
+
+
 def _accept_device_introduction(
-    root_dir, participant_hex, team_name, team_id, sender_public_key, encoded_events,
+    root_dir, participant_hex, team_name, team_id, expected_teammate_id,
+    sender_public_key, encoded_events,
 ):
-    """Store a distribution's Constitution events if they make its sender a current member's device.
+    """Store a distribution's Constitution events if they make its sender a device of the expected teammate.
 
     The events are checked and projected exactly as Core integration would.
-    Unless the sender is then a trusted device of a current team member,
-    nothing is stored.
+    Unless the anchored view then names the expected teammate, and only that
+    teammate, as the sender's owner, nothing is stored.
     """
-    refused = ValueError("Distribution payload signer is not a current team member's trusted device")
+    refused = _sender_not_expected_device()
     try:
         events = [decode_event(bytes.fromhex(encoded)) for encoded in encoded_events]
         for event in events:
@@ -4865,8 +4901,8 @@ def _accept_device_introduction(
                         changed = changed or status != "already_present"
                 except (EventInvalidError, EventConflictError, ProjectionError) as exc:
                     raise refused from exc
-                current_keys = _current_member_device_keys(conn, root_dir, participant_hex, team_id)
-                if not any(sender_public_key in keys for keys in current_keys.values()):
+                owners = _anchored_owners(conn, root_dir, participant_hex, team_id, sender_public_key)
+                if owners != {expected_teammate_id}:
                     raise refused
                 if not changed:
                     return

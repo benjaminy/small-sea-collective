@@ -173,6 +173,13 @@ def _bootstrap_remote_teammate_installation(workspace: pathlib.Path):
 
     bob_team_id, bob_self_teammate_id = _team_row(bob_root, bob_hex, "ProjectX")
     assert bob_team_id == team_id
+    # Admission would have Bob adopt Alice's anchor; receiving a sender key
+    # checks the sender against the view rooted there.
+    provisioning._record_authority_anchor(
+        bob_root, bob_hex, team_id,
+        provisioning.get_authority_anchor(alice_root, alice_hex, team_id)["anchor_public_key"],
+        adopted_via="invitation-acceptance", evidence_ref="test-fixture", enrollment_completed=True,
+    )
     assert bob_self_teammate_id == bob_teammate_id
 
     bob_team_keys = provisioning._generate_initial_team_device_key(bob_root, bob_hex, team_id)
@@ -331,6 +338,7 @@ def test_rotate_and_redistribute_round_trip_cross_teammate(playground_dir):
         state["bob_hex"],
         "ProjectX",
         redistribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=state["alice_teammate_id"],
     )
 
     bob_peer_for_alice = load_peer_sender_key(

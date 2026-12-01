@@ -33,7 +33,7 @@ from cod_sync.verify import SshCommitVerifier, VerificationUnavailableError
 from cod_sync.work_context import WorkContextError, context_from_commit
 from small_sea_hub.cloud_errors import CloudStorageRequiredExn
 from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
-                                  PublicationPendingExn)
+                                  PublicationPendingExn, SenderKeyUnavailableExn)
 from small_sea_hub.config import Settings
 
 _templates = Jinja2Templates(directory=str(pathlib.Path(__file__).parent / "templates"))
@@ -363,6 +363,7 @@ async def _process_runtime_inbox_from_teammate(
                 participant_hex,
                 team_name,
                 distribution_payload,
+                expected_teammate_id=teammate_id,
             )
         except Exception as exc:
             app.state.logger.warning(
@@ -1178,6 +1179,18 @@ def _publication_failure_response(
     Anything else is 502: the provider handed back something this object's
     publication contract rejects.
     """
+    if isinstance(exn, SenderKeyUnavailableExn):
+        # An unauthenticated hint, so the Manager can look for the missing
+        # distribution without parsing the detail text.
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": exn.error_code,
+                "detail": str(exn),
+                "sender_device_key_id": exn.sender_device_key_id.hex(),
+                "sender_chain_id": exn.sender_chain_id.hex(),
+            },
+        )
     if isinstance(exn, PublicationPendingExn):
         return JSONResponse(
             status_code=409,
@@ -1367,6 +1380,45 @@ async def download_peer_cloud_file(
     if not ok:
         return _download_failure_response(path, etag)
     return _object_response(data, etag)
+
+
+@app.get("/manager/peer_sender_key_distribution")
+async def download_peer_sender_key_distribution(
+    teammate_id: str,
+    sender_device_key_id: str,
+    session_hex: str = Depends(_require_manager_session_hex),
+):
+    """Fetch the sender-key distribution one teammate device left for this device.
+
+    The Hub builds the path from the session's own device and the named
+    sender, and reads it from the teammate's Core storage. It does not judge
+    the distribution; the Manager does.
+    """
+    try:
+        bytes.fromhex(teammate_id)
+        sender = bytes.fromhex(sender_device_key_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="IDs must be hex")
+    small_sea = app.state.backend
+    ss_session = small_sea._lookup_session(session_hex)
+    _private, own_public_key = Provisioning.get_current_team_device_key(
+        small_sea.root_dir, ss_session.participant_id.hex(), ss_session.team_name
+    )
+    path = Provisioning.runtime_redistribution_artifact_path(
+        Provisioning.key_id_from_public(own_public_key), sender
+    )
+    try:
+        ok, data, etag = await _in_thread(
+            small_sea.download_runtime_artifact_from_peer, session_hex, teammate_id, path
+        )
+    except SmallSeaNotFoundExn as exn:
+        return JSONResponse(
+            status_code=409,
+            content={"error": "peer_storage_unknown", "detail": str(exn)},
+        )
+    if not ok:
+        return _download_failure_response(path, etag)
+    return {"distribution_payload": data.decode("utf-8")}
 
 
 @app.get("/cloud_proxy")

@@ -40,7 +40,8 @@ def artifact(pair):
 
 
 def receive(pair, payload):
-    return p.receive_sender_key_distribution(pair['bob_root'], pair['bob_hex'], 'ProjectX', payload)
+    return p.receive_sender_key_distribution(pair['bob_root'], pair['bob_hex'], 'ProjectX', payload,
+                                             expected_teammate_id=pair['alice_teammate_id'])
 
 
 def test_two_distributions_from_unchanged_bundle_are_both_received(pair):

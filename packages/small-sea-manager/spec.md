@@ -1716,10 +1716,14 @@ Recovering would mean building a new distribution from the recipient's newer bun
 
 Inside its encryption, each distribution carries every Constitution event the sender holds, so it can introduce a device its recipient has not yet learned of, such as one linked while the recipient was offline.
 The receiver uses those events only when called with `accept_introduction`, which only the Manager passes; the Hub does not write Constitution events.
-It then checks and projects them as Core integration would, and accepts the distribution only if the events make the sender a trusted device of a current team member.
-Otherwise it stores none of them, so an introduction cannot undo a removal the receiver already holds.
-When the events are new, the receiver commits them to its Core.
-Nothing yet calls the receiver this way: the Manager does not yet learn which device's distribution to fetch when a Core read fails for a missing sender key.
+It then checks and projects them as Core integration would, and accepts the distribution only if, in the authority view rooted at the receiver's adopted anchor with removals applied, the sender is a device of the expected teammate and of no other.
+Every receive applies that same check, introduction or not.
+Otherwise it stores none of the events, so an introduction cannot undo a removal the receiver already holds.
+When the events are new, the receiver commits them to its Core; if that Git commit fails, the next receive with `accept_introduction` records the uncommitted `core.db` first.
+`fetch_teammate_core` uses this when a read fails with `sender_key_unavailable`.
+The Hub's 409 names the device and chain from the bytes' unauthenticated sender header.
+The Manager fetches that device's distribution through `/manager/peer_sender_key_distribution`, checks that it names the same device and chain, receives it, records the receipt, and reads once more.
+If the stored distribution is for a different chain, such as a newer one after the sender rotated, nothing is received and the fetch stays pending.
 Rotation happens only when the device removes a teammate; a periodic rotation schedule is not yet set.
 
 ---

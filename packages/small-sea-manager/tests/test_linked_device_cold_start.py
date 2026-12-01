@@ -154,6 +154,7 @@ def test_sibling_device_materializes_discovered_team_through_bootstrap(
     assert len(redistribution["artifacts"]) == 1
     Provisioning.receive_sender_key_distribution(
         root_a, alice_hex, TEAM, redistribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=Provisioning._team_row(root_a, alice_hex, TEAM)[1],
     )
     b_sender = load_team_sender_key(device_local_db_path(root_b, alice_hex), team_id)
     assert load_peer_sender_key(

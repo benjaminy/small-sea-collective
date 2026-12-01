@@ -170,7 +170,8 @@ async def _setup_two_teammate_team(root, minio_server_gen, hub_gen):
     # Alice needs Bob's sender key and the location of Bob's bucket.
     distribution = Provisioning.redistribute_sender_key(roots["Bob"], hexes["Bob"], TEAM)
     Provisioning.receive_sender_key_distribution(
-        roots["Alice"], hexes["Alice"], TEAM, distribution["artifacts"][0]["distribution_payload"])
+        roots["Alice"], hexes["Alice"], TEAM, distribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=bytes.fromhex(bob_teammate_id))
     bob_core = _open_session(http["Bob"], "Bob", app_name=_CORE_APP)
     await _publish_core(http["Bob"], bob_core, roots["Bob"], hexes["Bob"], managers["Bob"])
     await managers["Alice"].fetch_teammate_core(TEAM, bob_teammate_id)

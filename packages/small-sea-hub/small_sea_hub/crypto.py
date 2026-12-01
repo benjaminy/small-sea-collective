@@ -41,10 +41,16 @@ class SenderKeyUnavailableExn(PublicationPendingExn):
     """The device holds no sender key for the peer device that wrote a payload.
 
     Sender-key delivery is a separate exchange that may simply not have
-    arrived yet.
+    arrived yet. The device and chain come from the payload's unauthenticated
+    sender header: a hint for finding the distribution, nothing more.
     """
 
     error_code = "sender_key_unavailable"
+
+    def __init__(self, detail, *, sender_device_key_id: bytes, sender_chain_id: bytes):
+        super().__init__(detail)
+        self.sender_device_key_id = sender_device_key_id
+        self.sender_chain_id = sender_chain_id
 
 
 class EpochKeyUnavailableExn(PublicationPendingExn):
@@ -370,7 +376,9 @@ def decrypt_group_payload(
     if sender_key is None:
         raise SenderKeyUnavailableExn(
             f"Missing sender key for device key {message.sender_device_key_id.hex()} "
-            f"and chain {message.sender_chain_id.hex()}"
+            f"and chain {message.sender_chain_id.hex()}",
+            sender_device_key_id=message.sender_device_key_id,
+            sender_chain_id=message.sender_chain_id,
         )
     try:
         next_sender_key, plaintext = group_decrypt(message, sender_key, expected_context)

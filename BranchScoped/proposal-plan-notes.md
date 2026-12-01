@@ -167,6 +167,9 @@ Candidates, all compatible with ciphertext-only storage:
   Both of Alice's devices write her Core to one bucket, so the laptop's push replaced the newest link with one under its own sender key.
   Bob's Hub reads sender keys only from devices he trusts, and he could learn to trust the laptop only from that Core.
   So Bob cannot recover through the current discovery path; the experiment records this as a strict expected failure.
+  **Update (December 1):** device introductions fix this, and the `bob-offline` run now passes with Alice's first device offline when Bob returns.
+  The failed read names the laptop; Bob's Manager fetches the laptop's distribution, whose Constitution events introduce it, and reads again.
+  See `BranchScoped/device-introduction-design.md`.
 - **A later Core push from Alice's first device does not restore Bob's access** (local MinIO, December 1; probe in `Scratch/republish_probe/`, which Git ignores).
   The first device met three obstacles in turn:
   1. It could not read the bucket's newest link either, because its Hub rejected the laptop's distribution: "Distribution payload consumed an unavailable one-time prekey".

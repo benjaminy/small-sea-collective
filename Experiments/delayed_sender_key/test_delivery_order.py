@@ -25,7 +25,8 @@ def distribute(pair):
 
 
 def receive(pair, payload):
-    return p.receive_sender_key_distribution(pair['bob_root'], pair['bob_hex'], 'ProjectX', payload)
+    return p.receive_sender_key_distribution(pair['bob_root'], pair['bob_hex'], 'ProjectX', payload,
+                                             expected_teammate_id=pair['alice_teammate_id'])
 
 
 def chains(pair, sender):

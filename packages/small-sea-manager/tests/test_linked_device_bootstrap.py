@@ -285,6 +285,7 @@ def test_linked_device_bootstrap_round_trip_same_teammate(playground_dir):
         alice_hex,
         "ProjectX",
         redistribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=provisioning._team_row(root1, alice_hex, "ProjectX")[1],
     )
 
     root1_peer_for_b = load_peer_sender_key(local_db1, team_id, root2_sender.sender_device_key_id, root2_sender.chain_id)
@@ -778,6 +779,7 @@ def test_linked_device_bootstrap_exclusion_cuts_off_peer(playground_dir):
         alice_hex,
         "ProjectX",
         redistribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=bob["teammate_id"],
     )
     alice_peer_for_bob = load_peer_sender_key(
         local_db1,

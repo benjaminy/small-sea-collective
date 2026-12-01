@@ -163,6 +163,7 @@ class SmallSeaAppBootstrapRequiredExn(SmallSeaBackendExn):
 # eligible for pruning by POST /sightings/prune-stale. The constructor
 # accepts an override for tests.
 SIGHTING_STALE_WINDOW = timedelta(days=30)
+_CORE_APP_NAME = "SmallSeaCollectiveCore"
 
 
 def _format_sighting_timestamp(dt: datetime) -> str:
@@ -1890,27 +1891,54 @@ class SmallSeaBackend:
             )
         return ok, data, etag
 
+    # Runtime-control artifacts live in the team's Core berth, whichever of
+    # the team's sessions handles them, so readers know where to look and a
+    # delivery recorded through one session is a delivery to Core.
+
+    def _core_berth_view(self, ss_session):
+        """A transient, unsaved view of a session scoped to its team's Core berth."""
+        if ss_session.app_name == _CORE_APP_NAME:
+            return ss_session
+        _team_id, app_id, berth_id = self._resolve_berth(
+            ss_session.participant_path, ss_session.team_name, _CORE_APP_NAME
+        )
+        core_view = SmallSeaSession(
+            id=ss_session.id,
+            token=ss_session.token,
+            participant_id=ss_session.participant_id,
+            team_id=ss_session.team_id,
+            team_name=ss_session.team_name,
+            app_id=app_id,
+            app_name=_CORE_APP_NAME,
+            berth_id=berth_id,
+            mode=ss_session.mode,
+            client=ss_session.client,
+        )
+        core_view.participant_path = ss_session.participant_path
+        return core_view
+
     def upload_runtime_artifact(self, session_hex, path, data, expected_etag=None):
-        """Upload a runtime-control artifact without group-layer encryption."""
-        ss_session = self._lookup_session(session_hex)
-        adapter = self._make_storage_adapter(ss_session)
+        """Upload a runtime-control artifact to Core without group-layer encryption."""
+        core_view = self._core_berth_view(self._lookup_session(session_hex))
+        adapter = self._make_storage_adapter(core_view)
         if expected_etag is not None:
             result = adapter.upload_if_match(path, data, expected_etag)
         else:
             result = adapter.upload_overwrite(path, data)
         if result[0]:
-            self._bump_signal(session_hex)
+            self._bump_berth_signal(core_view, session_hex)
         return result
 
     def download_runtime_artifact_from_cloud(self, session_hex, path):
-        """Download a raw runtime-control artifact from this session's cloud location."""
-        ss_session = self._lookup_session(session_hex)
-        adapter = self._make_storage_adapter(ss_session)
+        """Download a raw runtime-control artifact from this team's own Core location."""
+        core_view = self._core_berth_view(self._lookup_session(session_hex))
+        adapter = self._make_storage_adapter(core_view)
         return adapter.download(path)
 
     def download_runtime_artifact_from_peer(self, session_hex, teammate_id_hex, path):
-        """Download a raw runtime-control artifact from a peer cloud location."""
-        return self._download_peer_file(session_hex, teammate_id_hex, path)
+        """Download a raw runtime-control artifact from a teammate's Core location."""
+        core_view = self._core_berth_view(self._lookup_session(session_hex))
+        return self._download_peer_file_for(core_view, teammate_id_hex, path)
 
     def get_local_signal(self, session_hex):
         """Return (signals_dict, etag) from this session's own signals.yaml."""
@@ -1936,7 +1964,9 @@ class SmallSeaBackend:
         warning and returns — teammates will catch up on the next push.
         Over-counting (from concurrent device pushes) is acceptable.
         """
-        ss_session = self._lookup_session(session_hex)
+        return self._bump_berth_signal(self._lookup_session(session_hex), session_hex)
+
+    def _bump_berth_signal(self, ss_session, session_hex):
         berth_id_hex = ss_session.berth_id.hex()
         adapter = self._make_storage_adapter(ss_session)
 
@@ -2104,8 +2134,11 @@ class SmallSeaBackend:
 
     def _download_peer_file(self, session_hex, teammate_id_hex, path):
         """Core of download_from_peer, factored out for reuse."""
-        ss_session = self._lookup_session(session_hex)
+        return self._download_peer_file_for(
+            self._lookup_session(session_hex), teammate_id_hex, path
+        )
 
+    def _download_peer_file_for(self, ss_session, teammate_id_hex, path):
         teammate_id = bytes.fromhex(teammate_id_hex)
         conn = sqlite3.connect(self._team_db_path_for_session(ss_session))
         try:

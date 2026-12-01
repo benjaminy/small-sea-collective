@@ -4,7 +4,8 @@ Alice invites Bob; then each publishes a Files change that the other reads.
 Then Alice links a second device, which publishes a change Bob reads.
 In the bob-online run, Bob learns about the second device before it publishes;
 in the bob-offline run, Bob is away from before the link until the second
-device has published everything.
+device has published everything, and Alice's first device is offline when he
+returns, so the second device's sender-key distribution must introduce it.
 
 Without configuration, each person gets a separate local MinIO server.
 To use real providers, point SMALL_SEA_REAL_PROVIDERS at a TOML file:
@@ -57,7 +58,6 @@ import small_sea_manager.provisioning as provisioning
 from small_sea_manager.manager import TeamManager, _CORE_APP
 from ssc_files import files, sync
 from small_sea_manager.manager import create_identity_join_request, bootstrap_existing_identity
-from small_sea_manager.manager import PeerSenderKeyUnavailableError
 from test_support import (
     accept_and_export,
     acceptance_record_from_courier,
@@ -257,21 +257,9 @@ def _device_local_rows(root, participant, sql, params=()):
         return conn.execute(sql, params).fetchall()
 
 
-class LaptopCoreUnreadable(Exception):
-    """Bob's first fetch of Alice's Core lacks the laptop's sender key.
-
-    Both of Alice's devices write her Core to one bucket, so the laptop's push
-    replaced latest-link.yaml with a link under its own sender key. Bob's Hub
-    reads sender keys only from devices he trusts, and he learns to trust the
-    laptop only from that Core.
-    """
-
-
 @pytest.mark.parametrize("bob_offline", [
     pytest.param(False, id="bob-online"),
-    pytest.param(True, id="bob-offline", marks=pytest.mark.xfail(
-        strict=True, raises=LaptopCoreUnreadable,
-        reason="Bob cannot learn to trust a device whose sender key he needs to read about it")),
+    pytest.param(True, id="bob-offline"),
 ])
 def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch, bob_offline):
     report = Report(tmp_path / "report.json")
@@ -458,14 +446,12 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             with report.step("bob learns about alice's second device") as entry:
                 _private, alice2_device_public = provisioning.get_current_team_device_key(alice2_root, alice, TEAM)
                 alice2_device_key_id_hex = provisioning.key_id_from_public(alice2_device_public).hex()
-                try:
-                    anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
-                except PeerSenderKeyUnavailableError as exn:
-                    message = str(exn)
-                    if (bob_offline and message.startswith("latest-link.yaml:")
-                            and f"device key {alice2_device_key_id_hex} " in message):
-                        raise LaptopCoreUnreadable(message) from exn
-                    raise
+                # In the bob-offline run, Alice's Core ends in links under the
+                # second device's sender key, which Bob's Hub has not fetched:
+                # it fetches only from devices Bob trusts. The failed read names
+                # the device, and Bob's Manager fetches its distribution, which
+                # introduces the device, then reads again.
+                anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
                 outcomes = bob_manager.integrate_core_sources(TEAM)
                 entry["core_outcomes"] = [o["outcome"] for o in outcomes]
                 entry["second_device_key_id"] = alice2_device_key_id_hex
@@ -572,6 +558,9 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             _push_core(alice2_http, alice2_root, alice2_core, alice)
 
         if bob_offline:
+            with report.step("alice's first device goes offline"):
+                _stop(alice_process, alice_http)
+                alice_process = None
             with report.step("bob comes back"):
                 bob_process, bob_http = _start_hub(bob_root, bob_port)
                 bob_manager = TeamManager(bob_root, bob, _http_client=bob_http)
@@ -606,5 +595,6 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
         print(json.dumps(report.steps, indent=2))
         if alice2_process is not None:
             _stop(alice2_process, alice2_http)
-        _stop(alice_process, alice_http)
+        if alice_process is not None:
+            _stop(alice_process, alice_http)
         _stop(bob_process, bob_http)

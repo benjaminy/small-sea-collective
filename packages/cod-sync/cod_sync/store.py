@@ -147,10 +147,19 @@ class PeerSenderKeyUnavailableError(PublicationPendingError):
     """This device holds no sender key for the peer device that wrote the bytes.
 
     Also a retryable prerequisite: sender-key delivery is a separate exchange.
+    The device and chain IDs, when the Hub supplies them, come from the bytes'
+    unauthenticated sender header: a hint for finding the distribution.
     """
 
-    def __init__(self, detail: str):
+    def __init__(
+        self,
+        detail: str,
+        sender_device_key_id_hex: str | None = None,
+        sender_chain_id_hex: str | None = None,
+    ):
         super().__init__("sender_key_unavailable", detail)
+        self.sender_device_key_id_hex = sender_device_key_id_hex
+        self.sender_chain_id_hex = sender_chain_id_hex
 
 
 _OWNERSHIP_PREREQUISITES = frozenset({
@@ -442,11 +451,16 @@ class _HubStore:
         if resp.status_code == 403:
             return StoreAuthorizationError(f"{cloud_path}: {detail}")
         try:
-            error_code = resp.json().get("error")
+            body = resp.json()
+            error_code = body.get("error")
         except Exception:
-            error_code = None
+            body, error_code = {}, None
         if resp.status_code == 409 and error_code == "sender_key_unavailable":
-            return PeerSenderKeyUnavailableError(f"{cloud_path}: {detail}")
+            return PeerSenderKeyUnavailableError(
+                f"{cloud_path}: {detail}",
+                body.get("sender_device_key_id"),
+                body.get("sender_chain_id"),
+            )
         if resp.status_code == 409 and error_code in _OWNERSHIP_PREREQUISITES:
             return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
         if resp.status_code == 409 and error_code == "epoch_key_unavailable":

@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import httpx
@@ -357,3 +358,69 @@ def test_a_held_peer_signal_read_does_not_stall_other_requests(playground_dir, m
     status, answered_during_read = anyio.run(scenario)
     assert status == 200
     assert answered_during_read
+
+
+def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_dir, monkeypatch):
+    """A watched app session must not choose where sender-key distributions live.
+
+    Alice's Core and OtherApp berths have separate stores, and only the
+    OtherApp session is watched. The distribution still lands in Core, where
+    teammates look for it, and the delivery recorded for it is true of Core.
+    """
+    root = Path(playground_dir)
+    cloud = root / "cloud"
+    cloud.mkdir()
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    alice_hex = provisioning.create_new_participant(playground_dir, "alice")
+    provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(cloud))
+    provisioning.create_team(playground_dir, alice_hex, "ProjectX")
+    announce_core_route(root, alice_hex, "ProjectX")
+    provisioning.register_app_for_participant(root, alice_hex, "OtherApp")
+    provisioning.activate_app_for_team(root, alice_hex, "ProjectX", "OtherApp")
+    linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
+
+    stores = {}
+
+    def adapter_for(berth_id):
+        store = stores.setdefault(berth_id, {})
+
+        def upload(path, data, *_etag):
+            store[path] = data
+            return True, "etag", ""
+
+        def download(path):
+            if path not in store:
+                return False, None, SimpleNamespace(absent=True)
+            return True, store[path], "etag"
+
+        return SimpleNamespace(
+            upload_overwrite=upload, upload_if_match=upload, upload_fresh=upload, download=download,
+        )
+
+    monkeypatch.setattr(backend, "_resolve_berth_cloud_or_raise", lambda s: s.berth_id)
+    monkeypatch.setattr(backend, "_make_materialized_storage_adapter", lambda s, berth_id: adapter_for(berth_id))
+    app.state.backend = backend
+    app.state.watched_sessions = {}
+    app.state.watched_peers = {}
+    app.state.peer_counts = {}
+    app.state.peer_signal_events = {}
+    app.state.logger = backend.logger
+
+    def open_session(app_name):
+        pending, pin = backend.request_session("alice", app_name, "ProjectX", "Smoke Tests")
+        return backend.confirm_session(pending, pin).hex()
+
+    other_session = open_session("OtherApp")
+    _register_session_peers(other_session)
+    core_session = open_session("SmallSeaCollectiveCore")
+    core_berth = backend._lookup_session(core_session).berth_id
+    other_berth = backend._lookup_session(other_session).berth_id
+    assert core_berth != other_berth
+
+    anyio.run(_run_runtime_reconciliation_for_session, app, other_session)
+
+    [path] = [p for p in stores.get(core_berth, {}) if p.startswith("runtime/redistribution/")]
+    assert linked_device_key_id.hex() in path
+    assert not any(p.startswith("runtime/") for p in stores.get(other_berth, {}))
+    assert backend.download_runtime_artifact_from_cloud(core_session, path)[0]
+    assert backend.download_runtime_artifact_from_cloud(other_session, path)[0]

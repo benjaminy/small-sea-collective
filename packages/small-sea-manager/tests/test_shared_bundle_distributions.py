@@ -76,7 +76,10 @@ def _two_distributions_for_alice(root):
 
 
 def _receive(root, alice, artifact):
-    return provisioning.receive_sender_key_distribution(root, alice, "ProjectX", artifact["distribution_payload"])
+    return provisioning.receive_sender_key_distribution(
+        root, alice, "ProjectX", artifact["distribution_payload"],
+        expected_teammate_id=_sender_teammate_id(root, alice, artifact),
+    )
 
 
 def _peer_sender_keys(root, alice):
@@ -154,7 +157,7 @@ def test_a_delayed_distribution_from_a_removed_teammate_is_refused(playground_di
     # Bob's distribution for the grace period.
     provisioning.remove_teammate(root, alice, "ProjectX", _sender_teammate_id(root, alice, first))
 
-    with pytest.raises(ValueError, match="not a current team member"):
+    with pytest.raises(ValueError, match="not a device of the expected current teammate"):
         _receive(root, alice, first)
     held = {row[2].hex() for row in _peer_sender_keys(root, alice)}
     assert first["sender_device_key_id_hex"] not in held

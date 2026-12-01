@@ -279,7 +279,8 @@ def test_delivered_sender_key_cannot_read_a_link_published_before_it(teams):
     (artifact,) = report["redistribution_artifacts"]
 
     Provisioning.receive_sender_key_distribution(
-        root, teams["alice_hex"], _ALICE_TEAM, artifact["distribution_payload"]
+        root, teams["alice_hex"], _ALICE_TEAM, artifact["distribution_payload"],
+        expected_teammate_id=bytes.fromhex(bob_id),
     )
     with pytest.raises(CoreFetchRemoteError, match="No skipped key for iteration"):
         anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)

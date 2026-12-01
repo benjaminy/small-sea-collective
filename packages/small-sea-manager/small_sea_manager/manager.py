@@ -7,6 +7,7 @@ from typing import Literal, Optional
 
 import anyio
 import httpx
+from cryptography.exceptions import InvalidSignature, InvalidTag
 
 from cod_sync.protocol import CodSync as _AsyncCodSync
 from cod_sync.async_repo import Repo as _AsyncRepo
@@ -143,7 +144,16 @@ class CorePublicationMissingError(CoreFetchError):
 
 
 class PeerSenderKeyUnavailableError(CoreFetchError):
-    """This device cannot yet decrypt the teammate's published bytes."""
+    """This device cannot yet decrypt the teammate's published bytes.
+
+    The device and chain IDs, when present, are the Hub's unauthenticated
+    hint at whose sender key is missing.
+    """
+
+    def __init__(self, detail, sender_device_key_id_hex=None, sender_chain_id_hex=None):
+        super().__init__(detail)
+        self.sender_device_key_id_hex = sender_device_key_id_hex
+        self.sender_chain_id_hex = sender_chain_id_hex
 
 
 class PeerStorageUnknownError(CoreFetchError):
@@ -1923,7 +1933,60 @@ class TeamManager:
             raise TeammateNotFoundError(
                 f"team {team_name!r} has no teammate {teammate_id}"
             )
+        try:
+            return await self._fetch_teammate_core_once(team_name, teammate_id)
+        except PeerSenderKeyUnavailableError as exc:
+            # One attempt per fetch: if the hinted distribution cannot be
+            # received, the fetch stays pending.
+            if not await self._receive_hinted_distribution(team_name, teammate_id, exc):
+                raise
+        return await self._fetch_teammate_core_once(team_name, teammate_id)
 
+    async def _receive_hinted_distribution(self, team_name, teammate_id, exc) -> bool:
+        """Try to receive the sender key a failed Core read named; True if it was installed.
+
+        The teammate's device may be one this device has not yet learned of,
+        such as a device linked while this one was offline. Its distribution
+        then introduces it, and is accepted only if this device's anchored
+        authority view makes the sender a device of this teammate.
+        """
+        device_hex, chain_hex = exc.sender_device_key_id_hex, exc.sender_chain_id_hex
+        if not device_hex or not chain_hex:
+            return False
+        try:
+            async with self._hub_http() as http:
+                session = await self._hub_session(http, team_name)
+                payload = await session.peer_sender_key_distribution(teammate_id, device_hex)
+        except (SmallSeaHubUnavailable, SmallSeaError):
+            return False
+        if payload is None:
+            return False
+        try:
+            # Checked before any trust or key write. The receive below
+            # verifies that the sender signed these same IDs.
+            metadata = provisioning.peek_redistribution_payload_metadata(payload)
+            if (metadata["sender_device_key_id_hex"], metadata["sender_chain_id_hex"]) != (device_hex, chain_hex):
+                # Likely a newer chain from the same device; the bytes that
+                # failed need the older one.
+                return False
+            received = provisioning.receive_sender_key_distribution(
+                self.root_dir, self.participant_hex, team_name, payload,
+                expected_teammate_id=bytes.fromhex(teammate_id), accept_introduction=True,
+            )
+        except (ValueError, KeyError, TypeError, InvalidTag, InvalidSignature) as err:
+            _LOG.warning("Hinted sender-key distribution was not accepted: %s", err)
+            return False
+        provisioning.mark_redistribution_receipt(
+            self.root_dir,
+            self.participant_hex,
+            team_id=bytes.fromhex(received["team_id_hex"]),
+            sender_device_key_id=bytes.fromhex(received["sender_device_key_id_hex"]),
+            sender_chain_id=bytes.fromhex(received["sender_chain_id_hex"]),
+            target_device_key_id=bytes.fromhex(received["target_device_key_id_hex"]),
+        )
+        return True
+
+    async def _fetch_teammate_core_once(self, team_name, teammate_id) -> TeammateCoreFetchResult:
         repo_dir = self._team_repo_dir(team_name)
         repo = _AsyncRepo(repo_dir / ".git", repo_dir)
         latest_ref = core_peer_latest_ref(teammate_id)
@@ -1953,7 +2016,9 @@ class TeamManager:
         except _StorePeerStorageUnknownError as exc:
             raise PeerStorageUnknownError(str(exc)) from exc
         except _StorePeerSenderKeyUnavailableError as exc:
-            raise PeerSenderKeyUnavailableError(str(exc)) from exc
+            raise PeerSenderKeyUnavailableError(
+                str(exc), exc.sender_device_key_id_hex, exc.sender_chain_id_hex
+            ) from exc
         except _StorePublicationPendingError as exc:
             raise CorePublicationPendingError(exc.reason, str(exc)) from exc
         except _StoreError as exc:

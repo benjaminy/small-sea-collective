@@ -265,6 +265,23 @@ class SmallSeaSession:
         """Manager sessions only: set up storage for another berth of this team."""
         await self._post(f"/manager/berths/{berth_id_hex}/cloud/setup", {})
 
+    async def peer_sender_key_distribution(
+        self, teammate_id_hex: str, sender_device_key_id_hex: str
+    ) -> str | None:
+        """Manager sessions only: the distribution a teammate device left for this device, or None."""
+        try:
+            result = await self._send(
+                "GET",
+                "/manager/peer_sender_key_distribution",
+                params={
+                    "teammate_id": teammate_id_hex,
+                    "sender_device_key_id": sender_device_key_id_hex,
+                },
+            )
+        except SmallSeaNotFound:
+            return None
+        return result["distribution_payload"]
+
     async def session_info(self) -> dict:
         """Return metadata for this session: participant_hex, team_name, app_name, berth_id, client."""
         return await self._get("/session/info")
