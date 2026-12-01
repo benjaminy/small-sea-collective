@@ -155,7 +155,11 @@ Candidates, all compatible with ciphertext-only storage:
   That run set up Alice's Core berth by hand, because nothing else ran explicit setup for the team creator's Core.
   Now the experiment calls `reconcile_team_route` after `create_team`, which sets up storage before the first announcement (see the design note).
   That flow also passed on R2 (same account, November 30), with invitations requiring a ready route.
-  Not yet tried: ntfy, two separate accounts, or a second provider.
+- **ntfy.sh works between the two Hubs** (same R2 run setup, both Hubs on `https://ntfy.sh`, November 30).
+  Bob's Hub logged `ntfy push received` within 30 seconds of Alice's Files push, with polling set to once an hour.
+  The run checks only that the push arrived and started a watcher pass; Bob's read of Alice's change is a separate step.
+  Both Hubs used one ntfy server, so how teammates agree on a server is still open.
+  Not yet tried: two separate accounts, or a second provider.
 - **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
   1. A device uploads a new head with a plain write; the head records the head it replaced.
   2. It lists the head's versions.
