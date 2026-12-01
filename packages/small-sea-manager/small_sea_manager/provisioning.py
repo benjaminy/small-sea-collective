@@ -3810,9 +3810,13 @@ def _insert_teammate_berth_storage_announcement(
         berth_id,
         team_id=team_id,
     )
+    # Reuse only this device's own row: route readiness and the Hub's
+    # own-storage check both need an announcement this device signed, so a
+    # sibling device's row for the same storage does not count.
     if (
         selected.status == "announced"
         and selected.transport is not None
+        and selected.signer_key_id == signer_key_id
         and selected.transport.protocol == protocol
         and selected.transport.url == url
         and selected.transport.location == location
