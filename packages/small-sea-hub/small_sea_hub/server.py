@@ -1512,7 +1512,7 @@ async def get_peer_signal(
     if_none_match: Optional[str] = Header(default=None),
 ):
     small_sea = app.state.backend
-    signals, etag = small_sea.get_peer_signal(session_hex, teammate_id)
+    signals, etag = await _in_thread(small_sea.get_peer_signal, session_hex, teammate_id)
     if signals is None:
         raise HTTPException(status_code=404, detail="No signal file found for peer")
     if if_none_match and etag == if_none_match:

@@ -242,8 +242,12 @@ def _wait_until(probe, timeout=30):
         time.sleep(0.5)
 
 
-def _wait_for_ntfy_push(root, before):
-    return _wait_until(lambda: _hub_log_lines(root, NTFY_PUSH_LINE)[before:])
+def _ntfy_push_line(berth_id_hex):
+    return f"{NTFY_PUSH_LINE} on ss-{berth_id_hex}"
+
+
+def _wait_for_ntfy_push(root, berth_id_hex, before):
+    return _wait_until(lambda: _hub_log_lines(root, _ntfy_push_line(berth_id_hex))[before:])
 
 
 def _selected_route_id(root, participant, teammate_id, berth_id):
@@ -352,8 +356,6 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
         files.init_files(alice_files, alice)
         files.init_files(bob_files, bob)
 
-        bob_pushes_before = len(_hub_log_lines(bob_root, NTFY_PUSH_LINE))
-
         with report.step("alice publishes a Files change"):
             monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "alice-files.toml"))
             alice_login = anyio.run(functools.partial(sync.login_team, alice_files, TEAM, alice, _http_client=alice_http, pin_reader=lambda _: ""))
@@ -365,10 +367,13 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             (alice_checkout / "alice.txt").write_text(from_alice)
             files.publish(alice_files, alice, alice_context, "docs", alice_checkout,
                           message="alice's note", signer=alice_signer)
+            # Counted just before the push, and only on the Files berth's topic,
+            # so an earlier push, such as a Core change, doesn't count.
+            bob_pushes_before = len(_hub_log_lines(bob_root, _ntfy_push_line(alice_berth)))
             anyio.run(functools.partial(sync.push_via_hub, alice_files, alice, TEAM, "docs", _http_client=alice_http))
 
         with report.step("bob's Hub hears alice's push through ntfy") as entry:
-            entry["log_lines"] = _wait_for_ntfy_push(bob_root, bob_pushes_before)
+            entry["log_lines"] = _wait_for_ntfy_push(bob_root, alice_berth, bob_pushes_before)
             assert entry["log_lines"], "no ntfy push reached Bob's Hub"
 
         with report.step("bob reads alice's change"):

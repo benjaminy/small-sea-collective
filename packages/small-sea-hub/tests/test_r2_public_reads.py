@@ -223,22 +223,26 @@ def test_a_reader_gives_up_on_a_read_url_that_keeps_refusing(r2_env, fake_clock)
     assert route.call_count == SmallSea.READ_URL_REFUSAL_RETRY_SECONDS + 1
 
 
-@pytest.mark.parametrize("route, method, params", [
+_REFUSED_READ = (False, None, provider_failure("refused"))
+
+
+@pytest.mark.parametrize("route, method, params, result", [
     ("/cloud_proxy", "proxy_cloud_file", {
         "protocol": "r2", "url": ENDPOINT, "bucket": "ss-bucket", "path": "latest-link.yaml",
         "read_url": "https://pub-abc.r2.dev",
-    }),
-    ("/bootstrap/cloud_file", "bootstrap_cloud_file", {"path": "latest-link.yaml"}),
-    ("/peer_cloud_file", "_download_peer_file", {"teammate_id": "ab" * 16, "path": "latest-link.yaml"}),
+    }, _REFUSED_READ),
+    ("/bootstrap/cloud_file", "bootstrap_cloud_file", {"path": "latest-link.yaml"}, _REFUSED_READ),
+    ("/peer_cloud_file", "_download_peer_file", {"teammate_id": "ab" * 16, "path": "latest-link.yaml"}, _REFUSED_READ),
+    ("/peer_signal", "get_peer_signal", {"teammate_id": "ab" * 16}, (None, None)),
 ])
-def test_a_read_that_keeps_retrying_does_not_stall_other_requests(r2_env, monkeypatch, route, method, params):
+def test_a_read_that_keeps_retrying_does_not_stall_other_requests(r2_env, monkeypatch, route, method, params, result):
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
 
     def slow_read(*_args, **_kwargs):
         started.set()
         release.wait(10)
         finished.set()
-        return False, None, provider_failure("refused")
+        return result
 
     monkeypatch.setattr(r2_env["backend"], method, slow_read)
     monkeypatch.setitem(
