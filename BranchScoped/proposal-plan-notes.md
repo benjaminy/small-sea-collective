@@ -160,6 +160,14 @@ Candidates, all compatible with ciphertext-only storage:
   The run checks only that the push arrived and started a watcher pass; Bob's read of Alice's change is a separate step.
   Both Hubs used one ntfy server, so how teammates agree on a server is still open.
   Not yet tried: two separate accounts, or a second provider.
+- **Alice's second device works only if Bob is online while it joins** (local MinIO, December 1).
+  In the `bob-online` run, Bob integrates Alice's Core after her first device signs the laptop's link and before the laptop publishes; he then reads the laptop's Files change.
+  In the `bob-offline` run, Bob is away from before the link until the laptop has published Core and Files.
+  His first fetch of Alice's Core then fails: `latest-link.yaml` lacks the laptop's sender key.
+  Both of Alice's devices write her Core to one bucket, so the laptop's push replaced the newest link with one under its own sender key.
+  Bob's Hub reads sender keys only from devices he trusts, and he could learn to trust the laptop only from that Core.
+  So Bob cannot recover through the current discovery path; the experiment records this as a strict expected failure.
+  Not tested: whether a later push from Alice's first device restores Bob's access.
 - **Sketch for providers without conditional writes (deferred):** rely on versioning, then detect.
   1. A device uploads a new head with a plain write; the head records the head it replaced.
   2. It lists the head's versions.
