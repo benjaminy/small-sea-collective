@@ -1704,9 +1704,15 @@ There is one row per device, so an invalid or older copy must not displace a usa
 A bundle carries no one-time prekeys.
 Sender-key distributions use X3DH with the signed prekey alone, so any number of senders, including devices linked while the recipient was offline, can build distributions from one published bundle, and the recipient accepts all of them in any order.
 Each distribution names the signed prekey it used, and its sender's team-device signature covers that name.
-When a device rotates its signed prekey, it keeps the previous private key for 30 days (`REDISTRIBUTION_SIGNED_PREKEY_GRACE`), so distributions built from the older bundle still decrypt; after that it deletes the key and refuses them.
-The cost is weaker forward secrecy: a distribution can be decrypted by whoever later obtains the signed prekey it used, until the device deletes that key.
+When a device rotates its signed prekey, it keeps the previous private key for 30 days (`REDISTRIBUTION_SIGNED_PREKEY_GRACE`), so distributions built from the older bundle still decrypt; after that it refuses them.
+The device deletes expired keys whenever it receives a distribution, rotates, or runs runtime reconciliation; a device that does none of these keeps them until it next does.
+The cost is weaker forward secrecy: a distribution can be decrypted by whoever later obtains both the recipient's X3DH identity private key and the signed prekey it used, until the device deletes that signed prekey.
+A device compromise exposes both, so the deletion still matters.
 A replayed distribution installs nothing, because a chain already held keeps its position.
+The receiver installs a chain only from a device of a current team member.
+Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a distribution that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
+If a distribution expires unreceived, the sender does not try again: its delivery record, made at upload, still matches the chain and target, and nothing yet clears it.
+Recovering would mean building a new distribution from the recipient's newer bundle, starting at the chain position the recipient originally needed.
 Rotation happens only when the device removes a teammate; a periodic rotation schedule is not yet set.
 
 ---

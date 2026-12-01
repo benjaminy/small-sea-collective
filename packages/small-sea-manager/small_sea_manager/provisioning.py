@@ -705,12 +705,17 @@ def _prune_retired_redistribution_signed_prekeys(conn, team_id: bytes) -> None:
 def _redistribution_signed_prekey_pair(
     root_dir, participant_hex: str, team_id: bytes, prekey_id: bytes,
 ) -> tuple[bytes, bytes] | None:
-    """This signed prekey's (public, private) keys, if it is current or retired within the grace period."""
+    """This signed prekey's (public, private) keys, if it is current or retired within the grace period.
+
+    Every lookup deletes expired retired keys, including lookups of the current key.
+    """
+    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
+        _prune_retired_redistribution_signed_prekeys(conn, team_id)
+        conn.commit()
     state_row = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
     if state_row is not None and state_row["signed_prekey_id"] == prekey_id:
         return state_row["signed_prekey_public_key"], state_row["signed_prekey_private_key"]
     with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        _prune_retired_redistribution_signed_prekeys(conn, team_id)
         row = conn.execute(
             """
             SELECT signed_prekey_public_key, signed_prekey_private_key
@@ -719,7 +724,6 @@ def _redistribution_signed_prekey_pair(
             """,
             (team_id, prekey_id),
         ).fetchone()
-        conn.commit()
     return None if row is None else (row[0], row[1])
 
 
@@ -4729,15 +4733,18 @@ def receive_sender_key_distribution(root_dir, participant_hex, team_name, distri
     ):
         raise ValueError("Distribution payload signature is invalid")
 
+    # Certificate history keeps a removed teammate's devices, and a retired
+    # signed prekey can still decrypt a distribution sent before the removal,
+    # so check current membership, not just certificates.
     trusted_public_keys = {
         public_key
-        for public_keys in get_trusted_device_keys_by_teammate(
+        for public_keys in get_current_recipient_device_keys_by_teammate(
             root_dir, participant_hex, team_name
         ).values()
         for public_key in public_keys
     }
     if sender_team_device_public_key not in trusted_public_keys:
-        raise ValueError("Distribution payload signer is not trusted in this team")
+        raise ValueError("Distribution payload signer is not a current team member's trusted device")
 
     prekey_state = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
     if prekey_state is None:
@@ -4821,6 +4828,10 @@ def reconcile_runtime_state(root_dir, participant_hex, team_name):
             "redistribution_artifacts": [],
             "skipped_device_key_ids_hex": [],
         }
+
+    with sqlite3.connect(local_db_path) as conn:
+        _prune_retired_redistribution_signed_prekeys(conn, team_id)
+        conn.commit()
 
     current_trusted_teammate_ids_hex = sorted(
         teammate_id.hex() for teammate_id in trusted_public_keys_by_teammate

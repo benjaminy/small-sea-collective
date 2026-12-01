@@ -3,6 +3,10 @@
 **Status (December 1):** option 6 is implemented, with a 30-day grace period for retired signed prekeys.
 `packages/small-sea-manager/tests/test_shared_bundle_distributions.py` covers the case below, replay, and the grace period.
 Still open: a periodic rotation schedule (today a device rotates only when it removes a teammate), and whether receipts can ever be pruned.
+A review found three gaps, now settled:
+the receiver checks effective removals, because the retained prekey could otherwise install a chain from a teammate removed after sending;
+expired keys are deleted on every receive and runtime reconciliation, not only when an older key is looked up;
+and a distribution that expires unreceived is not retried (see the corrected question below).
 
 ## The case
 
@@ -58,7 +62,8 @@ The device-introduction design sends the introduction inside S2's distribution, 
 
 - **Forward secrecy for distributions now lasts as long as Bob's signed prekey does.**
   Distributions sit in storage that anyone may read.
-  Someone who later obtains Bob's signed-prekey private key can decrypt every distribution built from it, and so read team content from those chain positions onward.
+  Someone who later obtains Bob's X3DH identity private key and his signed-prekey private key can decrypt every distribution built from that signed prekey, and so read team content from those chain positions onward.
+  A compromise of Bob's device would expose both, so deleting old signed prekeys still matters.
   With one-time prekeys, deleting each key after use closed that window per distribution.
   The replacement is to rotate the signed prekey and delete each old private key after a set period.
 - **Rotation must not strand distributions in flight.**
@@ -77,7 +82,10 @@ The device-introduction design sends the introduction inside S2's distribution, 
 
 - How long a signed prekey lives, and how long Bob keeps the previous one.
   Short periods shrink the exposure window; long ones tolerate senders that were offline for longer.
-  A sender whose distribution is older than the grace period falls back to option 4's visible retry.
+  A sender whose distribution is older than the grace period would need option 4's visible retry, which does not exist yet.
+  Today the sender marks a distribution delivered when it uploads it, and that record keeps suppressing the same chain and target even after Bob publishes a newer bundle.
+  So the delivery stays stuck; we defer recovery.
+  Recovery would also have to give Bob the chain position he originally needed, not the sender's current one.
 - Whether any distribution content needs the stronger guarantee, which would argue for a hybrid with a retry path.
   Nothing in the current case does.
 - Whether receipts can be pruned at all once tied to signed-prekey lifetime.
