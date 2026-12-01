@@ -6,6 +6,8 @@ In the bob-online run, Bob learns about the second device before it publishes;
 in the bob-offline run, Bob is away from before the link until the second
 device has published everything, and Alice's first device is offline when he
 returns, so the second device's sender-key distribution must introduce it.
+Finally, with everyone online, Bob links a second device too, and the two
+second devices each read a change the other published.
 
 Without configuration, each person gets a separate local MinIO server.
 To use real providers, point SMALL_SEA_REAL_PROVIDERS at a TOML file:
@@ -272,9 +274,11 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
     alice_provider, bob_provider, ntfy_url = _providers(minio_server_gen, request)
     alice_root = tmp_path / "alice-home"
     bob_root = tmp_path / "bob-home"
-    alice_port, bob_port, alice2_port = reserve_ports([None, None, None])
+    alice_port, bob_port, alice2_port, bob2_port = reserve_ports([None, None, None, None])
     alice2_root = tmp_path / "alice-second-device"
+    bob2_root = tmp_path / "bob-second-device"
     alice2_process = alice2_http = None
+    bob2_process = bob2_http = None
 
     alice = provisioning.create_new_participant(alice_root, "Alice")
     bob = provisioning.create_new_participant(bob_root, "Bob")
@@ -595,8 +599,179 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 sync.merge_via_hub, bob_files, bob, TEAM, "docs", team["teammate_id_hex"],
                 hub_port=bob_port, _http_client=bob_http))
             assert (bob_checkout / "alice2.txt").read_text() == from_alice2
+
+        # ---- Bob's second device ----
+        # Each person's devices write into one bucket, so a reader walks links
+        # from both of that person's devices and needs both their sender keys.
+
+        if alice_process is None:
+            with report.step("alice's first device comes back"):
+                alice_process, alice_http = _start_hub(alice_root, alice_port)
+                alice_manager = TeamManager(alice_root, alice, _http_client=alice_http)
+
+        with report.step("bob's second device joins his identity"):
+            bob2_process, bob2_http = _start_hub(bob2_root, bob2_port)
+            join = create_identity_join_request(bob2_root, device_label="bob-laptop")
+            welcome = anyio.run(
+                bob_manager.authorize_identity_join, join["join_request_artifact"], join["auth_string"])
+            anyio.run(functools.partial(
+                bootstrap_existing_identity, bob2_root, welcome["welcome_bundle"], _http_client=bob2_http))
+
+        with report.step("bob's second device connects his storage credentials"):
+            bob2_manager = TeamManager(bob2_root, bob, _http_client=bob2_http)
+            [account] = bob2_manager.list_cloud_storage()
+            if bob_provider.get("protocol") == "r2":
+                bob2_manager.connect_cloud_storage_credentials(
+                    account["id"], access_token=bob_provider["api_token"])
+            else:
+                bob2_manager.connect_cloud_storage_credentials(
+                    account["id"], access_key=bob_provider["access_key"],
+                    secret_key=bob_provider["secret_key"])
+
+        with report.step("bob's second device joins the team"):
+            anyio.run(bob2_manager.refresh_note_to_self)
+            prepared = bob2_manager.prepare_linked_device_team_join(TEAM)
+            created = bob_manager.create_linked_device_bootstrap(TEAM, prepared["join_request_bundle"])
+            bob2_manager.finalize_linked_device_bootstrap(TEAM, created["bootstrap_bundle"])
+
+        with report.step("bob's first device publishes Core with the second device's link"):
+            bob_core = _session(bob_http, "Bob", TEAM, app_name=_CORE_APP)
+            _push_core(bob_http, bob_root, bob_core, bob)
+
+        with report.step("bob's second device prepares its routes") as entry:
+            for app_name in (_CORE_APP, sync.HUB_APP_NAME):
+                report_ = anyio.run(functools.partial(
+                    bob2_manager.reconcile_team_route, TEAM, app_name=app_name))
+                entry[f"route_{app_name}"] = report_
+                assert report_["route"] == "ready", report_
+
+        def device_key_id(root, participant):
+            _private, public = provisioning.get_current_team_device_key(root, participant, TEAM)
+            return public, provisioning.key_id_from_public(public)
+
+        alice_key = device_key_id(alice_root, alice)
+        alice2_key = device_key_id(alice2_root, alice)
+        bob_key = device_key_id(bob_root, bob)
+        bob2_key = device_key_id(bob2_root, bob)
+
+        def delivered(root, participant, target):
+            return _device_local_rows(
+                root, participant, "SELECT 1 FROM redistribution_delivery WHERE target_device_key_id = ?",
+                (target[1],))
+
+        def holds(root, participant, sender):
+            return _device_local_rows(
+                root, participant, "SELECT 1 FROM peer_sender_key WHERE sender_device_key_id = ?",
+                (sender[1],))
+
+        def wait_for_all(entry, needed, probe):
+            for label, (root, participant, key) in needed.items():
+                entry[label] = bool(_wait_until(lambda: probe(root, participant, key)))
+            assert all(entry[label] for label in needed), entry
+
+        with report.step("bob's second device's Hub prepares his sender-key distributions") as entry:
+            # As above: a restart runs the first watcher pass promptly.
+            _stop(bob2_process, bob2_http)
+            bob2_process, bob2_http = _start_hub(bob2_root, bob2_port)
+            bob2_manager = TeamManager(bob2_root, bob, _http_client=bob2_http)
+            wait_for_all(entry, {
+                "bob2 -> alice": (bob2_root, bob, alice_key),
+                "bob2 -> alice2": (bob2_root, bob, alice2_key),
+            }, delivered)
+
+        with report.step("bob's second device publishes Core"):
+            # Only after the distributions, as for Alice's second device. This
+            # Core carries the device's prekey bundle, which Alice's devices
+            # need before they can send it their sender keys.
+            bob2_core = _session(bob2_http, "Bob", TEAM, app_name=_CORE_APP)
+            _push_core(bob2_http, bob2_root, bob2_core, bob)
+
+        with report.step("alice's devices learn about bob's second device") as entry:
+            for name, manager, root in (("first", alice_manager, alice_root), ("second", alice2_manager, alice2_root)):
+                anyio.run(manager.fetch_teammate_core, TEAM, bob_teammate)
+                outcomes = manager.integrate_core_sources(TEAM)
+                entry[f"core_outcomes_{name}"] = [o["outcome"] for o in outcomes]
+                trusted = provisioning.get_current_recipient_device_keys_by_teammate(root, alice, TEAM)
+                assert bob2_key[0] in trusted.get(bytes.fromhex(bob_teammate), []), (
+                    f"Alice's {name} device does not trust Bob's second device")
+
+        with report.step("alice's devices' Hubs prepare distributions for bob's second device") as entry:
+            _stop(alice_process, alice_http)
+            alice_process, alice_http = _start_hub(alice_root, alice_port)
+            alice_manager = TeamManager(alice_root, alice, _http_client=alice_http)
+            _stop(alice2_process, alice2_http)
+            alice2_process, alice2_http = _start_hub(alice2_root, alice2_port)
+            alice2_manager = TeamManager(alice2_root, alice, _http_client=alice2_http)
+            wait_for_all(entry, {
+                "alice -> bob2": (alice_root, alice, bob2_key),
+                "alice2 -> bob2": (alice2_root, alice, bob2_key),
+                "bob -> alice2": (bob_root, bob, alice2_key),
+            }, delivered)
+
+        bob2_files = tmp_path / "bob2-files"
+        bob2_checkout = tmp_path / "bob2-checkout"
+
+        with report.step("bob's second device publishes a Files change"):
+            monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "bob2-files.toml"))
+            files.init_files(bob2_files, bob)
+            bob2_login = anyio.run(functools.partial(
+                sync.login_team, bob2_files, TEAM, bob, _http_client=bob2_http, pin_reader=lambda _: ""))
+            bob2_context = files.materialization_context_from_session_info(bob2_login.session_info)
+            anyio.run(functools.partial(
+                sync.fetch_self_via_hub, bob2_files, bob, TEAM, "docs", _http_client=bob2_http))
+            files.add_checkout(bob2_files, bob, bob2_context, "docs", bob2_checkout)
+            anyio.run(functools.partial(
+                sync.merge_self, bob2_files, bob, TEAM, "docs", hub_port=bob2_port, _http_client=bob2_http))
+            assert (bob2_checkout / "bob.txt").read_text() == from_bob
+            bob2_signer = anyio.run(functools.partial(
+                sync.commit_signer, TEAM, bob2_port, _http_client=bob2_http))
+            from_bob2 = "written on bob's second device\n"
+            (bob2_checkout / "bob2.txt").write_text(from_bob2)
+            files.publish(bob2_files, bob, bob2_context, "docs", bob2_checkout,
+                          message="bob's second device", signer=bob2_signer)
+            anyio.run(functools.partial(
+                sync.push_via_hub, bob2_files, bob, TEAM, "docs", _http_client=bob2_http))
+            _push_core(bob2_http, bob2_root, bob2_core, bob)
+
+        with report.step("the second devices pick up each other's sender keys") as entry:
+            _stop(alice2_process, alice2_http)
+            alice2_process, alice2_http = _start_hub(alice2_root, alice2_port)
+            alice2_manager = TeamManager(alice2_root, alice, _http_client=alice2_http)
+            _stop(bob2_process, bob2_http)
+            bob2_process, bob2_http = _start_hub(bob2_root, bob2_port)
+            bob2_manager = TeamManager(bob2_root, bob, _http_client=bob2_http)
+            wait_for_all(entry, {
+                "alice2 holds bob": (alice2_root, alice, bob_key),
+                "alice2 holds bob2": (alice2_root, alice, bob2_key),
+                "bob2 holds alice": (bob2_root, bob, alice_key),
+                "bob2 holds alice2": (bob2_root, bob, alice2_key),
+            }, holds)
+
+        with report.step("alice's second device reads the change from bob's second device") as entry:
+            monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "alice2-files.toml"))
+            anyio.run(alice2_manager.fetch_teammate_core, TEAM, bob_teammate)
+            entry["core_outcomes"] = [o["outcome"] for o in alice2_manager.integrate_core_sources(TEAM)]
+            anyio.run(functools.partial(
+                sync.fetch_via_hub, alice2_files, alice, TEAM, "docs", bob_teammate, _http_client=alice2_http))
+            anyio.run(functools.partial(
+                sync.merge_via_hub, alice2_files, alice, TEAM, "docs", bob_teammate,
+                hub_port=alice2_port, _http_client=alice2_http))
+            assert (alice2_checkout / "bob2.txt").read_text() == from_bob2
+
+        with report.step("bob's second device reads the change from alice's second device") as entry:
+            monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "bob2-files.toml"))
+            anyio.run(bob2_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
+            entry["core_outcomes"] = [o["outcome"] for o in bob2_manager.integrate_core_sources(TEAM)]
+            anyio.run(functools.partial(
+                sync.fetch_via_hub, bob2_files, bob, TEAM, "docs", team["teammate_id_hex"], _http_client=bob2_http))
+            anyio.run(functools.partial(
+                sync.merge_via_hub, bob2_files, bob, TEAM, "docs", team["teammate_id_hex"],
+                hub_port=bob2_port, _http_client=bob2_http))
+            assert (bob2_checkout / "alice2.txt").read_text() == from_alice2
     finally:
         print(json.dumps(report.steps, indent=2))
+        if bob2_process is not None:
+            _stop(bob2_process, bob2_http)
         if alice2_process is not None:
             _stop(alice2_process, alice2_http)
         if alice_process is not None:

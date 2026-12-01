@@ -172,6 +172,18 @@ Candidates, all compatible with ciphertext-only storage:
 - **Both two-person runs pass on Cloudflare R2 with the local ntfy** (December 1, 347 seconds for the two runs together).
   This was the first R2 run with the Hub retrying reads that a new `r2.dev` domain refuses, and with the watcher and peer-read fixes from review.
   Only the pass/fail summary was kept.
+- **Four devices pass on Cloudflare R2 with the local ntfy** (December 1, 424 seconds for the two runs together).
+  Both runs end with Bob linking a second device while everyone is online; the two second devices then each read a Files change the other published.
+  This is the branch's finish line except for ntfy: the run used a local ntfy server, not ntfy.sh.
+  Only the pass/fail summary was kept.
+- **Teammates can send sender keys to a new device only after that device pushes Core** (local MinIO, December 1).
+  A linked device's prekey bundle reaches teammates only through its own Core push.
+  The first device's push, which carries the link, does not include it.
+  In a first draft of the four-device run, Alice's devices fetched Bob's Core after his first device's push and before his second device's.
+  They trusted the new device but had no bundle for it, so their Hubs skipped it when sending sender keys (`redistribute_sender_key` lists it as skipped, and the Hub ignores that list without logging it).
+  They don't try again until they fetch Bob's Core after the new device has pushed.
+  The experiment now has the new device send its distributions, push Core, and only then has Alice's devices fetch; Alice's second device already ran in that order.
+  A real team has no such script, so a teammate who fetches at the wrong moment silently can't send the device their keys until a later fetch.
 - **Alice's second device works only if Bob is online while it joins** (local MinIO, December 1).
   In the `bob-online` run, Bob integrates Alice's Core after her first device signs the laptop's link and before the laptop publishes; he then reads the laptop's Files change.
   In the `bob-offline` run, Bob is away from before the link until the laptop has published Core and Files.
