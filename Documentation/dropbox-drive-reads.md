@@ -1,7 +1,8 @@
 # Teammate reads on Dropbox and Google Drive
 
-**Status (December 2):** probes done, nothing built.
-Each finding below comes from one run against one test account per service.
+**Status (December 2):** probes done; the direct-link read model works in an experiment with real cod-sync chains on both services (below).
+Nothing is built into the Hub.
+Each finding comes from one run against one test account per service.
 
 ## The question
 
@@ -99,26 +100,51 @@ What each service needs from the writer:
 This changes the read URL from the [R2 note](r2-public-reads.md), where a read URL is a base under which Bob fetches any key.
 Here the links are per object and travel inside the data, so the reader can't turn a path into a URL on its own.
 
-### Open questions
+## The direct-link experiment (December 2)
 
-- **The first Drive head.**
-  cod-sync's first publication must be create-only, so that one of two racing first publishers loses.
-  On Drive that works only if both writers know `latest-link.yaml`'s ID before either publishes.
-  For example, the Manager's one-time berth setup could create the head file and record its ID where every device finds it; nothing is decided.
-- **The next writer needs the current archive's URL.**
-  Bob can walk the chain, but a device extending it must put the URL of the current `L-{uid}.yaml` in the new link, and no link records that URL.
-  A link can't carry its own URL: on Dropbox the URL exists only after the file does.
-  An owner-side lookup should supply it: on Dropbox, asking to create the link again returns the existing one; on Drive, the owner can find the ID by name.
-  The writer reads the head with its own credentials, so checking the archive's bytes doesn't need the URL.
-  The next experiment should include a second writer.
-- **Where the links go in a link file.**
-  The format's `extensions` is open and covered by signing, so links could go there; or the format could gain a required field.
-  Either way, links must be signed, or anyone who can write to the storage could point Bob elsewhere.
+`Experiments/real_providers/test_direct_links.py` runs real cod-sync chains with the stores in `direct_link_stores.py`.
+Alice's two devices write with her token; Bob reads with no credential, from one URL.
+These stores talk to the providers directly, which only experiments may do; in Small Sea the Hub would do this work.
+Both services passed every step in one run (about 50 seconds each).
+
+How the experiment answers the earlier design questions:
+
+- **Links go in `extensions.direct_links`, signed.**
+  cod-sync now uploads the bundle, asks a store that has a `direct_links(link)` method for URLs, and only then signs and writes the link, because Dropbox gives a file a URL only once it exists.
+  Each link carries its bundle's URL and the previous archived link's URL.
+- **Setup creates an empty `latest-link.yaml`.**
+  Both services need the head to exist before it has a URL to put in an invitation.
+  An empty head means "no chain yet", so the first publication is a compare-and-swap from the empty file, not a create.
+  On Drive this also answers which file is the head: setup creates it once, and every device uses its ID.
+- **The next writer looks up the current archive's URL.**
+  A link can't carry its own URL, so a device extending the chain finds the previous archived link's URL with the owner's token: on Dropbox it lists the file's existing shared links, and on Drive it finds the file's ID by name.
+
+What the run showed:
+
+- Bob found the empty berth, fetched the first head in 2 requests, and caught up on the second head in 2 more.
+  A reader with no history walked the whole chain: 2 links, 2 bundles, 4 requests.
+- Alice's second device fetched with her token and extended the chain.
+- When both devices published competing commits at once, exactly one won; so did one of two first publications racing on a new berth.
+  In a second run, three of the four losers wrote their head and lost the compare-and-swap (`CasConflictError`), so the services' conditional writes, not timing, decided those races.
+  The fourth, on Dropbox's ongoing chain, stopped earlier, while looking up the previous archived link's URL, and cod-sync reported the publication retryable with nothing written.
+  The likely cause: both devices found no link for the same file and both tried to create one, and Dropbox refuses the second with `shared_link_already_exists`.
+  The output didn't include the error's text; the store now reads the existing link in that case, and the experiment prints the cause.
+  In a third run, after that change, all four losers lost the compare-and-swap: Dropbox refused the stale head write with `path/conflict/file`, and Drive v2 with an etag mismatch.
+  That run doesn't show whether the two devices raced to create the same link again, so the fix is plausible but not demonstrated.
+- Publishing took 7 to 12 seconds, against about 2 seconds for Bob's fetches.
+  Each publication makes many API calls (uploads, link creation or lookup, and on Drive name lookups and etag reads); we haven't measured where the time goes.
+
+## Open questions
+
+- **Who sets up the berth.**
+  In the experiment, one device creates the empty head and the others are told its ID and URL.
+  In Small Sea, the Manager's one-time berth setup is the natural place, and the head's URL belongs in the storage announcement; nothing is decided.
 - **How the Hub's peer reader fits.**
   cod-sync asks the Hub for objects by path; with direct links, the reader must learn each path's URL from link files it has already read.
   Whether that mapping belongs in cod-sync or in the Hub's adapter is undecided.
 - **Absence.** Dropbox answers a dead link with `200` and an HTML page, and Drive answers an unknown ID with `500`.
-  Readers need a provider-specific rule for "this object doesn't exist", and cod-sync's first read depends on it.
+  The experiment's reader treats an empty head as "no chain yet" and an HTML page or a 404 as a missing object; a Drive `500` stays an error.
+  An HTML page could also be something else, such as Drive's warning page for large files, so this rule needs care.
 - **Limits.** Untested: rate limits on anonymous downloads, and how either service treats large files.
   From memory and unchecked: Drive serves a virus-scan warning page instead of large files.
 - **The Drive alternative.** Listing by name with an API key also works and needs no links in the data, at the cost of shipping our API key and sharing one project's quota among all Hubs.

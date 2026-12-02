@@ -107,23 +107,34 @@ class DropboxOwnerStore:
             raise StoreProviderError(f"writing {name}: {resp.status_code} {_dropbox_error(resp)}")
         return resp.json()["rev"]
 
-    async def _file_url(self, name) -> str:
-        """The file's public link, reusing an existing one; Dropbox makes a link only for an existing file."""
+    async def _listed_url(self, name):
         resp = await _send(self.client, "POST", f"{DROPBOX_API}/sharing/list_shared_links",
                            headers=self._auth(), json={"path": self._path(name), "direct_only": True})
         if resp.status_code != 200:
             raise StoreProviderError(f"listing links for {name}: {_dropbox_error(resp)}")
         links = resp.json().get("links", [])
-        if links:
-            url = links[0]["url"]
-        else:
+        return links[0]["url"] if links else None
+
+    async def _file_url(self, name) -> str:
+        """The file's public link, reusing an existing one; Dropbox makes a link only for an existing file.
+
+        Two devices extending the same chain both look up the previous
+        archived link's URL, so both may find none and both try to create it.
+        The slower one gets shared_link_already_exists and reads the link the
+        other made.
+        """
+        url = await self._listed_url(name)
+        if url is None:
             resp = await _send(self.client, "POST", f"{DROPBOX_API}/sharing/create_shared_link_with_settings",
                                headers=self._auth(),
                                json={"path": self._path(name),
                                      "settings": {"audience": "public", "access": "viewer"}})
-            if resp.status_code != 200:
-                raise StoreProviderError(f"linking {name}: {_dropbox_error(resp)}")
-            url = resp.json()["url"]
+            if resp.status_code == 200:
+                url = resp.json()["url"]
+            elif resp.status_code == 409 and "shared_link_already_exists" in _dropbox_error(resp):
+                url = await self._listed_url(name)
+            if url is None:
+                raise StoreProviderError(f"linking {name}: {resp.status_code} {_dropbox_error(resp)}")
         return url.replace("dl=0", "dl=1")
 
     async def get_latest_link(self):

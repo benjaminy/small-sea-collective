@@ -111,7 +111,11 @@ async def publish_outcome(repo, store):
     try:
         return (await cod_sync(repo, store).publish()).disposition
     except PublicationFailedError as exc:
-        return type(exc).__name__
+        # A loser that wrote its head and lost the compare-and-swap reports
+        # write_phase "head" and the store's conflict as the cause; one that
+        # saw the winner's head before writing reports neither.
+        cause = f"{type(exc.cause).__name__}: {exc.cause}" if exc.cause else None
+        return f"{type(exc).__name__}(write_phase={exc.write_phase}, cause={cause})"
 
 
 async def race(first, second):
