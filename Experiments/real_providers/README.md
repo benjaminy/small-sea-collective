@@ -68,7 +68,7 @@ This rules out presigned URLs, which are per object and expire.
   A later R2 run failed because ntfy.sh refused Alice's publishes with `429 Too Many Requests`.
   A local ntfy refused them the same way: its default allows 60 requests from one address, then one more every 5 seconds.
   ntfy's documentation ([limitations](https://docs.ntfy.sh/publish/#limitations), [rate limiting](https://docs.ntfy.sh/config/#rate-limiting), read December 2) adds:
-  - On ntfy.sh, an address may publish 250 messages per day.
+  - On ntfy.sh, an address may publish 250 messages in any rolling 24 hours.
   - An address may keep 30 subscriptions open by default.
   - A refused request gets a 429, sometimes with a `Retry-After` header.
     The Hub logs neither the response body nor that header, so we can't tell which limit refused the R2 run.
@@ -83,7 +83,7 @@ This rules out presigned URLs, which are per object and expire.
   Ordinary use could plausibly exceed 250 a day; a refused publish is logged only at debug level, and teammates don't hear about the change until their Hub's next poll.
 - **Teammates must share an ntfy server.**
   The topic is `ss-<berth_id>`, and each Hub publishes to and subscribes at the server in its own participant's `notification_service` row.
-  Nothing tells a teammate which server another member uses, so two people on different servers never hear each other.
+  Nothing tells a teammate which server another member uses, so two people on different servers never hear each other (#314).
 
 ## Other findings
 
@@ -91,7 +91,7 @@ This rules out presigned URLs, which are per object and expire.
   A linked device's prekey bundle reaches teammates only through its own Core push; the push that carries its link does not include it.
   A teammate who fetches between the two trusts the new device but has no bundle for it, so their Hub skips the device when sending sender keys, without logging it.
   The Hub doesn't try again until it fetches a Core that has the bundle.
-  The experiment orders its steps to avoid this; a real team has no such script.
+  The experiment orders its steps to avoid this; a real team has no such script (#315).
 - **Once an untrusted device has published into a chain, later publications by trusted devices don't make it readable** (local MinIO, December 1).
   A probe had Alice's first device publish Core again after her new device, which Bob didn't yet trust, had published.
   Bob could then read the newest link, but his fetch walks back through every link since the head he knows, and failed at one the new device had encrypted.
@@ -122,11 +122,11 @@ This rules out presigned URLs, which are per object and expire.
 
 ## Open questions
 
-- Which provider next?
+- Which provider next (#313)?
   It needs conditional writes and some form of public read.
 - How many setup steps outside Small Sea does each provider cost a person?
   Steps like creating an API key, adding payment history, or turning on a public URL quickly limit the audience to enthusiasts.
 - Do Dropbox or Google Drive matter for a first demo, or is S3-compatible storage enough?
-- How do teammates agree on an ntfy server?
+- How do teammates agree on an ntfy server (#314)?
   For example, a team-level setting, or a server URL in each member's announcement.
 - Where should the four devices run for a demo: separate machines, or separate installation directories on one machine?
