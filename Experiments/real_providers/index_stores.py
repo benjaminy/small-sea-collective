@@ -163,8 +163,11 @@ class DriveIndexRaw(DriveOwnerStore):
             raise StoreProviderError(f"deleting the losing {path}: {resp.status_code} {resp.text[:200]}")
 
     async def read_index(self) -> Tuple[dict, str]:
-        data, etag = await self.read(INDEX_PATH, {"file": self.index_id})
-        return decode_index(data), etag
+        # Etag first, then bytes, with no second etag check: if another device
+        # writes in between, the bytes are newer than the etag, and the
+        # compare-and-swap that follows fails and rereads.
+        etag = await self._v2_etag(self.index_id)
+        return decode_index(await self._media(self.index_id, INDEX_PATH)), etag
 
     async def write_index(self, objects, etag) -> None:
         await self._put_if_match(self.index_id, INDEX_PATH, encode_index(objects), etag)

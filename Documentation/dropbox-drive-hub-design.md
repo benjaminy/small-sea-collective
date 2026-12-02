@@ -1,7 +1,7 @@
 # Dropbox and Drive berths in the Hub: a design sketch
 
-**Status (December 2):** a proposal; nothing is built.
-The next step is an experiment of option A beside option B, before any change to the Hub or the team schema (see "Plan").
+**Status (December 2):** a proposal; nothing is built in the Hub.
+An experiment of option A beside option B passed on both services; A costs the writer 3 to 4 more seconds per publication (see "Results").
 It builds on the probes and the direct-link experiment in [Teammate reads on Dropbox and Google Drive](dropbox-drive-reads.md), and on the read URL from [Public reads on Cloudflare R2](r2-public-reads.md).
 
 ## The problem
@@ -180,6 +180,41 @@ A is ready for the Hub when the experiment shows three things:
    A reader that sees a head naming a link its cached index lacks catches up.
    A reader polling for a path nobody has created doesn't download the index on every poll.
 3. **Publication and read times** that don't make A clearly worse than B.
+
+## Results (December 2)
+
+The second full run of `test_link_index.py` passed on both services, one test account each.
+The first run passed on Drive and never reached Dropbox, whose access token had expired;
+in it, one racing Drive publication stopped before its head write, because the index read checked the index's etag before and after reading it, and the other device wrote in between.
+Reading the etag once, before the bytes, is enough: if another device writes in between, the following compare-and-swap fails and the writer reads the index again.
+The second run included that change.
+
+- **Two writers claiming one path.**
+  Exactly one won on each service.
+  On Dropbox, `add` mode refused the second upload (`path/conflict/file`), so the index never had to decide.
+  On Drive, both devices created files, the second index write lost, and that device deleted its file: one file with the name remained.
+  Both owners and an anonymous reader read the winner's bytes.
+  A device whose index write landed while it saw a simulated transport error instead of the reply found its own file ID on retry, reported success, and kept its file.
+- **Index misses.**
+  Six idle polls, three for a head that didn't exist yet and three for an uncreated niche's head, fetched the index once.
+  A reader whose index predated a new head fetched the index once more and caught up.
+  A new reader walked a two-link chain in 5 requests, one of them the index.
+- **Races in cod-sync chains.**
+  In both races on both services, the loser wrote its head and lost: Dropbox refused it with `path/conflict/file` and Drive v2 with an etag mismatch, and a first head on Drive lost through the index.
+- **Times,** in seconds from the start of each publication, for three commits each:
+
+  | | Dropbox A | Dropbox B | Drive A | Drive B |
+  |---|---|---|---|---|
+  | writer reports success | 11.4–11.6 | 8.3–8.7 | 8.8–9.9 | 5.2–5.4 |
+  | reader holds the new head and all it names | 14.0–14.4 | 10.2–10.7 | 11.8–12.8 | 7.2–7.4 |
+
+  A costs the writer about 3 seconds more per publication on Dropbox and 4 on Drive, from one index read and compare-and-swap for each of the two new objects (we haven't measured the split).
+  Once the writer is done, a reader needs about 2.5 seconds on either option, so the index adds little on the reading side.
+  The reader in this test fetched the head every half second; a real reader waits for a signal or a notification.
+
+Checks 1 and 2 of the plan hold.
+Whether a 40 to 75 percent longer publication is "clearly worse" is a judgment for a human.
+One way to cut it: add the bundle's and the link's entries in one index update, which needs the Hub's upload API to accept more than one object at a time.
 
 ## What would change this recommendation
 
