@@ -4,7 +4,9 @@ Can Alice and Bob collaborate when each controls their own storage and neither g
 
 `test_two_people.py` runs two people, each with two devices, each person on their own storage.
 Without configuration it gives each person a local MinIO server and starts a local ntfy server in Docker; its docstring explains how to point it at real providers.
-As of December 1, both of its runs pass with Alice and Bob on Cloudflare R2.
+On December 1, both four-device runs passed with Alice and Bob using separate buckets in one Cloudflare R2 test account and all four Hubs using a local ntfy server.
+The two runs took 424 seconds together.
+Only the pass/fail summary was kept.
 The aim was to find and remove the infrastructure cheats that only worked because every test shared one local MinIO.
 
 ## What the experiment does
@@ -59,12 +61,14 @@ This rules out presigned URLs, which are per object and expire.
 
 ## ntfy
 
-- **Both Hubs heard each other through ntfy.sh** (November 30), with polling set to once an hour.
+- **Bob's Hub received a push through ntfy.sh** (November 30).
+  With polling set to once an hour, Bob's Hub logged an incoming push within 30 seconds of Alice's Files push.
+  That version of the experiment counted incoming pushes on any topic.
 - **ntfy limits requests per client address, and Hubs on one network share one** (December 1).
   A later R2 run failed because ntfy.sh refused Alice's publishes with `429 Too Many Requests`.
   A local ntfy refused them the same way: its default allows 60 requests from one address, then one more every 5 seconds.
   ntfy's documentation ([limitations](https://docs.ntfy.sh/publish/#limitations), [rate limiting](https://docs.ntfy.sh/config/#rate-limiting), read December 2) adds:
-  - On ntfy.sh, an address may publish 250 messages in any rolling 24 hours.
+  - On ntfy.sh, an address may publish 250 messages per day.
   - An address may keep 30 subscriptions open by default.
   - A refused request gets a 429, sometimes with a `Retry-After` header.
     The Hub logs neither the response body nor that header, so we can't tell which limit refused the R2 run.
