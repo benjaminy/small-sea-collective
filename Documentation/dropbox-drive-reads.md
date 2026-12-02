@@ -142,6 +142,7 @@ What the run showed:
 - **How the Hub's peer reader fits.**
   cod-sync asks the Hub for objects by path; with direct links, the reader must learn each path's URL from link files it has already read.
   Whether that mapping belongs in cod-sync or in the Hub's adapter is undecided.
+  [A design sketch](dropbox-drive-hub-design.md) proposes a per-berth path index kept by the Hub.
 - **Absence.** Dropbox answers a dead link with `200` and an HTML page, and Drive answers an unknown ID with `500`.
   The experiment's reader treats an empty head as "no chain yet" and an HTML page or a 404 as a missing object; a Drive `500` stays an error.
   An HTML page could also be something else, such as Drive's warning page for large files, so this rule needs care.
