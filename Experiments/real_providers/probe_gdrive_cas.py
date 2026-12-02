@@ -4,8 +4,9 @@ cod-sync replaces latest-link.yaml only if it still holds the version the
 writer last read, so that two devices publishing at once can't both win.
 probe_gdrive_reads.py found no ETag header on a Drive v3 metadata read, so it
 couldn't test If-Match. This probe looks for a validator anywhere Drive
-returns one, then tries each precondition it can send and reports whether
-Drive refused the write or let it through.
+returns one, then tries each precondition it can send.
+For each attempt it reports the update's status and what a readback found,
+and calls the write landed or refused only when the two agree.
 
     uv run python Experiments/real_providers/probe_gdrive_cas.py /path/to/providers.toml
 
@@ -38,10 +39,11 @@ def v2_etag(token, file_id):
     return resp.json().get("etag")
 
 
-def content(token, file_id):
+def read_back(token, file_id):
+    """Return the file's bytes, or None if the read itself failed."""
     resp = httpx.get(f"{API}/files/{file_id}", headers=bearer(token),
                      params={"alt": "media"}, timeout=60)
-    return resp.content
+    return resp.content if resp.status_code == 200 else None
 
 
 def update_v3(token, file_id, data, headers):
@@ -59,11 +61,31 @@ def update_v2(token, file_id, data, headers):
 
 
 def attempt(label, token, file_id, update, headers, data):
-    """Send one conditional update and report whether the write took effect."""
+    """Send one conditional update; report its status, the readback, and a verdict.
+
+    The verdict is LANDED only for a 2xx followed by the new bytes, and
+    refused only for a 412 followed by the old bytes; anything else,
+    including a failed readback, is inconclusive.
+    """
+    before = read_back(token, file_id)
     resp = update(token, file_id, data, headers)
-    landed = content(token, file_id) == data
+    after = read_back(token, file_id)
+    if after is None:
+        readback = "read failed"
+    elif after == data:
+        readback = "new bytes"
+    elif after == before:
+        readback = "old bytes"
+    else:
+        readback = "other bytes"
+    if before is not None and resp.is_success and readback == "new bytes":
+        verdict = "LANDED"
+    elif before is not None and resp.status_code == 412 and readback == "old bytes":
+        verdict = "refused"
+    else:
+        verdict = "INCONCLUSIVE"
     detail = "" if resp.is_success else f" ({brief(resp)})"
-    print(f"{label:48} {resp.status_code}  write {'LANDED' if landed else 'refused'}{detail}")
+    print(f"{label:40} update {resp.status_code}{detail}, readback {readback}: {verdict}")
 
 
 def main(config_path):

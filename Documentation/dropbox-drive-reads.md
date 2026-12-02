@@ -74,7 +74,9 @@ The probes are in `Experiments/real_providers/`: `probe_dropbox_reads.py`, `prob
 `SmallSeaGDriveAdapter` takes its `If-Match` value from the ETag header of a v3 metadata read.
 v3 returned no such header, so the adapter raises `CloudValidatorMissingExn` on every conditional update.
 Passing a v2 etag to the v3 update would be worse: v3 would ignore it and overwrite.
-The format spec already marks the adapter as non-conforming because Drive names aren't unique; the IDs from `files.generateIds` answer that part.
+The format spec also marks the adapter as non-conforming because Drive names aren't unique.
+Generated IDs answer that only partly: a create with an ID that already exists fails, but two devices that each generate an ID for `latest-link.yaml` would both succeed and leave two heads.
+See "The first Drive head" below.
 
 ## A read model: direct links carried in the chain
 
@@ -91,7 +93,7 @@ What each service needs from the writer:
 | | Dropbox | Drive |
 |---|---|---|
 | Make an object readable | one API call per object to create its link | nothing; the folder's share covers it, and the ID is known at creation |
-| Create-only | `add` mode | create with an ID from `files.generateIds` |
+| Create-only | `add` mode | create with an ID from `files.generateIds`, which excludes a second file only if every writer uses the same ID |
 | Compare-and-swap on the head | `update` with `rev` | v2 update with `If-Match` |
 
 This changes the read URL from the [R2 note](r2-public-reads.md), where a read URL is a base under which Bob fetches any key.
@@ -99,6 +101,16 @@ Here the links are per object and travel inside the data, so the reader can't tu
 
 ### Open questions
 
+- **The first Drive head.**
+  cod-sync's first publication must be create-only, so that one of two racing first publishers loses.
+  On Drive that works only if both writers know `latest-link.yaml`'s ID before either publishes.
+  For example, the Manager's one-time berth setup could create the head file and record its ID where every device finds it; nothing is decided.
+- **The next writer needs the current archive's URL.**
+  Bob can walk the chain, but a device extending it must put the URL of the current `L-{uid}.yaml` in the new link, and no link records that URL.
+  A link can't carry its own URL: on Dropbox the URL exists only after the file does.
+  An owner-side lookup should supply it: on Dropbox, asking to create the link again returns the existing one; on Drive, the owner can find the ID by name.
+  The writer reads the head with its own credentials, so checking the archive's bytes doesn't need the URL.
+  The next experiment should include a second writer.
 - **Where the links go in a link file.**
   The format's `extensions` is open and covered by signing, so links could go there; or the format could gain a required field.
   Either way, links must be signed, or anyone who can write to the storage could point Bob elsewhere.
