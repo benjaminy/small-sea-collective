@@ -1,6 +1,7 @@
 # Dropbox and Drive berths in the Hub: a design sketch
 
 **Status (December 2):** a proposal; nothing is built.
+The next step is an experiment of option A beside option B, before any change to the Hub or the team schema (see "Plan").
 It builds on the probes and the direct-link experiment in [Teammate reads on Dropbox and Google Drive](dropbox-drive-reads.md), and on the read URL from [Public reads on Cloudflare R2](r2-public-reads.md).
 
 ## The problem
@@ -20,6 +21,7 @@ But peers read more than one chain's links and bundles:
   No chain names them.
 
 Chain-carried links cover none of these.
+A teammate polling `signals.yaml` or the Manager computing a redistribution path already knows the path it wants; only the Hub, which resolves paths for all three callers, is in a position to turn it into a URL.
 
 ## Option A: a per-berth path index (recommended)
 
@@ -28,41 +30,73 @@ The owner's Hub keeps one file per berth, `link-index.yaml`, mapping each path i
 ```yaml
 version: 1
 objects:
-  latest-link.yaml: https://www.dropbox.com/scl/fi/.../latest-link.yaml?dl=1
-  B-3f9c....bundle: https://www.dropbox.com/scl/fi/.../B-3f9c....bundle?dl=1
-  signals.yaml: ...
+  latest-link.yaml:
+    url: https://www.dropbox.com/scl/fi/.../latest-link.yaml?dl=1
+    file: id:...
+  B-3f9c....bundle:
+    url: https://www.dropbox.com/scl/fi/.../B-3f9c....bundle?dl=1
+    file: id:...
 ```
+
+Each entry also carries the provider's ID for the file, which the owner's devices use on Drive (below).
 
 The storage announcement carries the index's URL.
 A reading Hub fetches the index, looks up the path, and fetches the URL.
-It keeps the index in memory and fetches it again only when a path is missing, so a reader that is up to date pays one extra request per new object, not per read.
+It fetches only from the provider's own hosts, on every redirect (for Dropbox, `dropbox.com` and `dropboxusercontent.com`; for Drive, `drive.google.com` and `drive.usercontent.google.com`), so an index can't send it to an arbitrary server.
 
 On the owner's side, when the Hub creates an object at a new path, it makes the object's URL (Dropbox: create a shared link; Drive: build the download URL from the file ID) and adds the entry to the index with a compare-and-swap, retrying on conflict.
 Entries are only ever added, so a retry merges by taking the union.
 Overwriting an existing path, as for `latest-link.yaml` and `signals.yaml`, keeps its URL on both services and doesn't touch the index.
 `upload_to_cloud` returns only after the index has the entry, so by the time cod-sync writes a head naming a new link or bundle, the index already lists them.
 
-Why I prefer it:
+### When the reader fetches the index again
 
-- **It covers every path**, including signals, runtime artifacts and chains that don't exist yet, and it keeps cod-sync, ssc-files and the Manager unchanged: they still read by path.
-- **It answers "absent" cleanly.**
-  A path not in the index is absent.
-  The reader never has to interpret Dropbox's HTML page or Drive's `500`.
-  It also removes the empty `latest-link.yaml` the experiment needed, because a head that doesn't exist yet simply has no entry.
-- **On Drive, it settles which file a path means.**
-  Drive allows two files with the same name in a folder.
-  With an index, the file a path means is the one the index names, and adding the entry with compare-and-swap gives create-only:
-  if two devices create the same path, the one whose index write loses deletes its file and reports a create conflict.
-  The owner's Hub can use the index for its own reads and writes too, instead of finding files by name.
-- **It fits the R2 shape.**
-  R2's explicit setup turns on a public domain and records a read URL; for Dropbox and Drive, explicit setup creates the empty index and its URL, the folder share on Drive, and records the index's URL in the same place.
-  Provider quirks stay in the adapters.
-- **The index needs no signature of its own.**
-  In encrypted mode every envelope is bound to its team, berth and path, so a reader refuses an object fetched from the wrong URL (`publication_not_authentic`).
-  Passthrough reads have no such guarantee today, from any provider.
-  Anyone who can change Alice's index can already change the objects it points to.
+A path missing from the reader's cached index means different things depending on why the reader asked:
 
-What it costs:
+- **The reader has evidence the path exists.**
+  A head names a link, or a link names a bundle.
+  The index the reader holds is older than the head, so it fetches the index again, and keeps retrying for a while if the path is still missing (a cache may be serving an old index; see the costs below).
+- **The reader is polling for something that may not exist.**
+  `signals.yaml` on a quiet berth, or the head of a niche nobody has created.
+  Fetching the whole index on every such poll would make an idle teammate download it again and again.
+  The reader reports the path absent from its cached index, and refreshes that index at most once per interval.
+
+The Hub's peer reader sees only paths, so it can't tell the two cases apart by itself.
+One way: the Hub treats `latest-link.yaml` and `signals.yaml` as polls, and every other path as named by something it already read.
+Another: the reading client says which case it is in.
+The experiment should test both cases before we choose.
+
+### On Drive, the index decides which file a path means
+
+Drive allows two files with the same name in a folder.
+With an index, the file a path means is the one the index names, and adding the entry with compare-and-swap gives create-only.
+This works only if every device updates the same index file, so the index's file ID comes from setup and travels with the berth; no device ever finds the index by name.
+
+When two devices create the same path, each creates its own file and then tries to add its entry.
+The one whose compare-and-swap finds the path already listed has lost.
+It must check which file the entry names before it cleans up:
+if a device's index write landed but the reply was lost, its retry finds its own file ID in the entry, and that means it won.
+Deleting that file as a losing candidate would break the winning entry.
+Only a device that finds another file ID in the entry deletes its own file and reports a create conflict.
+The owner's Hub can use the index for its own reads and writes too, instead of finding files by name.
+
+### What the index does and doesn't protect
+
+- **Path binding.**
+  In encrypted mode every envelope is bound to its team, berth and path, so a reader refuses an object made for another path (`publication_not_authentic`).
+  That doesn't show the object is the current version: an older authentic envelope for the same path still passes that check.
+  Before the index, serving an old envelope meant changing what the provider holds at that path.
+  With an index, whoever can change the index can point the path at any URL that serves an old envelope; the host restriction above narrows that to URLs on the provider's own hosts.
+  Whether readers detect such a rollback by other means (for example cod-sync refusing a head older than one it has seen) is outside this sketch.
+  Passthrough reads have no path binding at all, from any provider.
+- **Path disclosure.**
+  Anyone who gets the index's URL can list every path in the berth.
+  Bundle and link names are random, but redistribution paths carry the target's and sender's device key IDs.
+  Teammates can compute those paths anyway; the risk is an outsider who obtains the URL, through a leaked invitation, a provider's logs, or a link scanner.
+  One remedy to consider later: key the index by an HMAC of each path, with a key only teammates hold, so a reader can look up a path it knows but no one can list them.
+- The timing experiment doesn't sign or hide the index.
+
+### Costs
 
 - **Every new object adds an index read and compare-and-swap write** for the owner.
   Publishing a commit creates two new objects, so that is several more API calls on top of the experiment's 7 to 12 seconds.
@@ -72,8 +106,20 @@ What it costs:
   Splitting it by path prefix or by period is possible later.
 - **Dropbox serves links with `cache-control: max-age=60`.**
   A cache between a reader and Dropbox could serve a stale index for up to a minute.
-  The reader would then see a new head naming a link the index doesn't have yet and must treat it as "not yet", not as "missing forever".
+  The reader would then see a new head naming a link the index doesn't have yet; that is the first case above, so it retries.
   The same cache could serve a stale `latest-link.yaml`, which cod-sync already tolerates.
+
+### Why A
+
+- **It covers every path**, including signals, runtime artifacts and chains that don't exist yet, and it keeps cod-sync, ssc-files and the Manager unchanged: they still read by path.
+- **It answers "absent" without guessing.**
+  A path not in a fresh index is absent.
+  The reader never has to interpret Dropbox's HTML page or Drive's `500`.
+  It also removes the empty `latest-link.yaml` the experiment needed, because a head that doesn't exist yet simply has no entry.
+- **It gives Drive create-only**, as above.
+- **It fits the R2 shape.**
+  R2's explicit setup turns on a public domain and records a read URL; for Dropbox and Drive, explicit setup creates the empty index and its URL, the folder share on Drive, and records the index's URL in the same place.
+  Provider quirks stay in the adapters.
 
 ## Option B: links carried in the chain (the experiment)
 
@@ -85,45 +131,58 @@ the reading Hub would have to learn URLs either by parsing the cod-sync links it
 And on Dropbox the next writer needs a lookup to find the previous link's URL.
 
 The `direct_links` hook in cod-sync (commit 0d95e4b) exists for this option.
-If we choose A, nothing in production calls it; it can stay for the experiment or go.
+It stays through the experiment, as B's baseline.
+If A wins and the experiment is the hook's only caller, we then decide whether keeping B runnable justifies a hook in cod-sync.
 
-## Option C: the reader uses its own account
+## Option C: the reader uses its own account or our API key
 
-Untested on both services:
-Bob reads Alice's shared Dropbox folder by path with his own Dropbox token, or reads Alice's Drive folder by listing it with Small Sea's API key.
-Both need no per-object URLs.
-The Dropbox route makes every teammate get a Dropbox account, which is the cost [the reads note](dropbox-drive-reads.md) tries to avoid.
-The Drive route ships our API key in every Hub and puts all readers on one project's quota, the rclone lesson.
-It is worth a probe only if A turns out too slow or too large.
+- **Drive: listing with Small Sea's API key works.**
+  The reads probe found a file by name in a link-shared folder with only an API key, including a file created after the folder was shared, and downloaded it.
+  It needs no per-object URLs and no index.
+  Its costs: every Hub ships our API key, all readers share one project's quota (the rclone lesson), and names in a folder aren't unique, so the reader must handle two files with the same name.
+  It is Drive's fallback if A fails there.
+- **Dropbox: reading by path with Bob's own token is untested.**
+  It would make every teammate get a Dropbox account, which is the cost [the reads note](dropbox-drive-reads.md) tries to avoid.
 
-## How option A fits the Hub and the Manager
+## How option A would fit the Hub and the Manager
 
 1. **Setup.**
    `enable_public_reads()` for `dropbox` and `gdrive` creates the berth's folder (and on Drive shares it with anyone holding the link), creates an empty `link-index.yaml`, gets its URL, and returns that URL.
    The Hub records it in `berth_cloud_allocation`, and the Manager signs it into the next storage announcement, exactly as for R2.
-2. **The announcement field.**
-   R2's `read_url` means "a base URL; append the path".
-   The index URL means something else, so I'd add a separate column, `link_index_url`, rather than let the protocol change what `read_url` means.
-   The team schema version goes up.
+2. **The announcement's read route.**
+   One read route per announcement, with a kind and a URL, replacing R2's `read_url`:
+   kind `base_url` means "append the path" (R2 today), and kind `index_url` means "look the path up".
+   Two nullable columns would leave every reader to decide what it means when both are set.
+   The team schema version goes up, but not until the experiment has decided between A and B; the experiment takes the route as an argument.
 3. **Writes.**
    The Dropbox and Gdrive adapters gain index upkeep on creates.
    The Gdrive adapter also needs its compare-and-swap moved to the v2 API (it fails today; see the reads note) and its path lookups moved to the index.
 4. **Peer reads.**
-   `_download_peer_file_for` gains a branch: when the transport has a `link_index_url`, look the path up in a cached index and fetch the URL anonymously.
+   `_download_peer_file_for` gains a branch for kind `index_url`: look the path up in a cached index, refresh it by the rule above, and fetch the URL anonymously from an allowed host.
    The current Dropbox branch, which reads a teammate's folder with the reader's own Dropbox token, assumes everyone shares one Dropbox account and would go.
 5. **Invitations and new devices.**
-   `proxy_cloud_file` and `bootstrap_cloud_file` read by explicit coordinates; they take the index URL the same way they take `read_url` now.
+   `proxy_cloud_file` and `bootstrap_cloud_file` read by explicit coordinates; they take the read route the same way they take `read_url` now.
 
-## Decisions for a human
+## Plan: an experiment before the Hub
 
-- A, B, or a probe of C first.
-- If A: a separate announcement column, or one "read route" field with a kind.
-- Whether the cod-sync `direct_links` hook stays once A is chosen.
-- Whether to run A as an experiment first, in `Experiments/real_providers/` against the real services, before touching the Hub.
-  I'd do that: it would measure the index's cost on publish time, which is the main unknown, and test the Drive create-only argument above with two racing devices.
+Run A in `Experiments/real_providers/` (`test_link_index.py`, `index_stores.py`), with B on the same services as the comparison.
+For each, measure two times per publication:
+how long until the writer reports success, and how long until an anonymous reader can fetch everything the new head names.
+The 7 to 12 seconds recorded so far measure only the first.
+
+A is ready for the Hub when the experiment shows three things:
+
+1. **Two Drive writers claiming one path through one index.**
+   Setup provisions one index and gives its file ID to both devices; they create the same path with different bytes at once.
+   Exactly one reports success, and both owners and the anonymous reader retrieve the winner's bytes.
+   A writer whose index update lands but who doesn't get the reply finds its own file ID on retry and reports success, without deleting anything.
+2. **Index misses with and without evidence.**
+   A reader that sees a head naming a link its cached index lacks catches up.
+   A reader polling for a path nobody has created doesn't download the index on every poll.
+3. **Publication and read times** that don't make A clearly worse than B.
 
 ## What would change this recommendation
 
-- If an index compare-and-swap per new object makes publishing much slower than it already is, B for chain objects plus a small index for the rest would win.
-- If anonymous downloads hit rate limits, every option that reads per object suffers, and C's authenticated reads might do better.
-- If Dropbox's 60-second caching shows up in practice, the reader needs a retry rule for "the head names something the index lacks", whichever option we pick.
+- If an index compare-and-swap per new object makes publishing or reading much slower, B for chain objects plus a small index for the rest would win.
+- If anonymous downloads hit rate limits, every option that reads per object suffers, and Drive's API-key listing might do better there.
+- If Dropbox's 60-second caching shows up in practice, readers need longer retries for the first kind of miss, whichever option we pick.

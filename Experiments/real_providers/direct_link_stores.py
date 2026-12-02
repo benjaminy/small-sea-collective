@@ -95,6 +95,9 @@ class DropboxOwnerStore:
         return resp.content, rev
 
     async def _upload(self, name, data, mode) -> str:
+        return (await self._upload_metadata(name, data, mode))["rev"]
+
+    async def _upload_metadata(self, name, data, mode) -> dict:
         arg = {"path": self._path(name), "mode": mode, "autorename": False,
                "mute": True, "strict_conflict": True}
         resp = await _send(self.client, "POST", f"{DROPBOX_CONTENT}/files/upload",
@@ -105,7 +108,7 @@ class DropboxOwnerStore:
             raise CasConflictError(f"{name}: {_dropbox_error(resp)}")
         if resp.status_code != 200:
             raise StoreProviderError(f"writing {name}: {resp.status_code} {_dropbox_error(resp)}")
-        return resp.json()["rev"]
+        return resp.json()
 
     async def _listed_url(self, name):
         resp = await _send(self.client, "POST", f"{DROPBOX_API}/sharing/list_shared_links",
@@ -289,15 +292,18 @@ class DriveOwnerStore:
             current, expected_etag = await self._media(self.head_id, LATEST_LINK_PATH), await self._v2_etag(self.head_id)
             if current:
                 raise CasConflictError("latest-link.yaml already holds a head")
+        return await self._put_if_match(self.head_id, LATEST_LINK_PATH, data, expected_etag)
+
+    async def _put_if_match(self, file_id, name, data, expected_etag) -> str:
         # v3 ignores If-Match without saying so; v2 honors it.
-        resp = await _send(self.client, "PUT", f"{DRIVE_UPLOAD_V2}/files/{self.head_id}",
+        resp = await _send(self.client, "PUT", f"{DRIVE_UPLOAD_V2}/files/{file_id}",
                            headers=self._auth({"If-Match": expected_etag,
                                                "Content-Type": "application/octet-stream"}),
                            params={"uploadType": "media"}, content=data)
         if resp.status_code == 412:
-            raise CasConflictError("latest-link.yaml: etag mismatch")
+            raise CasConflictError(f"{name}: etag mismatch")
         if resp.status_code != 200:
-            raise StoreProviderError(f"writing latest-link.yaml: {resp.status_code} {resp.text[:200]}")
+            raise StoreProviderError(f"writing {name}: {resp.status_code} {resp.text[:200]}")
         return resp.json()["etag"]
 
     async def direct_links(self, link):
