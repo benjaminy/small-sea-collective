@@ -4,7 +4,7 @@ Alice publishes a bundle and goes offline. Bob's first device, which Alice
 already trusts, and his laptop, linked after Alice left, each build a
 sender-key distribution for Alice from that same bundle and go offline. When
 Alice returns she should accept both, in either order, with neither sender
-coming back. See BranchScoped/prekey-collision-design.md.
+coming back. See Documentation/prekey-collision.md.
 """
 
 import pathlib

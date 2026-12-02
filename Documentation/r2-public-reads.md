@@ -1,4 +1,9 @@
-# Public reads on Cloudflare R2 (design note, for review)
+# Public reads on Cloudflare R2
+
+**Status (December 2):** implemented as proposed, including a new device's first read through the welcome bundle.
+Both runs of `Experiments/real_providers/test_two_people.py` pass with Alice and Bob on R2, each with two devices; see that experiment's README for results.
+The Hub retries a 401 from any read URL for up to 90 seconds, because a newly turned-on `r2.dev` domain refuses some reads for about a minute (below).
+Not addressed: custom domains, turning `r2.dev` off when a berth is retired, and `r2.dev` rate limits.
 
 ## The problem
 

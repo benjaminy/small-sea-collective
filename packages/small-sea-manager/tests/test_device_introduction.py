@@ -6,7 +6,7 @@ not know the laptop. The distribution carries the laptop's Constitution
 events, including the one Bob's first device signed to link it; Alice's
 Manager checks them as Core integration would, then requires her anchored
 authority view to name Bob, and only Bob, as the laptop's owner. See
-BranchScoped/device-introduction-design.md.
+Documentation/device-introduction.md.
 """
 
 import contextlib

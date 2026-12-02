@@ -1,6 +1,6 @@
 # Prekey consumption observations
 
-**Superseded on December 1:** sender-key distributions no longer use one-time prekeys (see `BranchScoped/prekey-collision-design.md`).
+**Superseded on December 1:** sender-key distributions no longer use one-time prekeys (see `Documentation/prekey-collision.md`).
 The Manager-based tests now check the replacement: two distributions built from one unchanged bundle are both received, interruption and invalid content leave the receiver's chains unchanged, and two concurrent receivers both succeed while installing the chain once.
 The Cuttlefish test still shows that `x3dh_send` picks the same first one-time prekey for two senders; the Manager no longer offers it one.
 The observations below describe the behavior before that change.
