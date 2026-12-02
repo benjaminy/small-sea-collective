@@ -44,6 +44,12 @@ SUPPORTED_MAJOR = 2
 #: canonical signed bytes; everything else in `extensions` is covered.
 SIGNATURES_KEY = "signatures"
 
+#: Key inside `extensions` holding a store's direct links, for stores whose
+#: readers fetch each object through its own URL rather than by name. The
+#: value is whatever the store's `direct_links` returned; Cod Sync carries it
+#: and signs it but does not interpret it.
+DIRECT_LINKS_KEY = "direct_links"
+
 _TOP_LEVEL_KEYS = frozenset(
     {"version", "link_id", "head", "bundle_id", "previous", "extensions"}
 )

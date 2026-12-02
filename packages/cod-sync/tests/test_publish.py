@@ -914,3 +914,103 @@ async def test_outstanding_parked_heads_keeps_incomparable_heads_and_dedupes_sha
         (parked_ref_name("left"), left),
         (parked_ref_name("right"), right),
     ]
+
+
+# ----------------------------------------------------------- direct links #
+
+
+class DirectLinkStore:
+    """A local store whose readers would fetch each object by its own URL.
+
+    It records whether the bundle was already stored when publication asked
+    for links, since some providers give a file a URL only once it exists.
+    """
+
+    def __init__(self, inner, publication):
+        self.inner = inner
+        self.publication = publication
+        self.bundle_stored_when_asked = []
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    async def direct_links(self, link):
+        bundle = self.publication / f"B-{link.bundle_id}.bundle"
+        self.bundle_stored_when_asked.append(bundle.exists())
+        links = {"bundle": f"https://example.test/{link.bundle_id}"}
+        if link.previous is not None:
+            links["previous_link"] = f"https://example.test/{link.previous.link_id}"
+        return links
+
+
+async def test_a_direct_link_store_gets_its_links_into_the_signed_link(scratch_dir):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+
+    from cod_sync.format import (
+        DIRECT_LINKS_KEY,
+        SIGNATURES_KEY,
+        canonical_link_bytes,
+        verify_link_signature,
+    )
+
+    scratch = pathlib.Path(scratch_dir)
+    publication = scratch / "publication"
+    repo = make_repo(scratch / "alice", "alice")
+    commit_file(repo, "a.txt", "a\n")
+    store = DirectLinkStore(make_store(publication), publication)
+    device_key = Ed25519PrivateKey.generate()
+    raw = device_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    public = device_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    signing = dict(signing_key=raw, teammate_id="alice", device_public_key=public)
+
+    await make_cod_sync(repo, store).publish(**signing)
+    first = await latest(store)
+    commit_file(repo, "b.txt", "b\n")
+    await make_cod_sync(repo, store).publish(**signing)
+    second = await latest(store)
+
+    assert store.bundle_stored_when_asked == [True, True]
+    assert dict(first.extensions[DIRECT_LINKS_KEY]) == {
+        "bundle": f"https://example.test/{first.bundle_id}",
+    }
+    assert dict(second.extensions[DIRECT_LINKS_KEY]) == {
+        "bundle": f"https://example.test/{second.bundle_id}",
+        "previous_link": f"https://example.test/{first.link_id}",
+    }
+    assert await store.get_link(second.link_id) == (await store.get_latest_link())[0]
+
+    # The signature covers the links, so a reader can trust where they point.
+    signature = second.extensions[SIGNATURES_KEY]["alice"]["signature"]
+    assert verify_link_signature(public, signature, canonical_link_bytes(second))
+    redirected = second.with_extensions({
+        **second.extensions,
+        DIRECT_LINKS_KEY: {"bundle": "https://attacker.test/x"},
+    })
+    assert not verify_link_signature(public, signature, canonical_link_bytes(redirected))
+
+
+async def test_a_failed_direct_link_lookup_stops_before_the_archived_link(scratch_dir):
+    scratch = pathlib.Path(scratch_dir)
+    publication = scratch / "publication"
+    repo = make_repo(scratch / "alice", "alice")
+    commit_file(repo, "a.txt", "a\n")
+
+    class FailingLookup(DirectLinkStore):
+        async def direct_links(self, link):
+            raise StoreProviderError("the provider refused to create a link")
+
+    store = FailingLookup(make_store(publication), publication)
+    with pytest.raises(PublicationRetryableError) as exc:
+        await make_cod_sync(repo, store).publish()
+
+    assert exc.value.write_phase == "direct_links"
+    assert isinstance(exc.value.cause, StoreProviderError)
+    assert list(publication.glob("L-*.yaml")) == []
+    with pytest.raises(ObjectNotFoundError):
+        await store.get_latest_link()

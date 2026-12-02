@@ -76,6 +76,11 @@ Unknown *top-level* keys are rejected.
 The reserved key `signatures` maps a teammate id to `{device_public_key, signature}`.
 The canonical signed bytes are the whole mapping with only `extensions.signatures` removed.
 
+The reserved key `direct_links` holds URLs for a store whose readers fetch each object through its own URL, such as a file's share link.
+The store chooses its contents; Cod Sync carries and signs them without interpreting them.
+Because some providers give a file a URL only once it exists, a publisher asks the store for these links after uploading the bundle and signs the link afterwards.
+This is experimental; see [Teammate reads on Dropbox and Google Drive](../../../Documentation/dropbox-drive-reads.md).
+
 ## 4. Versioning Rules
 
 Each link carries its own format version. This is a semver string (e.g. `"2.0.0"`).

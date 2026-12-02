@@ -35,6 +35,7 @@ from typing import Dict, List, Optional, Set
 
 from cod_sync.format import (
     COD_SYNC_VERSION,
+    DIRECT_LINKS_KEY,
     BundleDescriptor,
     Link,
     Predecessor,
@@ -62,6 +63,7 @@ PARKED_REF_PREFIX = "refs/cod-sync/parked"
 
 #: The three writes of one publication, in the order _upload performs them.
 PHASE_BUNDLE = "bundle"
+PHASE_DIRECT_LINKS = "direct_links"
 PHASE_ARCHIVED_LINK = "archived_link"
 PHASE_HEAD = "head"
 
@@ -253,8 +255,8 @@ class PublicationRetryableError(PublicationFailedError):
     """This invocation's head write was never issued or is proven closed.
 
     Nothing observed requires application integration first, so a later
-    invocation may publish again. Before the head write, write_phase names a
-    failed object upload; an initial observation failure has no write phase and
+    invocation may publish again. Before the head write, write_phase names the
+    step that failed: an object upload or the store's direct-link lookup; an initial observation failure has no write phase and
     appears in observation_failure. After a failed head write, the write is
     closed, either because the failure was conclusive or because an observation
     spent its condition — and if that observation itself failed, this says no
@@ -608,31 +610,49 @@ class CodSync:
         is also why a failure before the head write needs no settlement pass —
         the shared head cannot have moved, so the invocation is retryable with
         the phase that failed.
+
+        A store whose readers fetch each object through its own URL has a
+        `direct_links(link)` method. Some providers give a file a URL only
+        after it exists, so the store is asked after the bundle upload, and
+        the link is signed and encoded only then, with the URLs inside.
         """
+
+        def retryable(phase, exc):
+            return PublicationRetryableError(
+                "the publication failed before any head write",
+                attempted_head=attempted_head,
+                attempted_link_uid=link.link_id,
+                predecessor_head=predecessor.head,
+                predecessor_etag=predecessor.etag,
+                observed_head=predecessor.head,
+                observed_etag=predecessor.etag,
+                observed_link_uid=predecessor.link_uid,
+                observed_absent=predecessor.head is None,
+                write_phase=phase,
+                cause=exc,
+            )
+
+        try:
+            await self.store.put_bundle(link.bundle_id, bundle_path)
+        except StoreError as exc:
+            raise retryable(PHASE_BUNDLE, exc) from exc
+
+        direct_links = getattr(self.store, "direct_links", None)
+        if direct_links is not None:
+            try:
+                links = await direct_links(link)
+            except StoreError as exc:
+                raise retryable(PHASE_DIRECT_LINKS, exc) from exc
+            link = link.with_extensions({**link.extensions, DIRECT_LINKS_KEY: links})
+
         if signing_key is not None and teammate_id is not None:
             link = signed_link(link, signing_key, teammate_id, device_public_key)
         blob = encode_link(link)
 
-        for phase, write in (
-            (PHASE_BUNDLE, lambda: self.store.put_bundle(link.bundle_id, bundle_path)),
-            (PHASE_ARCHIVED_LINK, lambda: self.store.put_link(link.link_id, blob)),
-        ):
-            try:
-                await write()
-            except StoreError as exc:
-                raise PublicationRetryableError(
-                    "the publication failed before any head write",
-                    attempted_head=attempted_head,
-                    attempted_link_uid=link.link_id,
-                    predecessor_head=predecessor.head,
-                    predecessor_etag=predecessor.etag,
-                    observed_head=predecessor.head,
-                    observed_etag=predecessor.etag,
-                    observed_link_uid=predecessor.link_uid,
-                    observed_absent=predecessor.head is None,
-                    write_phase=phase,
-                    cause=exc,
-                ) from exc
+        try:
+            await self.store.put_link(link.link_id, blob)
+        except StoreError as exc:
+            raise retryable(PHASE_ARCHIVED_LINK, exc) from exc
 
         try:
             new_etag = await self.store.put_latest_link(
