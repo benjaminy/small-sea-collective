@@ -193,6 +193,8 @@ class IndexedBerth:
     def __init__(self, raw):
         self.raw = raw
         self.objects = {}
+        #: Entries for objects created with create_unlisted, not yet in the index.
+        self.pending = {}
         #: Set by the experiment: the next index write lands, but this device
         #: sees a transport error instead of the reply.
         self.lose_next_index_reply = False
@@ -211,24 +213,48 @@ class IndexedBerth:
         return self.objects[path]
 
     async def create(self, path, data) -> None:
-        """Create-only: exactly one device's object becomes the one the index names."""
-        mine = await self.raw.create(path, data)
+        """Create-only: exactly one device's object becomes the one the index names.
+
+        Entries this device deferred with create_unlisted go into the same
+        index update.
+        """
+        entries = {**self.pending, path: await self.raw.create(path, data)}
+        self.pending = {}
+        await self._add_entries(entries)
+
+    async def create_unlisted(self, path, data) -> None:
+        """Create an object now and add its index entry with the next create or flush.
+
+        Only for paths no other device will create (random bundle and link
+        names). Readers can't find the object until its entry is added.
+        """
+        self.pending[path] = await self.raw.create(path, data)
+
+    async def flush(self) -> None:
+        """Add every deferred entry in one index update."""
+        if self.pending:
+            entries, self.pending = self.pending, {}
+            await self._add_entries(entries)
+
+    async def _add_entries(self, entries) -> None:
         for _ in range(self.MAX_INDEX_ATTEMPTS):
             objects, etag = await self.raw.read_index()
             self.objects = objects
-            entry = objects.get(path)
-            if entry is not None:
-                if entry["file"] == mine["file"]:
-                    return  # an earlier index write of ours landed; we didn't see its reply
-                await self.raw.discard(path, mine)
-                raise CasConflictError(f"{path}: another device created it first")
+            ours = [p for p in entries if objects.get(p, {}).get("file") == entries[p]["file"]]
+            if len(ours) == len(entries):
+                return  # an earlier index write of ours landed; we didn't see its reply
+            taken = [p for p in entries if p in objects and p not in ours]
+            if taken:
+                for p in taken:
+                    await self.raw.discard(p, entries[p])
+                raise CasConflictError(f"{', '.join(taken)}: another device created it first")
             try:
-                await self._write_index({**objects, path: mine}, etag)
+                await self._write_index({**objects, **entries}, etag)
             except (CasConflictError, StoreTransportError):
-                continue  # read the index again to learn whether our entry is there
-            self.objects = {**objects, path: mine}
+                continue  # read the index again to learn whether our entries are there
+            self.objects = {**objects, **entries}
             return
-        raise StoreProviderError(f"{path}: gave up adding the index entry")
+        raise StoreProviderError(f"{', '.join(entries)}: gave up adding the index entries")
 
     async def read(self, path) -> Tuple[bytes, str]:
         entry = await self.lookup(path) if self.raw.uses_index_for_owner_reads else None
@@ -240,10 +266,17 @@ class IndexedBerth:
 
 
 class IndexOwnerStore:
-    """A cod-sync store over an IndexedBerth, for one of Alice's devices."""
+    """A cod-sync store over an IndexedBerth, for one of Alice's devices.
 
-    def __init__(self, berth: IndexedBerth):
+    With batch=True, the bundle and archived link go into the index in one
+    update just before the head write, instead of one update each.
+    The head write still follows the index update, so a reader never sees a
+    head that names something the index lacks.
+    """
+
+    def __init__(self, berth: IndexedBerth, batch: bool = False):
         self.berth = berth
+        self.batch = batch
 
     async def get_latest_link(self):
         return await self.berth.read(LATEST_LINK_PATH)
@@ -256,17 +289,25 @@ class IndexOwnerStore:
         with open(local_path, "wb") as handle:
             handle.write(data)
 
+    async def _create_object(self, path, data):
+        if self.batch:
+            await self.berth.create_unlisted(path, data)
+        else:
+            await self.berth.create(path, data)
+
     async def put_bundle(self, bundle_uid, local_path):
         with open(local_path, "rb") as handle:
-            await self.berth.create(bundle_path(bundle_uid), handle.read())
+            await self._create_object(bundle_path(bundle_uid), handle.read())
 
     async def put_link(self, link_uid, data):
-        await self.berth.create(link_path(link_uid), data)
+        await self._create_object(link_path(link_uid), data)
 
     async def put_latest_link(self, data, expected_etag, link_uid=None) -> Optional[str]:
         if expected_etag is None:
+            # A first head carries the deferred entries in its own index update.
             await self.berth.create(LATEST_LINK_PATH, data)
             return None
+        await self.berth.flush()
         return await self.berth.overwrite(LATEST_LINK_PATH, data, expected_etag)
 
 

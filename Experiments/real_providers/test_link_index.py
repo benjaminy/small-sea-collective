@@ -9,11 +9,13 @@ before it goes into the Hub:
   through one index; exactly one wins, and everyone reads the winner's bytes.
   A device whose index write lands but whose reply is lost still reports
   success on retry, and keeps its file.
-- test_index_chain: real cod-sync chains through the index: an idle poll
+- test_index_chain: real cod-sync chains through the index, with one index
+  update per new object and with the bundle's and link's entries batched
+  into one update before the head write: an idle poll
   doesn't refetch the index, a reader whose index is older than the head
   catches up, a second device extends the chain, and racing publications
   leave exactly one winner.
-- test_publish_and_read_times: for A and for B (the direct-link stores), how
+- test_publish_and_read_times: for A, A batched, and B (the direct-link stores), how
   long a publication takes, and how long until an anonymous reader holding
   the earlier state can fetch the new head and everything it names.
 
@@ -131,17 +133,19 @@ async def test_two_writers_claim_one_path(provider):
         print(f"[{provider}] a lost index reply: the retry found its own entry and kept its file")
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["per-object", "batched"])
 @pytest.mark.parametrize("provider", PROVIDERS)
-async def test_index_chain(provider, tmp_path):
+async def test_index_chain(provider, batch, tmp_path):
     token = _provider_token(provider)
     started = time.monotonic()
+    label = f"{provider}{' batched' if batch else ''}"
 
     def step(message):
-        print(f"[{provider} {time.monotonic() - started:6.1f}s] {message}")
+        print(f"[{label} {time.monotonic() - started:6.1f}s] {message}")
 
     async with httpx.AsyncClient() as client:
         device, index_url = await set_up_indexed(provider, client, token)
-        owner_store = lambda: IndexOwnerStore(device())
+        owner_store = lambda: IndexOwnerStore(device(), batch=batch)
         step(f"berth set up; Bob's one URL: {index_url}")
 
         # Idle polls: no head, no niche. Only the first poll fetches the index.
@@ -205,8 +209,8 @@ async def test_index_chain(provider, tmp_path):
         commit_file(first, "x.txt", "one first head\n")
         second = make_repo(tmp_path / "second", "alice")
         commit_file(second, "y.txt", "another first head\n")
-        outcomes = await race((first, IndexOwnerStore(fresh_device())),
-                              (second, IndexOwnerStore(fresh_device())))
+        outcomes = await race((first, IndexOwnerStore(fresh_device(), batch=batch)),
+                              (second, IndexOwnerStore(fresh_device(), batch=batch)))
         step(f"racing first publications: {outcomes}")
         assert sorted(outcomes).count("published") == 1
 
@@ -235,10 +239,11 @@ async def test_publish_and_read_times(provider, tmp_path):
     token = _provider_token(provider)
     rows = []
     async with httpx.AsyncClient() as client:
-        for option in ("A", "B"):
-            if option == "A":
+        for option in ("A", "A batched", "B"):
+            if option.startswith("A"):
                 device, index_url = await set_up_indexed(provider, client, token)
-                owner_store = lambda: IndexOwnerStore(device())
+                batch = option == "A batched"
+                owner_store = lambda: IndexOwnerStore(device(), batch=batch)
                 # poll_refresh=0: Bob checks for new heads every time, as a
                 # reader would after a signal or notification told it to.
                 bob_reader = reader(provider, client, index_url, poll_refresh=0)
@@ -246,8 +251,8 @@ async def test_publish_and_read_times(provider, tmp_path):
                 _, head_url, owner_store = await set_up_berth(provider, client, token)
                 bob_reader = DirectLinkReader(client, head_url)
 
-            alice = make_repo(tmp_path / f"alice-{option}", "alice")
-            bob = make_repo(tmp_path / f"bob-{option}", "bob")
+            alice = make_repo(tmp_path / f"alice-{option.replace(' ', '-')}", "alice")
+            bob = make_repo(tmp_path / f"bob-{option.replace(' ', '-')}", "bob")
             commit_file(alice, "start.txt", "first head\n")
             assert await publish_outcome(alice, owner_store()) == "published"
             await until_readable(bob, bob_reader, alice.resolve_ref("refs/heads/main"))
@@ -262,6 +267,6 @@ async def test_publish_and_read_times(provider, tmp_path):
                 readable = time.monotonic()
                 rows.append((option, n, published - started, readable - started, attempts))
 
-    print(f"\n[{provider}] option  commit  published(s)  readable(s)  reader fetches")
+    print(f"\n[{provider}] option      commit  published(s)  readable(s)  reader fetches")
     for option, n, pub, read, attempts in rows:
-        print(f"[{provider}]   {option}       {n}      {pub:8.1f}     {read:8.1f}       {attempts}")
+        print(f"[{provider}]   {option:10}  {n}      {pub:8.1f}     {read:8.1f}       {attempts}")
