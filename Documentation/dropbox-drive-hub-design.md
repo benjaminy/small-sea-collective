@@ -1,7 +1,7 @@
 # Dropbox and Drive berths in the Hub: a design sketch
 
 **Status (December 2):** a proposal; nothing is built in the Hub.
-An experiment of option A beside option B passed on both services; A costs the writer 3 to 4 more seconds per publication (see "Results").
+An experiment of option A beside option B passed on both services; with batched index updates, A costs the writer 1 to 2 more seconds per publication than B (see "Results").
 It builds on the probes and the direct-link experiment in [Teammate reads on Dropbox and Google Drive](dropbox-drive-reads.md), and on the read URL from [Public reads on Cloudflare R2](r2-public-reads.md).
 
 ## The problem
@@ -214,7 +214,25 @@ The second run included that change.
 
 Checks 1 and 2 of the plan hold.
 Whether a 40 to 75 percent longer publication is "clearly worse" is a judgment for a human.
-One way to cut it: add the bundle's and the link's entries in one index update, which needs the Hub's upload API to accept more than one object at a time.
+
+### Batched index updates (third run)
+
+In a third run, the owner's store could also hold back the bundle's and the link's index entries and add both in one update just before the head write; a first head's own entry joins that update.
+The head write still follows the index update, so a reader never sees a head that names something the index lacks.
+All 8 tests passed: the chain test ran per-object and batched on both services, and in all eight races the loser lost at its head write, as before.
+
+| | Dropbox A | Dropbox A batched | Dropbox B | Drive A | Drive A batched | Drive B |
+|---|---|---|---|---|---|---|
+| writer reports success | 11.9–13.9 | 9.8–10.3 | 8.6–9.5 | 9.4–10.3 | 7.3–7.9 | 5.6–7.3 |
+| reader holds the new head and all it names | 14.5–17.0 | 12.7–13.0 | 10.5–11.4 | 12.5–13.2 | 10.3–11.0 | 7.6–9.6 |
+
+Batching saved about 2 seconds per publication on both services.
+Batched A cost the writer about 1 second more than B on Dropbox and about 2 seconds more on Drive.
+The same option's times moved by up to a second between runs (Dropbox B took 8.3 to 8.7 seconds in the second run), so these differences are rough.
+
+In the Hub, batching needs one of two things:
+the Hub's upload API accepts several objects in one call, or the Hub holds a session's index entries across requests until the head write, which is what the experiment imitates.
+The second keeps cod-sync's store interface as it is but leaves the Hub holding state that a crash loses; the objects would then exist with no entries, which costs storage but no correctness, since the head never moved.
 
 ## What would change this recommendation
 
