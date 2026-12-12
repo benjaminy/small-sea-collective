@@ -1,7 +1,7 @@
 # Dropbox and Drive berths in the Hub: a design sketch
 
-**Status (December 2):** a proposal; nothing is built in the Hub.
-An experiment of option A beside option B passed on both services; with batched index updates, A costs the writer 1 to 2 more seconds per publication than B (see "Results").
+**Status (December 11):** a proposal; nothing is built in the Hub.
+An experiment of option A beside option B passed all four checks on both services; with batched index updates, A costs the writer 1 to 2 more seconds per publication than B (see "Results").
 It builds on the probes and the direct-link experiment in [Teammate reads on Dropbox and Google Drive](dropbox-drive-reads.md), and on the read URL from [Public reads on Cloudflare R2](r2-public-reads.md).
 
 ## The problem
@@ -42,7 +42,7 @@ Each entry also carries the provider's ID for the file, which the owner's device
 
 The storage announcement carries the index's URL.
 A reading Hub fetches the index, looks up the path, and fetches the URL.
-It fetches only from the provider's own hosts, on every redirect (for Dropbox, `dropbox.com` and `dropboxusercontent.com`; for Drive, `drive.google.com` and `drive.usercontent.google.com`), so an index can't send it to an arbitrary server.
+It fetches only over HTTPS from the provider's own hosts (for Dropbox, `dropbox.com` and `dropboxusercontent.com`; for Drive, `drive.google.com` and `drive.usercontent.google.com`), and it follows redirects one at a time, checking each destination before sending anything to it, so an index can't send it to an arbitrary server.
 
 On the owner's side, when the Hub creates an object at a new path, it makes the object's URL (Dropbox: create a shared link; Drive: build the download URL from the file ID) and adds the entry to the index with a compare-and-swap, retrying on conflict.
 Entries are only ever added, so a retry merges by taking the union.
@@ -65,6 +65,20 @@ The Hub's peer reader sees only paths, so it can't tell the two cases apart by i
 One way: the Hub treats `latest-link.yaml` and `signals.yaml` as polls, and every other path as named by something it already read.
 Another: the reading client says which case it is in.
 The experiment should test both cases before we choose.
+
+### On Dropbox, a create writes its bytes last
+
+On Dropbox the owner's devices read and overwrite by path, and a file has to exist before it has a URL to index.
+So if a Hub stopped between creating a file and adding its entry, the owner's devices would see the file while teammates wouldn't.
+For a first `latest-link.yaml` or `signals.yaml` that lasts: later writes overwrite the file in place and never add the missing entry.
+
+So a create on Dropbox takes three steps:
+create an empty file in `add` mode, make sure the index names whatever file is at the path, then write the bytes with a compare-and-swap on the empty file.
+If the Hub stops partway, it leaves an empty file, with or without an entry, and an empty file means "not created yet" to every reader.
+The next device to create the path finds the file, adds an entry naming that file's own ID, and writes its bytes.
+Adding that entry is safe because Dropbox paths are unique, so the file there is the one the index must name; if the first Hub is only slow, its own retry finds its file ID in the entry and carries on.
+The cost is one more upload and one more read on each create of a fixed path, and no caller can create an empty object at such a path.
+Bundles and links have random names that no other device creates, so they skip the three steps: a stranded one is only wasted storage.
 
 ### On Drive, the index decides which file a path means
 
@@ -116,6 +130,7 @@ The owner's Hub can use the index for its own reads and writes too, instead of f
   A path not in a fresh index is absent.
   The reader never has to interpret Dropbox's HTML page or Drive's `500`.
   It also removes the empty `latest-link.yaml` the experiment needed, because a head that doesn't exist yet simply has no entry.
+  (On Dropbox, an interrupted create can leave an empty head, which readers treat the same way.)
 - **It gives Drive create-only**, as above.
 - **It fits the R2 shape.**
   R2's explicit setup turns on a public domain and records a read URL; for Dropbox and Drive, explicit setup creates the empty index and its URL, the folder share on Drive, and records the index's URL in the same place.
@@ -180,6 +195,9 @@ A is ready for the Hub when the experiment shows three things:
    A reader that sees a head naming a link its cached index lacks catches up.
    A reader polling for a path nobody has created doesn't download the index on every poll.
 3. **Publication and read times** that don't make A clearly worse than B.
+4. **A writer that stops after creating a first head.**
+   On Dropbox, a writer creates `latest-link.yaml` and stops before any index update, losing everything it held in memory.
+   A fresh writer retries, and then the owner and an anonymous reader fetch the same chain.
 
 ## Results (December 2)
 
@@ -210,7 +228,7 @@ The second run included that change.
 
   A costs the writer about 3 seconds more per publication on Dropbox and 4 on Drive, from one index read and compare-and-swap for each of the two new objects (we haven't measured the split).
   Once the writer is done, a reader needs about 2.5 seconds on either option, so the index adds little on the reading side.
-  The reader in this test fetched the head every half second; a real reader waits for a signal or a notification.
+  The reader in this test started after the writer returned and fetched the head every half second, so these times are when the reader finished, not the moment the objects became readable; a real reader waits for a signal or a notification.
 
 Checks 1 and 2 of the plan hold.
 Whether a 40 to 75 percent longer publication is "clearly worse" is a judgment for a human.
@@ -232,7 +250,32 @@ The same option's times moved by up to a second between runs (Dropbox B took 8.3
 
 In the Hub, batching needs one of two things:
 the Hub's upload API accepts several objects in one call, or the Hub holds a session's index entries across requests until the head write, which is what the experiment imitates.
-The second keeps cod-sync's store interface as it is but leaves the Hub holding state that a crash loses; the objects would then exist with no entries, which costs storage but no correctness, since the head never moved.
+We prefer the first: one request per publication, naming the objects that belong together and the path to create or conditionally replace last.
+The caller knows those facts, and the Hub doesn't need to learn cod-sync's file names.
+Holding entries would make "upload succeeded" mean "not visible to teammates yet", depending on what the caller does next, and two publications in one session would share pending entries, which the experiment never tried.
+
+An earlier version of this section said a Hub that stopped while holding entries would cost only storage, since the head never moved.
+That is wrong for a first head on Dropbox: in the experiment's stores, the first head was the create that preceded the index update, so a writer stopping there left a head that owners could read and teammates couldn't, and later publications overwrote it without adding its entry.
+The stores now create fixed paths on Dropbox as described in "On Dropbox, a create writes its bytes last".
+Against a local fake of Dropbox, the new test for this case (check 4) fails with the old create and passes with the new one; the fourth run, below, passed it on both services.
+
+These runs counted a race as passing when exactly one writer reported success.
+The test now also requires the loser to fail at its head write with a compare-and-swap conflict, which every loser in these runs did.
+
+
+### Recovery after a stopped writer (fourth run, December 11)
+
+The fourth run included the three-step create on Dropbox, the crash test (check 4), the stricter race assertions, and the reader's per-hop redirect check.
+All 10 tests passed on both services.
+The Drive tests passed only after a new sign-in: Google refused to refresh the Drive token from December 2, most likely because it expires refresh tokens after 7 days for apps in testing mode.
+
+| | Dropbox A | Dropbox A batched | Dropbox B | Drive A | Drive A batched | Drive B |
+|---|---|---|---|---|---|---|
+| writer reports success | 11.8–12.4 | 9.8–10.5 | 8.3–8.8 | 8.0–8.4 | 6.7–6.9 | 4.9–5.4 |
+| reader holds the new head and all it names | 14.0–15.3 | 12.3–12.9 | 10.0–10.4 | 11.0–11.4 | 9.6–10.4 | 6.9–7.5 |
+
+Batched A again cost the writer about 1.5 seconds more than B on both services.
+The timed publications all extend an existing head, so these times don't include the three-step create, which only a first head pays.
 
 ## What would change this recommendation
 

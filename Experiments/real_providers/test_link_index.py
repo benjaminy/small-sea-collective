@@ -14,7 +14,12 @@ before it goes into the Hub:
   into one update before the head write: an idle poll
   doesn't refetch the index, a reader whose index is older than the head
   catches up, a second device extends the chain, and racing publications
-  leave exactly one winner.
+  leave exactly one winner, and the loser loses the compare-and-swap at
+  its head write.
+- test_writer_stops_after_first_head: a writer stops right after creating
+  the first head, before any index update, and loses everything in memory;
+  a fresh writer retries, and the owner and an anonymous reader fetch the
+  same chain.
 - test_publish_and_read_times: for A, A batched, and B (the direct-link stores), how
   long a publication takes, and how long until an anonymous reader holding
   the earlier state can fetch the new head and everything it names.
@@ -34,7 +39,7 @@ import anyio
 import httpx
 import pytest
 
-from cod_sync.store import CasConflictError, ObjectNotFoundError, StoreError
+from cod_sync.store import LATEST_LINK_PATH, CasConflictError, ObjectNotFoundError, StoreError
 
 from direct_link_stores import DirectLinkReader
 from index_stores import (
@@ -86,6 +91,13 @@ async def set_up_indexed(provider, client, token):
 
 def reader(provider, client, index_url, **kwargs):
     return IndexReader(client, index_url, ALLOWED_HOSTS[provider], **kwargs)
+
+
+def assert_one_winner(outcomes):
+    """Exactly one publication won, and the other lost at its head write."""
+    assert sorted(outcomes).count("published") == 1, outcomes
+    loser = next(o for o in outcomes if o != "published")
+    assert "write_phase=head" in loser and "cause=CasConflictError" in loser, loser
 
 
 async def outcome(coro):
@@ -202,7 +214,7 @@ async def test_index_chain(provider, batch, tmp_path):
         commit_file(alice2, "c2.txt", "second device, racing\n")
         outcomes = await race((alice1, owner_store()), (alice2, owner_store()))
         step(f"racing publications: {outcomes}")
-        assert sorted(outcomes).count("published") == 1
+        assert_one_winner(outcomes)
 
         fresh_device, _ = await set_up_indexed(provider, client, token)
         first = make_repo(tmp_path / "first", "alice")
@@ -212,7 +224,50 @@ async def test_index_chain(provider, batch, tmp_path):
         outcomes = await race((first, IndexOwnerStore(fresh_device(), batch=batch)),
                               (second, IndexOwnerStore(fresh_device(), batch=batch)))
         step(f"racing first publications: {outcomes}")
-        assert sorted(outcomes).count("published") == 1
+        assert_one_winner(outcomes)
+
+
+class WriterStopped(Exception):
+    """Stands in for a Hub that stops; not a StoreError, so cod-sync doesn't handle it."""
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+async def test_writer_stops_after_first_head(provider, tmp_path):
+    token = _provider_token(provider)
+    async with httpx.AsyncClient() as client:
+        device, index_url = await set_up_indexed(provider, client, token)
+        alice = make_repo(tmp_path / "alice", "alice")
+        commit_file(alice, "a.txt", "first head\n")
+        head = alice.resolve_ref("refs/heads/main")
+
+        # The first file this writer creates at latest-link.yaml is its last act.
+        stopping = device()
+        create = stopping.raw.create
+
+        async def create_then_stop(path, data):
+            result = await create(path, data)
+            if path == LATEST_LINK_PATH:
+                raise WriterStopped(f"stopped after creating {path}")
+            return result
+
+        stopping.raw.create = create_then_stop
+        with pytest.raises(WriterStopped):
+            await cod_sync(alice, IndexOwnerStore(stopping, batch=True)).publish()
+        print(f"\n[{provider}] the writer stopped after creating the first head")
+
+        # A fresh writer, as after a restart: nothing carries over but the repo.
+        assert await publish_outcome(alice, IndexOwnerStore(device(), batch=True)) == "published"
+        print(f"[{provider}] a fresh writer published")
+
+        owner = make_repo(tmp_path / "owner", "alice")
+        fetched = await cod_sync(owner, IndexOwnerStore(device(), batch=True)).fetch()
+        assert fetched.observed_head == head
+        anonymous = make_repo(tmp_path / "bob", "bob")
+        fetched = await cod_sync(anonymous, reader(provider, client, index_url)).fetch()
+        assert fetched.observed_head == head
+        anonymous.checkout_branch("main", head)
+        assert files(anonymous) == ["a.txt"]
+        print(f"[{provider}] the owner and an anonymous reader fetched the same head")
 
 
 async def until_readable(repo, store, head, timeout=180):

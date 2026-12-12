@@ -41,6 +41,7 @@ from direct_link_stores import (
 )
 
 INDEX_PATH = "link-index.yaml"
+MAX_REDIRECTS = 5
 
 #: A reader fetches only from these hosts or their subdomains, on every hop.
 ALLOWED_HOSTS = {
@@ -70,6 +71,8 @@ class DropboxIndexRaw(DropboxOwnerStore):
 
     `add` mode already makes a create fail if the path exists, so on Dropbox
     the index never decides a create; the owner reads and overwrites by path.
+    That also means a file can exist at a path the index lacks, so
+    IndexedBerth creates a path in three steps (see create_by_path).
     """
 
     uses_index_for_owner_reads = False
@@ -83,6 +86,14 @@ class DropboxIndexRaw(DropboxOwnerStore):
     async def create(self, path, data) -> dict:
         meta = await self._upload_metadata(path, data, {".tag": "add"})
         return {"file": meta["id"], "url": await self._new_file_url(path)}
+
+    async def entry_at(self, path) -> dict:
+        """The index entry for the file already at `path`, which another device created."""
+        resp = await _send(self.client, "POST", f"{DROPBOX_API}/files/get_metadata",
+                           headers=self._auth(), json={"path": self._path(path)})
+        if resp.status_code != 200:
+            raise StoreProviderError(f"reading {path}'s metadata: {resp.status_code} {_dropbox_error(resp)}")
+        return {"file": resp.json()["id"], "url": await self._file_url(path)}
 
     async def _new_file_url(self, path) -> str:
         # The file is new, so try to create its link before listing.
@@ -218,9 +229,35 @@ class IndexedBerth:
         Entries this device deferred with create_unlisted go into the same
         index update.
         """
+        if not self.raw.uses_index_for_owner_reads:
+            await self.create_by_path(path, data)
+            return
         entries = {**self.pending, path: await self.raw.create(path, data)}
         self.pending = {}
         await self._add_entries(entries)
+
+    async def create_by_path(self, path, data) -> None:
+        """Create-only where paths are unique and owners read by path (Dropbox).
+
+        The file at a path is the one the index must name, but the file has
+        to exist before it has a URL to index. So the device creates an empty
+        file, makes sure the index names whatever file is at the path, and
+        writes the bytes last, with a compare-and-swap on the empty file.
+        If a device stops partway, it leaves an empty file, with or without
+        an entry; both mean "not created yet", and the next device to create
+        the path finishes the entry and writes its own bytes.
+        So a caller can't create an empty object at such a path.
+        """
+        try:
+            entry = await self.raw.create(path, b"")
+        except CasConflictError:
+            entry = await self.raw.entry_at(path)
+        entries, self.pending = {**self.pending, path: entry}, {}
+        await self._add_entries(entries)
+        current, etag = await self.raw.read(path, entry)
+        if current:
+            raise CasConflictError(f"{path}: another device created it first")
+        await self.raw.update(path, entry, data, etag)
 
     async def create_unlisted(self, path, data) -> None:
         """Create an object now and add its index entry with the next create or flush.
@@ -279,7 +316,10 @@ class IndexOwnerStore:
         self.batch = batch
 
     async def get_latest_link(self):
-        return await self.berth.read(LATEST_LINK_PATH)
+        data, etag = await self.berth.read(LATEST_LINK_PATH)
+        if not data:
+            raise ObjectNotFoundError(LATEST_LINK_PATH)  # created but not yet written
+        return data, etag
 
     async def get_link(self, link_uid):
         return (await self.berth.read(link_path(link_uid)))[0]
@@ -290,10 +330,10 @@ class IndexOwnerStore:
             handle.write(data)
 
     async def _create_object(self, path, data):
-        if self.batch:
-            await self.berth.create_unlisted(path, data)
-        else:
-            await self.berth.create(path, data)
+        # Bundle and link names are random, so no other device creates them.
+        await self.berth.create_unlisted(path, data)
+        if not self.batch:
+            await self.berth.flush()
 
     async def put_bundle(self, bundle_uid, local_path):
         with open(local_path, "rb") as handle:
@@ -339,16 +379,23 @@ class IndexReader:
         self.index_fetches = 0
 
     def _check_host(self, url):
-        host = urlsplit(str(url)).hostname or ""
-        if not any(host == h or host.endswith("." + h) for h in self.allowed_hosts):
-            raise StoreProviderError(f"refusing to read from {host}")
+        parts = urlsplit(str(url))
+        host = parts.hostname or ""
+        if parts.scheme != "https" or not any(host == h or host.endswith("." + h) for h in self.allowed_hosts):
+            raise StoreProviderError(f"refusing to read from {parts.scheme}://{host}")
 
     async def _fetch(self, url, name) -> httpx.Response:
-        self._check_host(url)
+        # Follow redirects one at a time, checking each destination before
+        # sending anything to it.
         self.requests += 1
-        resp = await _send(self.client, "GET", url, follow_redirects=True)
-        for hop in [*resp.history, resp]:
-            self._check_host(hop.url)
+        for _ in range(MAX_REDIRECTS + 1):
+            self._check_host(url)
+            resp = await _send(self.client, "GET", url)
+            if not resp.is_redirect:
+                break
+            url = resp.next_request.url
+        else:
+            raise StoreProviderError(f"{name}: more than {MAX_REDIRECTS} redirects")
         # The index says the object exists, so an HTML page here is an error,
         # not an absence (Dropbox serves one for a dead link).
         if resp.status_code != 200 or resp.headers.get("content-type", "").startswith("text/html"):
@@ -383,7 +430,10 @@ class IndexReader:
     # named by something already read.
 
     async def get_latest_link(self):
-        return await self.get(LATEST_LINK_PATH, evidence=False)
+        data, etag = await self.get(LATEST_LINK_PATH, evidence=False)
+        if not data:
+            raise ObjectNotFoundError(LATEST_LINK_PATH)  # created but not yet written
+        return data, etag
 
     async def get_link(self, link_uid):
         return (await self.get(link_path(link_uid), evidence=True))[0]
