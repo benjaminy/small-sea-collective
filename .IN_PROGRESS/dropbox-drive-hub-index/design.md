@@ -1,7 +1,8 @@
 # Option A in the Hub: design notes
 
 **Status (December 11):** second draft, after a teammate's review.
-Four questions are decided (below); Drive's setup is open (section 2); Dropbox is being built.
+Four questions are decided (below); Drive's setup is open (section 2).
+Dropbox (step 3) is built and staged, tested only against a fake of Dropbox's API; see "Built so far".
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
 
 ## Decisions so far
@@ -138,4 +139,15 @@ Micro tests run against fakes of the providers' HTTP APIs (respx, as the existin
 5. Invitations and new-device bootstrap.
 6. Measure publication times, and decide on batching.
 
-Step 3 doesn't depend on step 2, so it is being built first.
+Step 3 doesn't depend on step 2, so it was built first.
+
+## Built so far (staged, not committed)
+
+- `small_sea_hub/adapters/indexed.py`: `IndexedStorageAdapter` (the owner's side, for Dropbox), `IndexReader` (a teammate's side), and `read_route_kind`.
+- `SmallSeaDropboxAdapter` gained the raw operations; the backend wraps every Dropbox adapter in `IndexedStorageAdapter`, refuses ordinary I/O before setup (`cloud_setup_incomplete`), and reads Dropbox and Drive read URLs through the index.
+  The Dropbox branches that read with the reader's own token are gone.
+- `/peer_cloud_file` and `/cloud_proxy` take `expect_present`; cod-sync's peer and proxy stores send it for links and bundles.
+- Micro tests: `packages/small-sea-hub/tests/test_indexed_dropbox.py`, against a stateful fake of the Dropbox endpoints, and two in cod-sync's `test_hub_stores.py`.
+- Opt-in, not yet run: `Experiments/real_providers/test_hub_index_adapter.py` (the Hub's adapter and reader against the real Dropbox) and `probe_index_reads.py` (step 1).
+
+Not covered yet: an end-to-end micro test through `/cloud/setup`, an upload and a peer read with a real participant's databases; identity bootstrap on Dropbox (step 5); the cost of three-step creates.
