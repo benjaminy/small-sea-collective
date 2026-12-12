@@ -1,200 +1,141 @@
 # Option A in the Hub: design notes
 
-**Status (December 11):** first draft; nothing is decided and nothing is built.
-It maps the choices the Hub faces in carrying option A from the experiment into Small Sea, recommends where the evidence points, and marks what is still open.
+**Status (December 11):** second draft, after a teammate's review.
+Four questions are decided (below); Drive's setup is open (section 2); Dropbox is being built.
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
+
+## Decisions so far
+
+| Question | Decision |
+|---|---|
+| How the announcement says "use the index" | The protocol decides: `dropbox` and `gdrive` mean an index, `r2` a base URL. One function, shared by every Hub read path, makes that mapping. No `read_route_kind` field; we reconsider only with a concrete reason. |
+| Batching | Second build, after measuring the Hub. Measure Dropbox's three-step creates separately, so their cost isn't credited to batching later. |
+| Drive's index file ID | Parsed from the recorded read URL. The Drive adapter both builds and parses that URL, and a micro test checks they round-trip. |
+| Drive v2 and testing-mode sign-in | Both accepted for R&D, as separate risks. Keep the stale-etag probe (`probe_gdrive_cas.py`) as an opt-in regression check; find out whether the app can leave testing mode without a full verification, since `drive.file` is a non-sensitive scope. |
 
 ## What the Hub has to do
 
 For a berth on Dropbox or Drive, the owner's Hub keeps `link-index.yaml`, which maps each path to an anonymous URL, and a teammate's Hub reads by looking paths up in it.
-The experiment's `IndexedBerth` already does the owner's half by path, without knowing cod-sync; `IndexReader` does the reader's half.
-The Hub needs those two pieces plus six things the experiment skipped:
+The experiment's `IndexedBerth` does the owner's half by path, without knowing cod-sync; `IndexReader` does the reader's half.
+The Hub needs those two pieces plus:
 
-1. setup that creates the berth's folder and index, and records the index's URL;
-2. a way for the storage announcement to say "look paths up in this index";
-3. every own-berth write going through the index: cod-sync objects, `signals.yaml`, and runtime artifacts;
-4. one request per publication, so the bundle's and link's index entries go in one update;
-5. peer reads, invitation reads and bootstrap reads through the index;
-6. a Drive adapter that works at all: compare-and-swap through v2, files in a shared folder instead of `appDataFolder`, and IDs from the index instead of name lookups.
-
-Each section below takes one of these.
+1. setup that creates the berth's folder and index, and records the index's URL, without two devices creating two indexes;
+2. every own-berth write going through the index: cod-sync objects, `signals.yaml`, and runtime artifacts;
+3. peer reads, invitation reads and bootstrap reads through the index;
+4. a Drive adapter that works at all: compare-and-swap through v2, files in a shared folder instead of `appDataFolder`, and IDs from the index instead of name lookups.
 
 ## 1. Where the index code lives
 
-**Option 1a: a wrapper over a raw adapter (recommended).**
 A new `IndexedStorageAdapter` implements today's adapter interface (`download`, `upload_overwrite`, `upload_fresh`, `upload_if_match`) on top of a raw Dropbox or Drive adapter, the way `IndexedBerth` sits over `DropboxIndexRaw` and `DriveIndexRaw`.
-The raw adapters gain the small operations the experiment used: `create`, `read`, `update`, `discard`, `read_index`, `write_index`, and on Dropbox `entry_at`.
+The raw adapters gain the small operations the experiment used.
 Everything above the adapter (`upload_to_cloud`, `_bump_berth_signal`, runtime artifacts) keeps calling the same four methods.
-The index rules (adding entries with compare-and-swap, a lost reply, Drive's create-only, Dropbox's three-step create) live in one place and get one set of micro tests.
+The index rules (adding entries with compare-and-swap, a lost reply, Drive's create-only, Dropbox's three-step create, the empty-file contract) live in one place with one set of micro tests.
+(The alternative, index upkeep inside each adapter, would repeat the retry and recovery logic twice.)
 
-**Option 1b: index upkeep inside each adapter.**
-Fewer classes, but the same retry and recovery logic twice, and the Drive and Dropbox versions would drift.
+## 2. Setup
 
-## 2. Setup and the index's location
+`enable_public_reads()` runs only at explicit setup and returns a URL that the Hub records in `berth_cloud_allocation.read_url`.
+Every push calls explicit setup first (`ensure_cloud_ready` in the Manager's NoteToSelf and team pushes, and in ssc-files' sync), so on every device setup runs again and again; it must be idempotent, and two devices running it must end up with one index.
 
-`enable_public_reads()` already runs only at explicit setup and returns a URL that the Hub records in `berth_cloud_allocation.read_url`.
-For Dropbox and Drive it would:
+### Dropbox: idempotent because every name is fixed
 
-- **Dropbox:** create `link-index.yaml` in the berth's folder (`add` mode), create its shared link, and return the link.
-- **Drive:** the berth's folder must already be a shared folder (see section 6); create the index file and return its download URL.
+The berth's folder is a path (the allocation's `location`), and the index's path in it is fixed.
+Setup uploads an empty index in `add` mode; if one exists, it keeps it.
+It then lists or creates the index's shared link, and reuses an existing one when Dropbox reports `shared_link_already_exists`.
+Two devices running setup at once, whether or not their NoteToSelf replicas have synchronized, end with the same index and the same URL.
+So Dropbox needs no coordination, and the first build covers it.
 
-Every owner device must update the same index.
-On Dropbox the path is fixed, so that's automatic.
-On Drive the index's file ID is the shared fact, and **the read URL already contains it** (`drive.google.com/uc?export=download&id=…`), so the owner's devices can take the ID from the recorded URL instead of a new column.
-That needs no new Hub write, but it ties the owner's own lookups to the format of a URL meant for readers.
-A separate column for the index's file ID is the explicit alternative; it would be a new entry in the spec's table of permitted Hub writes.
+### Drive: two devices can create two indexes
 
-**Two devices setting up at once.**
-Today's `_writeback_read_url` overwrites unconditionally.
-With an index, two devices that set up the same berth at once on Drive would each create an index file, and whichever writeback came second would win while the first device keeps writing to the loser.
-The writeback must become conditional (set only if `read_url` is still empty or already equal), and the loser must delete its index and use the winner's.
-On Dropbox the second `add` fails, so the loser just reads the existing link.
+On Drive, a folder and the index are found by ID, and a create always makes a new file.
+A conditional `read_url` writeback arbitrates only between writers on one database.
+Two devices whose NoteToSelf replicas haven't synchronized can each create a folder and an index, each record its own in its own database, each publish through its own, and only then synchronize, leaving two indexes that each hold publications the other lacks.
+The existing check for multiple allocation rows wouldn't catch this, since both devices changed the same row.
 
-## 3. How the announcement says "use the index"
+Two ways out, neither tested:
 
-The announcement carries `protocol`, `url`, `location` and `read_url`.
-A reader needs to know whether `read_url` is a base to append the path to (R2) or an index to look paths up in.
+- **2a: the allocating device finishes setup before the allocation is usable elsewhere.**
+  The Manager that creates the allocation runs setup and records the folder and index before its NoteToSelf push carries the row to sibling devices.
+  A sibling whose row has no read URL reports "setup incomplete" instead of creating anything.
+  The open part is how the Hub tells the allocating device's setup call from a sibling's, since both call the same endpoint.
+- **2b: the allocation carries IDs generated in advance.**
+  Drive's `files.generateIds` returns IDs that a later create may use, and a second create with the same ID fails with `409`, which the reads probe confirmed for files.
+  If the Manager asked the Hub for a folder ID and an index ID when it allocates (the Hub makes the provider call; the Manager records the result), every device's setup would create the same two files, and the second create of each would fail harmlessly.
+  This makes setup idempotent the way Dropbox's fixed names do.
+  Unknowns: whether a pre-generated ID works for a folder, whether such IDs expire before use, and what the allocation needs to store (the folder ID fits `location`; the index ID would be a second value).
 
-- **3a: a `read_route_kind` field** (`base_url` or `index_url`), signed with the rest.
-  The sketch and the teammate's earlier notes chose this.
-  It needs a team schema change, a signature-format change, and updates wherever announcements are compared (the Hub's `_require_own_storage_announcement` and the Manager's announcement checks compare all four fields today).
-- **3b: the kind follows from the protocol.**
-  `dropbox` and `gdrive` always mean an index, and `r2` always means a base URL.
-  No schema change.
-  It stops working the day one protocol needs both kinds, such as an index on S3 to hide listings.
-- **3c: the kind in the URL**, for example a fragment `#index`.
-  No schema change and explicit, but it overloads a URL with a meaning no other reader of it would expect.
+Either way, no device deletes an index it finds it lost to: once an index may have received publications, it is evidence to keep until someone understands what happened.
 
-Recommendation: **3b for the first build, with 3a kept as the planned replacement.**
-The AGENTS.md rule is to defer decisions the next step will change, and the first build will show whether anything else wants an index.
-This reverses the sketch's choice of an explicit kind, for that reason only.
+Recommendation: probe 2b first (a folder create with a generated ID, and a repeat), since if it works it removes the coordination problem rather than managing it.
 
-## 4. Writes through the index
+### Before setup finishes
 
-Today's adapter interface has three write modes, and each has a meaning on an indexed berth:
+Ordinary I/O also materializes storage, but only explicit setup may create the index.
+An upload, a download or a signal bump on an indexed berth whose allocation has no read URL fails with a new `CloudSetupIncompleteExn` (a `CloudStorageRequiredExn`, reason `cloud_setup_incomplete`).
+Creating objects before the index exists would recreate the invisible publication that the fourth run fixed.
 
-| Mode | Path not in the index | Path in the index |
-|---|---|---|
-| `upload_fresh` (create-only) | create, then add the entry; on Dropbox, the three steps | conflict |
-| `upload_if_match` | conflict | overwrite with compare-and-swap; the entry doesn't change |
-| `upload_overwrite` | create as above; if another device created it first, overwrite theirs | overwrite |
+## 3. Writes through the index
 
-Who uses each:
+| Mode | Path not in the index | Path in the index, empty file | Path in the index, with bytes |
+|---|---|---|---|
+| `upload_fresh` (create-only) | create, then add the entry; on Dropbox, the three steps | finish the create: write over the empty file with compare-and-swap | conflict |
+| `upload_if_match` | conflict | conflict | overwrite with compare-and-swap; the entry doesn't change |
+| `upload_overwrite` | create as above; if another device created it first, overwrite theirs | write over the empty file | overwrite |
 
-- cod-sync's `SmallSeaStore`: create-only for bundles and links, create-only or compare-and-swap for the head.
-- `_bump_berth_signal`: create-only for the first `signals.yaml`, then compare-and-swap.
-- `upload_runtime_artifact`: overwrite or compare-and-swap, at fixed paths like `runtime/redistribution/{target}/{sender}.json`.
+Callers: cod-sync's `SmallSeaStore` (create-only for bundles and links; create-only or compare-and-swap for the head), `_bump_berth_signal` (create-only for the first `signals.yaml`, then compare-and-swap), and `upload_runtime_artifact` (overwrite or compare-and-swap).
 
-**Which paths need Dropbox's three-step create.**
-The experiment sent only cod-sync heads through it, because the caller knew bundle and link names were random.
-The adapter sees only paths.
-Options:
+**The empty-file contract.**
+An interrupted three-step create on Dropbox leaves an empty file, with or without an entry.
+The wrapper treats an empty file as absent everywhere: an owner's `download` reports it absent, a create finishes it, and a reader treats an empty object as absent.
+So the wrapper refuses a zero-byte upload on an indexed berth.
+No current caller uploads zero bytes: cod-sync objects, `signals.yaml` and runtime artifacts all have content, and encrypted uploads are never empty.
 
-- **4a: every create on Dropbox takes three steps.**
-  Simple and safe, at one more upload and one more read per bundle and link; we haven't measured what that adds to a publication.
-- **4b: the caller says the name is unique.**
-  A flag on the upload request; cod-sync sets it for bundles and links.
-- **4c: the request in section 5 implies it.**
-  Objects in a publication request are unique names by contract; anything uploaded alone takes three steps.
+**Every Dropbox create takes three steps** in the first build, bundles and links included.
+The adapter sees only paths, and the experiment's shortcut for random names came from the caller.
+Measure what the extra upload and read cost per publication; one request per publication would later let the caller declare its names unique.
 
-Recommendation: 4c, which falls out of section 5 for free, with 4a as the fallback if section 5 waits.
+**Caches.**
+The owner's Hub caches each berth's index on the backend, since it builds a new adapter for every operation; the cache is keyed by allocation ID, account and location, so a replaced allocation never sees the old one's entries.
+A reader's cache is keyed by the index URL it read, for the same reason.
+Both refresh on a miss.
 
-**The owner's index cache.**
-Drive owners look up every file ID in the index, and every create reads the index before its compare-and-swap.
-The Hub builds a new adapter for every operation, so a cache has to live on the backend, keyed by berth, and refresh on a miss.
-It is Hub-local runtime state, which the Hub may keep without a spec exception.
+## 4. Reads
 
-## 5. One request per publication
-
-The experiment saved about 2 seconds per publication by adding the bundle's and link's entries in one index update just before the head write.
-The teammate's notes and the last round settled that the caller should say which objects belong together, rather than the Hub holding entries between requests.
-The shape is still open:
-
-- **5a: everything in one HTTP request.**
-  `POST /cloud_publication` with the bundle, the link, the head, and the head's expected etag or "create".
-  The Hub creates the objects, adds their entries in one update, then writes the head.
-  Simple and stateless, but a large bundle travels base64-encoded inside one JSON body, as single uploads already do.
-- **5b: upload unlisted, then commit by name.**
-  The client uploads the bundle and link with a flag that says "don't index yet", then sends a commit request naming those paths and carrying the head.
-  The provider holds the objects between requests, not the Hub; on commit the Hub needs each object's URL and ID again (Dropbox: list or create its link by path; Drive: find the ID by name, which is safe for random names).
-  A client that never commits leaves unindexed objects, which cost only storage.
-  This costs the commit a lookup per object that 5a doesn't need.
-
-On the cod-sync side, the protocol calls `put_bundle`, `put_link` and `put_latest_link` separately.
-Two ways to keep that:
-
-- **5c: `SmallSeaStore` holds the bundle and link on the client** and sends everything with `put_latest_link`.
-  The protocol is unchanged, but a bundle failure would surface in the head phase, which changes how cod-sync classifies the failure (a failure before the head write is retryable without settlement; the Hub would have to report "nothing applied" distinctly, as `write_never_applied` already does for conditional writes).
-- **5d: an optional store method**, `put_publication(bundle, link, head, expected_etag)`, which the protocol calls when a store has it, as it does for `direct_links` today.
-  The phases stay explicit, at the cost of a second publication path inside cod-sync.
-
-Recommendation: decide after a first build without batching.
-Per-object A worked in every run and cost the writer about 3 to 4 seconds more than B; a first build that gets the index, reads and Drive right, and adds batching second, would leave this choice until the Hub's own timings exist.
-If batching goes in the first build, 5a with 5d is the smallest change I can see.
-
-## 6. The Drive adapter
-
-The current adapter is marked as not fit for cod-sync data, for three reasons the experiment answered:
-
-- **Compare-and-swap** moves to the v2 API's `If-Match`, as `_put_if_match` does in the experiment; v3 ignores preconditions silently.
-- **Folder.** `appDataFolder` can't be shared, so the berth's location becomes an ordinary folder that the app creates and shares with anyone holding the link.
-  Materialization already writes back a provider-issued locator (`berth_cloud_allocation.location`) conditionally, so creating the folder there fits the existing spec entry.
-  Sharing it is a management call, so it belongs with explicit setup (section 2), next to creating the index.
-- **IDs** come from the index, so `path_metadata` (today a per-account cache of name→ID, shared by every berth on the account) goes away for indexed berths.
-
-The sign-in scope stays `drive.file`.
-Two things to settle with a human first:
-
-- **Drive v2.** Compare-and-swap depends on it alone. We know of no announced end, but should check before building on it.
-- **Testing-mode tokens.** Google expired the experiment's refresh token after about a week; every Hub would hit that until the app is verified and published.
-
-## 7. Reads
-
-**Peer reads.** `_download_peer_file_for` gains an index branch: look the path up in a cached copy of the teammate's index, refresh it by the rules the experiment tested, and fetch the URL anonymously, following redirects one at a time and only to the provider's own hosts.
-The cache is per teammate and berth, in memory.
+**Peer reads.** `_download_peer_file_for` gains an index branch: look the path up in a cached copy of the teammate's index, refresh it by the rules the experiment tested, and fetch the URL anonymously, following redirects one at a time, over HTTPS, and only to the provider's own hosts.
 
 **Which misses are polls.**
-A miss means "fetch the index again and wait" when the reader has evidence the path exists, and "absent, unless the cached index is old" when it is polling.
-The Hub sees only paths.
-
-- **7a: the Hub decides by path.** `signals.yaml` and anything ending in `latest-link.yaml` are polls; everything else is evidence.
-  It makes the Hub know a cod-sync file name.
-- **7b: the client says so** with a parameter on `/peer_cloud_file`, such as `expect=present`, which `PeerSmallSeaStore` sets for links and bundles.
-  The Hub's own `signals.yaml` reads are polls.
-
-Recommendation: 7b; it keeps cod-sync's names out of the Hub, and the default (a poll) is the cheap one.
+The client says so: `/peer_cloud_file` takes `expect_present`, which `PeerSmallSeaStore` sets for links and bundles.
+Without it, a miss is a poll: the Hub reports the path absent and fetches the index again at most every 10 seconds.
+With it, the Hub fetches the index again and keeps retrying for up to 90 seconds.
+The Hub's own `signals.yaml` reads are polls.
 
 **ETags.**
-`_download_from_read_url` fails a read with no ETag, and the Hub uses peer etags to notice change: `get_peer_core_signal_etag` and cod-sync's head reads compare them.
-The experiment's reader didn't need one, and we haven't checked whether Dropbox's or Drive's anonymous downloads return a stable ETag.
-If they don't, the Hub can hash the bytes; that works for change detection but not for anything that sends the value back to the provider, and a reader never does.
-This needs a probe before the read path is built.
+The Hub uses peer etags to notice change (`get_peer_core_signal_etag`, and cod-sync's head reads), and `_download_from_read_url` fails a read with no ETag.
+Whether Dropbox's and Drive's anonymous downloads return a stable ETag is unprobed.
+Until a probe answers, the index read uses the response's ETag if there is one and otherwise a hash of the bytes, which detects change but can't be sent back to the provider (a reader never does).
 
-**Invitations and bootstrap.** `proxy_cloud_file` and `bootstrap_cloud_file` take a `read_url` and fetch `{read_url}/{path}`.
-They need the same branch.
-Bootstrap supports only S3 and R2 today; adding Dropbox and Drive there is part of this work, since a new device of an owner whose NoteToSelf lives on Drive must read it before it has credentials.
-(Whether a new device should read its own NoteToSelf through the anonymous route at all, rather than with the owner's credentials once signed in, is a question for whoever owns bootstrap.)
+**Invitations and bootstrap.** `proxy_cloud_file` and `bootstrap_cloud_file` need the same index branch; bootstrap supports only S3 and R2 today.
 
 **What goes.** The Dropbox branches in `_download_peer_file_for` and `proxy_cloud_file` read a teammate's folder with the reader's own token, which assumes everyone shares one Dropbox account.
-They would go.
 
-## 8. Tests
+## 5. The Drive adapter
 
-Micro tests run against fakes of the two providers' HTTP APIs through `httpx.MockTransport`, as the experiment's local harness does, covering the index rules (lost reply, Drive's losing create, Dropbox's stranded empty file), the three write modes, setup races, and reads with and without evidence.
-`Experiments/real_providers/` stays the opt-in check against the real services, now pointed at the Hub's adapters instead of its own stores.
+- **Compare-and-swap** moves to the v2 API's `If-Match`, as `_put_if_match` does in the experiment; v3 ignores preconditions silently.
+- **Folder.** `appDataFolder` can't be shared, so the berth's location becomes an ordinary folder that the app creates and shares with anyone holding the link (and see section 2 for who creates it).
+- **IDs** come from the index, so `path_metadata` (a per-account cache of name→ID shared by every berth on the account) goes away for indexed berths.
 
-## A possible order of work
+## 6. Tests
 
-1. Probe: ETags on anonymous Dropbox and Drive downloads.
-2. The indexed adapter wrapper and the Dropbox raw adapter, with micro tests.
-3. Setup and the read route (3b), and peer reads through the index; Dropbox end to end with per-object index updates.
-4. The Drive adapter (v2, shared folder, IDs from the index).
-5. Invitations and bootstrap through the index.
-6. One request per publication, if the Hub's own timings call for it.
+Micro tests run against fakes of the providers' HTTP APIs (respx, as the existing Dropbox adapter tests do), covering the index rules, the three write modes, the empty-file contract, setup run twice, the pre-setup refusal, and reads with and without `expect_present`.
+`Experiments/real_providers/` stays the opt-in check against the real services.
 
-## Questions for a human
+## Order of work
 
-1. Read route: protocol-implied kind now (3b), or the schema change now (3a)?
-2. Batching: in the first build, or after it?
-3. Drive's index ID: read from the recorded URL, or a new column with its own spec entry?
-4. Is it acceptable that Dropbox and Drive berths keep relying on Drive v2 and on a Google app that stays in testing mode until someone verifies it?
+1. Probe: ETags on anonymous Dropbox and Drive downloads, and Drive folders created with generated IDs.
+2. Settle Drive's setup (section 2).
+3. The wrapper and Dropbox end to end, including interrupted creates and `signals.yaml`.
+4. Drive, and a demonstration that two independently signed-in devices extend the same chain, with an experiment that uses two real NoteToSelf replicas and delays their synchronization during setup.
+5. Invitations and new-device bootstrap.
+6. Measure publication times, and decide on batching.
+
+Step 3 doesn't depend on step 2, so it is being built first.
