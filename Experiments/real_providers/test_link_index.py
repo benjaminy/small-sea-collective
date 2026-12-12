@@ -15,7 +15,8 @@ before it goes into the Hub:
   doesn't refetch the index, a reader whose index is older than the head
   catches up, a second device extends the chain, and racing publications
   leave exactly one winner, and the loser loses the compare-and-swap at
-  its head write.
+  its head write. Each racer waits until both have read the old head, so
+  neither can see the other's new head before writing its own.
 - test_writer_stops_after_first_head: a writer stops right after creating
   the first head, before any index update, and loses everything in memory;
   a fresh writer retries, and the owner and an anonymous reader fetch the
@@ -91,6 +92,38 @@ async def set_up_indexed(provider, client, token):
 
 def reader(provider, client, index_url, **kwargs):
     return IndexReader(client, index_url, ALLOWED_HOSTS[provider], **kwargs)
+
+
+class BothReadFirst:
+    """Wraps two racing stores so that neither returns from its first head read until both have read.
+
+    Without this, one publication could finish before the other reads the
+    head; the second would then see the winner's head and correctly stop
+    before its head write, and the race would test nothing.
+    """
+
+    def __init__(self, store, shared):
+        self.store, self.shared, self.waited = store, shared, False
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    async def get_latest_link(self):
+        try:
+            return await self.store.get_latest_link()
+        finally:
+            if not self.waited:
+                self.waited = True
+                self.shared["read"] += 1
+                if self.shared["read"] == 2:
+                    self.shared["both"].set()
+                with anyio.fail_after(120):
+                    await self.shared["both"].wait()
+
+
+def racing(first_store, second_store):
+    shared = {"read": 0, "both": anyio.Event()}
+    return BothReadFirst(first_store, shared), BothReadFirst(second_store, shared)
 
 
 def assert_one_winner(outcomes):
@@ -212,7 +245,8 @@ async def test_index_chain(provider, batch, tmp_path):
         alice1.checkout_branch("main", fetched.observed_head)
         commit_file(alice1, "c1.txt", "first device, racing\n")
         commit_file(alice2, "c2.txt", "second device, racing\n")
-        outcomes = await race((alice1, owner_store()), (alice2, owner_store()))
+        first_store, second_store = racing(owner_store(), owner_store())
+        outcomes = await race((alice1, first_store), (alice2, second_store))
         step(f"racing publications: {outcomes}")
         assert_one_winner(outcomes)
 
@@ -221,8 +255,9 @@ async def test_index_chain(provider, batch, tmp_path):
         commit_file(first, "x.txt", "one first head\n")
         second = make_repo(tmp_path / "second", "alice")
         commit_file(second, "y.txt", "another first head\n")
-        outcomes = await race((first, IndexOwnerStore(fresh_device(), batch=batch)),
-                              (second, IndexOwnerStore(fresh_device(), batch=batch)))
+        first_store, second_store = racing(IndexOwnerStore(fresh_device(), batch=batch),
+                                           IndexOwnerStore(fresh_device(), batch=batch))
+        outcomes = await race((first, first_store), (second, second_store))
         step(f"racing first publications: {outcomes}")
         assert_one_winner(outcomes)
 

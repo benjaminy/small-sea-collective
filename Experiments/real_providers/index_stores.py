@@ -390,9 +390,11 @@ class IndexReader:
         self.requests += 1
         for _ in range(MAX_REDIRECTS + 1):
             self._check_host(url)
-            resp = await _send(self.client, "GET", url)
+            resp = await _send(self.client, "GET", url, follow_redirects=False)
             if not resp.is_redirect:
                 break
+            if not resp.has_redirect_location:
+                raise StoreProviderError(f"{name}: {resp.status_code} without a usable Location")
             url = resp.next_request.url
         else:
             raise StoreProviderError(f"{name}: more than {MAX_REDIRECTS} redirects")

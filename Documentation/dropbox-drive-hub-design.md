@@ -185,7 +185,7 @@ For each, measure two times per publication:
 how long until the writer reports success, and how long until an anonymous reader can fetch everything the new head names.
 The 7 to 12 seconds recorded so far measure only the first.
 
-A is ready for the Hub when the experiment shows three things:
+A is ready for the Hub when the experiment shows four things:
 
 1. **Two Drive writers claiming one path through one index.**
    Setup provisions one index and gives its file ID to both devices; they create the same path with different bytes at once.
