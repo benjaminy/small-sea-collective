@@ -1,8 +1,8 @@
 # Option A in the Hub: design notes
 
-**Status (December 11):** second draft, after a teammate's review.
-Four questions are decided (below); Drive's setup is open (section 2).
-Dropbox (step 3) is built and staged, tested only against a fake of Dropbox's API; see "Built so far".
+**Status (December 12):** second draft, after a teammate's review.
+Four questions are decided (below); Drive's setup is open (section 2), and the step-1 probe found 2b workable.
+Dropbox (step 3) is built and staged; it passed its micro tests and one run against the real Dropbox; see "Built so far".
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
 
 ## Decisions so far
@@ -67,7 +67,9 @@ Two ways out, neither tested:
 
 Either way, no device deletes an index it finds it lost to: once an index may have received publications, it is evidence to keep until someone understands what happened.
 
-Recommendation: probe 2b first (a folder create with a generated ID, and a repeat), since if it works it removes the coordination problem rather than managing it.
+Recommendation: 2b, since it removes the coordination problem rather than managing it.
+The probe (`probe_index_reads.py`, December 12, one test account) found that it works for both files the berth needs: a folder created with a generated ID succeeded, a second create with the same ID returned `409 A file already exists with the provided ID`, and the same held for an index file created inside that folder.
+Still unknown: whether generated IDs expire if unused for a while, which matters because the allocation and the first setup may be days apart.
 
 ### Before setup finishes
 
@@ -112,8 +114,12 @@ The Hub's own `signals.yaml` reads are polls.
 
 **ETags.**
 The Hub uses peer etags to notice change (`get_peer_core_signal_etag`, and cod-sync's head reads), and `_download_from_read_url` fails a read with no ETag.
-Whether Dropbox's and Drive's anonymous downloads return a stable ETag is unprobed.
-Until a probe answers, the index read uses the response's ETag if there is one and otherwise a hash of the bytes, which detects change but can't be sent back to the provider (a reader never does).
+The probe (December 12) found:
+- **Dropbox** serves an ETag from `dl.dropboxusercontent.com` (such as `1797085277371661d`); two reads of the same bytes got the same ETag, and an overwrite changed it.
+- **Drive** serves no ETag from `drive.usercontent.google.com`, only `Last-Modified`.
+
+So the reader uses the response's ETag if there is one (Dropbox) and otherwise a SHA-256 of the bytes (Drive), which detects change but can't be sent back to the provider; a reader never does.
+Dropbox serves these files as `application/binary`, not `application/octet-stream`; the reader refuses only HTML, so that is fine.
 
 **Invitations and bootstrap.** `proxy_cloud_file` and `bootstrap_cloud_file` need the same index branch; bootstrap supports only S3 and R2 today.
 
@@ -148,6 +154,7 @@ Step 3 doesn't depend on step 2, so it was built first.
   The Dropbox branches that read with the reader's own token are gone.
 - `/peer_cloud_file` and `/cloud_proxy` take `expect_present`; cod-sync's peer and proxy stores send it for links and bundles.
 - Micro tests: `packages/small-sea-hub/tests/test_indexed_dropbox.py`, against a stateful fake of the Dropbox endpoints, and two in cod-sync's `test_hub_stores.py`.
-- Opt-in, not yet run: `Experiments/real_providers/test_hub_index_adapter.py` (the Hub's adapter and reader against the real Dropbox) and `probe_index_reads.py` (step 1).
+- Opt-in: `Experiments/real_providers/test_hub_index_adapter.py`, the Hub's adapter and reader against the real Dropbox, passed on December 12 (one run, one test account): setup twice, creates, compare-and-swap, overwrite, a reader catching up on a path its cached index lacked, a stopped create finished by the next one, and two devices creating one path at once (the loser got `path/conflict/file`).
+- `probe_index_reads.py` (step 1); results in sections 2 and 4.
 
 Not covered yet: an end-to-end micro test through `/cloud/setup`, an upload and a peer read with a real participant's databases; identity bootstrap on Dropbox (step 5); the cost of three-step creates.
