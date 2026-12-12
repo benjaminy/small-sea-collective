@@ -498,7 +498,8 @@ def test_hub_token_refresh_changes_only_the_allocated_accounts_token_and_expiry(
     adapter = backend._make_storage_adapter_from_record(session, cloud)
 
     assert refresh_calls == [("target-client", "target-secret", "target-refresh")]
-    assert adapter.access_token == "refreshed-access"
+    # A Dropbox adapter comes wrapped in the berth's index (IndexedStorageAdapter).
+    assert getattr(adapter, "raw", adapter).access_token == "refreshed-access"
     assert _credential_row(root, alice_hex, target) == (
         *target_before[:4], "refreshed-access", refreshed_expiry,
     )

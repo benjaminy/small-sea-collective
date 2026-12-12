@@ -460,7 +460,7 @@ def _bob_watches_only(app_name, playground_dir, monkeypatch, inbox_results, noti
     assert (core_berth == backend._lookup_session(session_hex).berth_id) == (app_name == "SmallSeaCollectiveCore")
     core_writes = [1]
 
-    def peer_signal(ss_session, _teammate_id_hex, _path):
+    def peer_signal(ss_session, _teammate_id_hex, _path, _expect_present=False):
         if ss_session.berth_id == core_berth:
             body = f'version: 1\n"{core_berth.hex()}": {core_writes[0]}\n'
             return True, body.encode(), f"core-{core_writes[0]}"

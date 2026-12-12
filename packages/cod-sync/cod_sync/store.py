@@ -430,6 +430,11 @@ class _HubStore:
     def _download_endpoint(self, cloud_path: str) -> Tuple[str, dict]:
         raise NotImplementedError
 
+    #: Whether the endpoint takes `expect_present`: a read of a teammate's
+    #: indexed berth (Dropbox, Drive) waits for a path a head names, but
+    #: reports a missing head at once.
+    _sends_expect_present = False
+
     # -- status classification -- #
 
     @staticmethod
@@ -480,13 +485,19 @@ class _HubStore:
         except Exception as exc:
             raise StoreTransportError(f"request failed: {exc}") from exc
 
-    async def _download(self, cloud_path: str) -> Tuple[bytes, Optional[str]]:
+    async def _download(
+        self, cloud_path: str, expect_present: bool = False
+    ) -> Tuple[bytes, Optional[str]]:
         data = bytearray()
-        etag = await self._read_download(cloud_path, data.extend)
+        etag = await self._read_download(cloud_path, data.extend, expect_present)
         return bytes(data), etag
 
-    async def _read_download(self, cloud_path: str, write_chunk) -> Optional[str]:
+    async def _read_download(
+        self, cloud_path: str, write_chunk, expect_present: bool = False
+    ) -> Optional[str]:
         endpoint, params = self._download_endpoint(cloud_path)
+        if expect_present and self._sends_expect_present:
+            params = {**params, "expect_present": "true"}
         try:
             async with self._client.stream(
                 "GET", endpoint, params=params, headers=self._auth
@@ -522,12 +533,14 @@ class _HubStore:
     async def get_latest_link(self) -> Tuple[bytes, Optional[str]]:
         return await self._download(LATEST_LINK_PATH)
 
+    # A link or bundle is read because a head or link already named it.
+
     async def get_link(self, link_uid: str) -> bytes:
-        return (await self._download(link_path(link_uid)))[0]
+        return (await self._download(link_path(link_uid), expect_present=True))[0]
 
     async def download_bundle(self, bundle_uid: str, local_path) -> None:
         with open(local_path, "wb") as handle:
-            await self._read_download(bundle_path(bundle_uid), handle.write)
+            await self._read_download(bundle_path(bundle_uid), handle.write, expect_present=True)
 
 
 class SmallSeaStore(_HubStore):
@@ -615,6 +628,8 @@ class PeerSmallSeaStore(_HubStore):
         "peer_storage_unknown": PeerStorageUnknownError,
     }
 
+    _sends_expect_present = True
+
     def _download_endpoint(self, cloud_path: str):
         return "/peer_cloud_file", {
             "teammate_id": self.teammate_id_hex,
@@ -701,17 +716,21 @@ class ExplicitProxyStore(_HubStore):
             params["read_url"] = self._read_url
         return "/cloud_proxy", params
 
+    _sends_expect_present = True
+
     def _transform(self, data: bytes) -> bytes:
         if self._download_transform is None:
             return data
         return self._download_transform(data)
 
-    async def _download(self, cloud_path: str) -> Tuple[bytes, Optional[str]]:
-        data, etag = await super()._download(cloud_path)
+    async def _download(
+        self, cloud_path: str, expect_present: bool = False
+    ) -> Tuple[bytes, Optional[str]]:
+        data, etag = await super()._download(cloud_path, expect_present)
         return self._transform(data), etag
 
     async def download_bundle(self, bundle_uid: str, local_path) -> None:
-        data, _etag = await super()._download(bundle_path(bundle_uid))
+        data, _etag = await super()._download(bundle_path(bundle_uid), expect_present=True)
         with open(local_path, "wb") as handle:
             handle.write(self._transform(data))
 

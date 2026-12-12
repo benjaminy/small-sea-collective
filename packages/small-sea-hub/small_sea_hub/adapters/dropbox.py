@@ -11,6 +11,17 @@ from small_sea_hub.cloud_errors import (
     provider_failure,
 )
 
+from .indexed import (
+    IndexAbsent,
+    IndexConflict,
+    IndexProviderError,
+    IndexTransportError,
+    decode_index,
+    encode_index,
+    INDEX_PATH,
+)
+
+DROPBOX_API = "https://api.dropboxapi.com/2"
 DROPBOX_CONTENT = "https://content.dropboxapi.com/2"
 
 
@@ -84,29 +95,7 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
         else:
             mode = {".tag": "update", "update": expected_etag}
 
-        api_arg = {
-            "path": self._make_path(path),
-            "mode": mode,
-            "autorename": False,
-            "mute": True,
-        }
-        if expected_etag is not None:
-            # Without this, Dropbox reports success for a conditional write whose
-            # bytes match the file already there, so two writers who both
-            # computed the same new contents would each think they won.
-            api_arg["strict_conflict"] = True
-        api_arg = json.dumps(api_arg)
-
-        resp = httpx.post(
-            f"{DROPBOX_CONTENT}/files/upload",
-            headers=self._headers(
-                {
-                    "Dropbox-API-Arg": api_arg,
-                    "Content-Type": "application/octet-stream",
-                }
-            ),
-            content=data,
-        )
+        resp = self._upload_request(path, data, mode, strict=expected_etag is not None)
 
         if resp.status_code == 409:
             body = resp.json()
@@ -127,3 +116,123 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
         if not rev:
             raise CloudValidatorMissingExn("Dropbox returned no revision")
         return True, rev, "Object updated successfully"
+
+    def _upload_request(self, path: str, data: bytes, mode: dict, strict: bool) -> httpx.Response:
+        api_arg = {
+            "path": self._make_path(path),
+            "mode": mode,
+            "autorename": False,
+            "mute": True,
+        }
+        if strict:
+            # Without this, Dropbox reports success for a conditional write whose
+            # bytes match the file already there, so two writers who both
+            # computed the same new contents would each think they won.
+            api_arg["strict_conflict"] = True
+        return httpx.post(
+            f"{DROPBOX_CONTENT}/files/upload",
+            headers=self._headers(
+                {
+                    "Dropbox-API-Arg": json.dumps(api_arg),
+                    "Content-Type": "application/octet-stream",
+                }
+            ),
+            content=data,
+        )
+
+    # ---- Raw operations for IndexedStorageAdapter (adapters/indexed.py) ----
+    #
+    # Dropbox paths are unique and `add` mode refuses an existing path, so the
+    # owner reads and writes by path; the index exists for anonymous readers.
+
+    uses_index_for_owner_reads = False
+
+    def _send(self, url: str, what: str, **kwargs) -> httpx.Response:
+        try:
+            return httpx.post(url, timeout=60, **kwargs)
+        except httpx.HTTPError as exn:
+            raise IndexTransportError(f"{what}: {type(exn).__name__}") from exn
+
+    def _raw_upload(self, path: str, data: bytes, mode: dict) -> dict:
+        try:
+            resp = self._upload_request(path, data, mode, strict=mode[".tag"] != "overwrite")
+        except httpx.HTTPError as exn:
+            raise IndexTransportError(f"writing {path}: {type(exn).__name__}") from exn
+        if resp.status_code == 409 and "conflict" in _error_summary(resp):
+            raise IndexConflict(f"{path}: {_error_summary(resp)}")
+        if resp.status_code != 200:
+            raise IndexProviderError(f"writing {path}: HTTP {resp.status_code} {_error_summary(resp)}")
+        return resp.json()
+
+    def create(self, path: str, data: bytes) -> dict:
+        """Create-only; return the index entry for the new file."""
+        meta = self._raw_upload(path, data, {".tag": "add"})
+        return {"file": meta["id"], "url": self.link(path)}
+
+    def entry_at(self, path: str) -> dict:
+        """The index entry for the file already at `path`."""
+        resp = self._send(f"{DROPBOX_API}/files/get_metadata", f"reading {path}'s metadata",
+                          headers=self._headers(), json={"path": self._make_path(path)})
+        if resp.status_code != 200:
+            raise IndexProviderError(f"reading {path}'s metadata: HTTP {resp.status_code} {_error_summary(resp)}")
+        return {"file": resp.json()["id"], "url": self.link(path)}
+
+    def read(self, path: str) -> tuple[bytes, str]:
+        try:
+            ok, data, rev = self.download(path)
+        except httpx.HTTPError as exn:
+            raise IndexTransportError(f"reading {path}: {type(exn).__name__}") from exn
+        if not ok:
+            if rev.absent:
+                raise IndexAbsent(path)
+            raise IndexProviderError(str(rev))
+        return data, rev
+
+    def update(self, path: str, data: bytes, rev: str) -> str:
+        return self._raw_upload(path, data, {".tag": "update", "update": rev})["rev"]
+
+    def overwrite(self, path: str, data: bytes) -> str:
+        return self._raw_upload(path, data, {".tag": "overwrite"})["rev"]
+
+    def link(self, path: str) -> str:
+        """The file's public link for anonymous download, reusing an existing one.
+
+        Two devices may both find no link and both try to create one; the
+        slower gets shared_link_already_exists and reads the other's.
+        """
+        url = self._listed_link(path)
+        if url is None:
+            resp = self._send(f"{DROPBOX_API}/sharing/create_shared_link_with_settings",
+                              f"linking {path}", headers=self._headers(),
+                              json={"path": self._make_path(path),
+                                    "settings": {"audience": "public", "access": "viewer"}})
+            if resp.status_code == 200:
+                url = resp.json()["url"]
+            elif resp.status_code == 409 and "shared_link_already_exists" in _error_summary(resp):
+                url = self._listed_link(path)
+            if url is None:
+                raise IndexProviderError(f"linking {path}: HTTP {resp.status_code} {_error_summary(resp)}")
+        return url.replace("dl=0", "dl=1")
+
+    def _listed_link(self, path: str) -> str | None:
+        resp = self._send(f"{DROPBOX_API}/sharing/list_shared_links", f"listing links for {path}",
+                          headers=self._headers(),
+                          json={"path": self._make_path(path), "direct_only": True})
+        if resp.status_code != 200:
+            raise IndexProviderError(f"listing links for {path}: HTTP {resp.status_code} {_error_summary(resp)}")
+        links = resp.json().get("links", [])
+        return links[0]["url"] if links else None
+
+    def read_index(self) -> tuple[dict, str]:
+        data, rev = self.read(INDEX_PATH)
+        return decode_index(data), rev
+
+    def write_index(self, objects: dict, rev: str) -> None:
+        self.update(INDEX_PATH, encode_index(objects), rev)
+
+
+def _error_summary(resp: httpx.Response) -> str:
+    try:
+        return resp.json().get("error_summary", resp.text[:200])
+    except ValueError:
+        return resp.text[:200]

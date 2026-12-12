@@ -122,7 +122,7 @@ the execution responsibility that produces the result:
 | Storage | Permitted Hub write | Limit |
 | --- | --- | --- |
 | NoteToSelf `core.db`, `berth_cloud_allocation.location` | A provider-issued locator for an existing allocation | The Hub receives the result of materialization. It does not choose or replace the allocation, and the conditional writeback rejects a result for an allocation that has since changed. |
-| NoteToSelf `core.db`, `berth_cloud_allocation.read_url` | The HTTPS base URL that explicit storage setup turned on for public reads | Written only by explicit setup (`/cloud/setup` and the Manager's per-berth setup), for the same allocation ID and account it set up. The Manager signs it into the next storage announcement. |
+| NoteToSelf `core.db`, `berth_cloud_allocation.read_url` | The HTTPS read URL that explicit storage setup produced for public reads: a base URL (R2) or the berth's index URL (Dropbox); the protocol says which | Written only by explicit setup (`/cloud/setup` and the Manager's per-berth setup), for the same allocation ID and account it set up. The Manager signs it into the next storage announcement. |
 | NoteToSelf `device_local.db`, cloud credentials | A refreshed access token and expiry | Refresh happens during Hub provider I/O. This is not authority to create an account or to connect, replace, or disconnect credentials. |
 | NoteToSelf `device_local.db`, cryptographic runtime state | Sender and receiver key material, key rotation, runtime reconciliation state, and redistribution delivery and receipt marks | The Hub performs the operation that advances this state. Membership, admission, and key-distribution policy stay with the Manager. |
 
@@ -231,7 +231,8 @@ R2 refuses public bucket policies and ACLs, and anonymous S3 reads.
 Explicit storage setup turns on the bucket's `r2.dev` domain through Cloudflare's API and records it as the allocation's `read_url`.
 Ordinary object I/O never calls Cloudflare's API.
 
-**Reads through a read URL:** when a teammate's selected announcement, or an invitation's inviter route, carries a `read_url`, the Hub fetches `{read_url}/{path}` with an anonymous HTTPS GET instead of using the protocol's own reader.
+**Reads through a read URL:** when a teammate's selected announcement, or an invitation's inviter route, carries a `read_url`, the Hub reads through it anonymously instead of using the protocol's own reader.
+The protocol decides what the URL means (`read_route_kind`): for Dropbox and Google Drive it is an index (see Dropbox below); for every other protocol it is a base URL, and the Hub fetches `{read_url}/{path}` with an anonymous HTTPS GET.
 A 404 means the object is absent.
 A newly turned-on `r2.dev` domain refuses some reads with 401 for about a minute, so the Hub retries a 401 once a second for up to 90 seconds before reporting a failure.
 The Hub refuses a read URL that is not HTTPS, and encodes the key as a URL path, so characters like `#` and `?` stay part of the key.
@@ -252,6 +253,22 @@ until publication is keyed by a provider-enforced unique file ID.
 **Dropbox** (`protocol = "dropbox"`): OAuth2.
 Same token refresh pattern as Google Drive. The berth allocation `location`
 is the folder prefix.
+
+A teammate can read a Dropbox file anonymously only through that file's own shared link, so a Dropbox berth is an *indexed berth*.
+The owner's Hub keeps `link-index.yaml` in the berth's folder, mapping each path it has created to the file's ID and anonymous URL.
+Explicit storage setup creates the index (create-only, so a second device or a second run finds the same file) and its shared link, and records that link as the allocation's `read_url`.
+Until then, ordinary I/O on the berth fails with `cloud_storage_required` / `cloud_setup_incomplete`, so no object exists that the index doesn't name.
+
+The owner reads and overwrites by path.
+A create takes three steps, so a Hub that stops partway never leaves a file the owner can read and teammates can't: create an empty file in create-only mode (or find the one already there), make sure the index names that file, then write the bytes with a compare-and-swap on the empty file.
+An empty file therefore means "created but not yet written": a download reports it absent, the next create finishes it, and the Hub refuses a zero-byte upload to an indexed berth.
+The Hub keeps the last index it read per allocation, account and location.
+
+A teammate's Hub keeps one cached copy of each index, per index URL.
+It looks a path up in the cached index, and follows redirects one at a time, over HTTPS, and only to `dropbox.com` and `dropboxusercontent.com` (or their subdomains), checking each destination before sending anything to it.
+A path missing from the cached index is absent, and the Hub fetches the index again at most every 10 seconds, unless the reader passed `expect_present` (a head names the object): then the Hub fetches the index again and keeps trying for up to 90 seconds.
+An empty object is absent; an HTML page in place of an object the index names is a failure, not an absence.
+When the response has no ETag, the Hub uses a SHA-256 of the bytes as the etag.
 
 ### Credential Management
 
@@ -800,6 +817,7 @@ Errors:
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_allocation_conflict" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "announcement_missing" }`
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_setup_incomplete" }` for an indexed berth (Dropbox) whose index explicit setup hasn't created yet
 - `409` with `{ "error": "epoch_key_unavailable" }` for an encrypted NoteToSelf session on a device with no NoteToSelf key
 - `403` with `{ "error": "note_to_self_requires_encryption" }` for a passthrough NoteToSelf session
 
@@ -819,14 +837,17 @@ Errors:
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_allocation_conflict" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "announcement_missing" }`
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_setup_incomplete" }`
 
 ---
 
-**`GET /peer_cloud_file?teammate_id=<hex>&path=<remote path>`** — Download a file from a peer's
+**`GET /peer_cloud_file?teammate_id=<hex>&path=<remote path>[&expect_present=true]`** — Download a file from a peer's
 cloud location via the Hub proxy. The Hub resolves the target
 teammate's readable location solely through the newest valid
 `teammate_berth_storage_announcement` for `(teammate_id, session.berth_id)`.
 There is no `team_device` transport fallback.
+`expect_present` says the caller has evidence the object exists, such as a link or bundle that a head names; it changes only how an indexed berth's reader treats a path its cached index lacks (see Dropbox above).
+Cod Sync sets it for links and bundles. `GET /cloud_proxy` takes it too.
 
 Response: the object bytes as `application/octet-stream`, with the object's
 etag in the `ETag` header.

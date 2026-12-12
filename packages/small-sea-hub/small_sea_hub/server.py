@@ -1400,12 +1400,13 @@ async def manager_berth_cloud_setup(
 async def download_peer_cloud_file(
     teammate_id: str,
     path: str,
+    expect_present: bool = False,
     session_hex: str = Depends(_require_session),
 ):
     small_sea = app.state.backend
     try:
         ok, data, etag = await _in_thread(
-            small_sea._download_peer_file, session_hex, teammate_id, path
+            small_sea._download_peer_file, session_hex, teammate_id, path, expect_present
         )
         if ok:
             # Decryption saves sender-key state, so it stays on the event loop,
@@ -1471,6 +1472,7 @@ async def proxy_cloud_file(
     bucket: str,
     path: str,
     read_url: str = "",
+    expect_present: bool = False,
     session_hex: str = Depends(_require_session),
 ):
     """Proxy a file download from an arbitrary cloud location.
@@ -1482,7 +1484,8 @@ async def proxy_cloud_file(
     """
     small_sea = app.state.backend
     ok, data, etag = await _in_thread(
-        small_sea.proxy_cloud_file, session_hex, protocol, url, bucket, path, read_url=read_url
+        small_sea.proxy_cloud_file, session_hex, protocol, url, bucket, path,
+        read_url=read_url, expect_present=expect_present,
     )
     if not ok:
         return _download_failure_response(path, etag)

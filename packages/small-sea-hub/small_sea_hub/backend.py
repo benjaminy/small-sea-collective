@@ -27,6 +27,8 @@ from small_sea_hub.adapters import (SmallSeaDropboxAdapter,
                                     SmallSeaGDriveAdapter, SmallSeaGotifyAdapter,
                                     SmallSeaNtfyAdapter, SmallSeaS3Adapter,
                                     SmallSeaStorageAdapter)
+from small_sea_hub.adapters.indexed import (INDEX_READ_HOSTS, IndexedStorageAdapter,
+                                            IndexReader, read_route_kind)
 from small_sea_hub.adapters.oauth import (is_token_expired,
                                           refresh_dropbox_token,
                                           refresh_google_token)
@@ -38,6 +40,7 @@ from small_sea_hub.cloud_errors import (
     CloudCredentialsMissingExn,
     CloudLocationMissingExn,
     CloudMaterializationFailedExn,
+    CloudSetupIncompleteExn,
     CloudStorageRequiredExn,
     CloudUserActionRequiredExn,
     MaterializationOutcome,
@@ -329,6 +332,12 @@ class SmallSeaBackend:
         console_level = getattr(logging, log_level.upper(), logging.INFO)
         self.logger = setup_logging(log_file=log_path, console_level=console_level)
         self._initialize_small_sea_db()
+        #: The last index this Hub read for each indexed berth it writes,
+        #: keyed by allocation, account and location, so a replaced
+        #: allocation never sees the old one's entries.
+        self._owner_index_caches: dict[tuple, dict] = {}
+        #: One reader per teammate index URL; a new route starts empty.
+        self._index_readers: dict[str, IndexReader] = {}
 
     def _now(self) -> datetime:
         return self._now_fn()
@@ -1322,38 +1331,6 @@ class SmallSeaBackend:
 
     # ---- Cloud storage ----
 
-    def _get_cloud_link(self, ss_session: SmallSeaSession):
-        # TODO: Should we check permissions? Probably.
-        with attached_note_to_self_connection(
-            self.root_dir, ss_session.participant_id.hex()
-        ) as conn:
-            row = conn.execute(
-                """
-                SELECT
-                    cs.id,
-                    cs.protocol,
-                    cs.url,
-                    csc.access_key,
-                    csc.secret_key,
-                    cs.client_id,
-                    csc.client_secret,
-                    csc.refresh_token,
-                    csc.access_token,
-                    csc.token_expiry,
-                    cs.path_metadata
-                FROM cloud_storage cs
-                LEFT JOIN local.cloud_storage_credential csc
-                  ON csc.cloud_storage_id = cs.id
-                LIMIT 1
-                """
-            ).fetchone()
-        if row is None:
-            raise SmallSeaNotFoundExn(
-                "No cloud storage configured for this participant. "
-                "Add a cloud storage account in the Manager before syncing."
-            )
-        return CloudStorageRecord(*row)
-
     #: Every own-berth provider operation resolves its location here --
     #: uploads, downloads, materialization, runtime artifacts and signals --
     #: which is why the Manager's pause is enforced at this one point rather
@@ -1434,6 +1411,9 @@ class SmallSeaBackend:
 
     def _make_materialized_storage_adapter(self, ss_session: SmallSeaSession, cloud):
         adapter = self._make_storage_adapter_from_record(ss_session, cloud)
+        if isinstance(adapter, IndexedStorageAdapter) and not cloud.read_url:
+            # Only explicit setup creates the index (see _materialize).
+            raise CloudSetupIncompleteExn()
         outcome = adapter.materialize()
         return self._handle_materialization_outcome(ss_session, cloud, adapter, outcome)
 
@@ -1705,7 +1685,29 @@ class SmallSeaBackend:
 
     def _make_dropbox_adapter(self, ss_session, cloud):
         access_token = self._refresh_token_if_needed(ss_session, cloud)
-        return SmallSeaDropboxAdapter(access_token, folder_prefix=cloud.location)
+        cache = self._owner_index_caches.setdefault(
+            (cloud.allocation_id, cloud.cloud_storage_id, cloud.location), {}
+        )
+        return IndexedStorageAdapter(
+            SmallSeaDropboxAdapter(access_token, folder_prefix=cloud.location), cache
+        )
+
+    def _download_through_index(self, protocol, index_url, path, label, expect_present=False):
+        """Read one object from a teammate's indexed berth, anonymously."""
+        if not index_url.startswith("https://"):
+            return False, None, provider_failure(f"{label} failed: index URL is not HTTPS")
+        reader = self._index_readers.get(index_url)
+        if reader is None:
+            reader = self._index_readers.setdefault(
+                index_url, IndexReader(index_url, INDEX_READ_HOSTS[protocol])
+            )
+        return reader.download(path, expect_present=expect_present)
+
+    def _download_from_route(self, protocol, read_url, path, label, expect_present=False):
+        """Read one object through an announced read URL, whichever kind the protocol implies."""
+        if read_route_kind(protocol) == "index":
+            return self._download_through_index(protocol, read_url, path, label, expect_present)
+        return _download_from_read_url(read_url, path, label)
 
     def ensure_cloud_ready(self, session_hex):
         return self.materialize_for_session(session_hex)
@@ -2081,23 +2083,25 @@ class SmallSeaBackend:
             signals = {}
         return signals, etag
 
-    def proxy_cloud_file(self, session_hex, protocol, url, bucket, path, read_url=""):
-        """Download a file from an arbitrary cloud location using session credentials.
+    def proxy_cloud_file(self, session_hex, protocol, url, bucket, path, read_url="",
+                         expect_present=False):
+        """Download a file from an arbitrary cloud location, anonymously.
 
         Requires a NoteToSelf session. Used during invitation acceptance so Bob's
         Manager can clone Alice's team repo before any peer relationship exists.
 
-        With a read URL: an anonymous HTTPS GET under it, whatever the protocol.
-        For S3: anonymous read (public bucket).
-        For Dropbox: use the session's own Dropbox credentials to read from the
-            shared app folder using `bucket` as the folder prefix.
+        With a read URL: through it, as the protocol implies (an index for
+        Dropbox and Drive, a base URL otherwise).
+        For S3 without one: anonymous read (public bucket).
         """
         ss_session = self._lookup_session(session_hex)
         if ss_session.team_name != "NoteToSelf":
             raise SmallSeaBackendExn("proxy_cloud_file requires a NoteToSelf session")
 
         if read_url:
-            return _download_from_read_url(read_url, path, "Proxy download")
+            return self._download_from_route(
+                protocol, read_url, path, "Proxy download", expect_present
+            )
         if protocol == "s3":
             import boto3
             from botocore import UNSIGNED
@@ -2120,14 +2124,10 @@ class SmallSeaBackend:
                     code, f"Proxy download failed: {code}"
                 )
 
-        elif protocol == "dropbox":
-            cloud = self._get_cloud_link(ss_session)
-            access_token = self._refresh_token_if_needed(ss_session, cloud)
-            adapter = SmallSeaDropboxAdapter(access_token, folder_prefix=bucket)
-            return adapter.download(path)
-
         else:
-            raise SmallSeaBackendExn(f"Unsupported proxy protocol: {protocol}")
+            raise SmallSeaBackendExn(
+                f"Unsupported proxy protocol without a read URL: {protocol}"
+            )
 
     def bootstrap_cloud_file(self, token_hex: str, path: str):
         """Download a bootstrap file from a descriptor-scoped cloud location."""
@@ -2186,13 +2186,17 @@ class SmallSeaBackend:
             )
         return True, data_bytes, etag
 
-    def _download_peer_file(self, session_hex, teammate_id_hex, path):
-        """Fetch an object from a teammate's announced location for this berth, without decrypting it."""
+    def _download_peer_file(self, session_hex, teammate_id_hex, path, expect_present=False):
+        """Fetch an object from a teammate's announced location for this berth, without decrypting it.
+
+        `expect_present` says the caller has evidence the object exists (a
+        head names it), which matters for indexed berths; see IndexReader.
+        """
         return self._download_peer_file_for(
-            self._lookup_session(session_hex), teammate_id_hex, path
+            self._lookup_session(session_hex), teammate_id_hex, path, expect_present
         )
 
-    def _download_peer_file_for(self, ss_session, teammate_id_hex, path):
+    def _download_peer_file_for(self, ss_session, teammate_id_hex, path, expect_present=False):
         teammate_id = bytes.fromhex(teammate_id_hex)
         conn = sqlite3.connect(self._team_db_path_for_session(ss_session))
         try:
@@ -2214,7 +2218,9 @@ class SmallSeaBackend:
         location = transport.location
 
         if transport.read_url:
-            return _download_from_read_url(transport.read_url, path, "Peer download")
+            return self._download_from_route(
+                protocol, transport.read_url, path, "Peer download", expect_present
+            )
         if protocol == "s3":
             import boto3
             from botocore import UNSIGNED
@@ -2237,16 +2243,10 @@ class SmallSeaBackend:
                     code, f"Peer download failed: {code}"
                 )
 
-        elif protocol == "dropbox":
-            # Use own Dropbox credentials to access the shared account,
-            # with the peer's folder prefix (stored in peer.location).
-            cloud = self._get_cloud_link(ss_session)
-            access_token = self._refresh_token_if_needed(ss_session, cloud)
-            adapter = SmallSeaDropboxAdapter(access_token, folder_prefix=location or "")
-            return adapter.download(path)
-
         else:
-            raise SmallSeaBackendExn(f"Unsupported peer protocol: {protocol}")
+            raise SmallSeaBackendExn(
+                f"Unsupported peer protocol without a read URL: {protocol}"
+            )
 
     def _table_exists(self, conn, table_name: str) -> bool:
         row = conn.execute(

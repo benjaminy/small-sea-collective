@@ -228,6 +228,28 @@ async def test_peer_reads_go_to_the_peer_endpoint():
     assert client.requests[0].url.params["teammate_id"] == "aa" * 16
 
 
+@pytest.mark.parametrize("make_store", [
+    lambda client: PeerSmallSeaStore("session", "aa" * 16, client),
+    lambda client: ExplicitProxyStore("session", "dropbox", "", "", client, read_url="https://index"),
+], ids=["peer", "explicit-proxy"])
+async def test_reads_of_named_links_and_bundles_say_they_expect_the_object(make_store, tmp_path):
+    client = hub(lambda r: httpx.Response(200, headers=OCTETS, content=b"x"))
+    store = make_store(client)
+    await store.get_latest_link()
+    await store.get_link("l1")
+    await store.download_bundle("b1", tmp_path / "bundle")
+    expected = [r.url.params.get("expect_present") for r in client.requests]
+    assert expected == [None, "true", "true"]
+
+
+async def test_own_reads_never_send_expect_present(tmp_path):
+    client = hub(lambda r: httpx.Response(200, headers=OCTETS, content=b"x"))
+    store = SmallSeaStore("session", client)
+    await store.get_link("l1")
+    await store.download_bundle("b1", tmp_path / "bundle")
+    assert all("expect_present" not in r.url.params for r in client.requests)
+
+
 async def test_candidate_reads_carry_the_candidate_key():
     client = hub(answer(404, {"detail": "nope"}))
     with pytest.raises(ObjectNotFoundError):

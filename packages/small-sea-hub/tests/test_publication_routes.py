@@ -158,7 +158,7 @@ def routed(team, monkeypatch):
     monkeypatch.setattr(
         env.backend,
         "_download_peer_file",
-        lambda token, teammate, path: download(path),
+        lambda token, teammate, path, expect_present=False: download(path),
     )
     monkeypatch.setattr(app.state, "backend", env.backend, raising=False)
     env.stored = stored

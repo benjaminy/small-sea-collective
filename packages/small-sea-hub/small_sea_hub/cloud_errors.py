@@ -42,6 +42,16 @@ class CloudMaterializationFailedExn(CloudStorageRequiredExn):
         }
 
 
+class CloudSetupIncompleteExn(CloudStorageRequiredExn):
+    """An indexed berth (Dropbox) has no index yet; explicit setup creates it.
+
+    Ordinary I/O refuses rather than create objects that the index, and so
+    every teammate, would never see.
+    """
+
+    reason = "cloud_setup_incomplete"
+
+
 class CloudUserActionRequiredExn(CloudStorageRequiredExn):
     reason = "cloud_user_action_required"
 
