@@ -12,6 +12,7 @@ IndexReader is the reader's side, with no credentials.
 """
 
 import hashlib
+import posixpath
 import threading
 import time
 from urllib.parse import urlsplit
@@ -19,7 +20,14 @@ from urllib.parse import urlsplit
 import httpx
 import yaml
 
-from small_sea_hub.cloud_errors import absent, cas_conflict, outcome_unknown, provider_failure
+from small_sea_hub.cloud_errors import (
+    CloudMaterializationFailedExn,
+    absent,
+    cas_conflict,
+    never_applied,
+    outcome_unknown,
+    provider_failure,
+)
 
 from .base import SmallSeaStorageAdapter
 
@@ -65,13 +73,29 @@ def encode_index(objects: dict) -> bytes:
 
 
 def decode_index(data: bytes) -> dict:
+    """The index's entries, path -> {"file": provider ID, "url": anonymous URL}.
+
+    A teammate wrote the index a reader decodes, so every entry is checked.
+    """
     try:
         doc = yaml.safe_load(data)
     except yaml.YAMLError as exn:
         raise IndexProviderError("link-index.yaml is not YAML") from exn
     if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("objects"), dict):
         raise IndexProviderError("link-index.yaml is malformed")
+    for path, entry in doc["objects"].items():
+        if not (isinstance(path, str) and isinstance(entry, dict)
+                and isinstance(entry.get("file"), str) and isinstance(entry.get("url"), str)):
+            raise IndexProviderError(f"link-index.yaml has a malformed entry for {path!r}")
     return doc["objects"]
+
+
+def is_index_path(path: str) -> bool:
+    """Whether `path` names the index, as the provider would resolve it.
+
+    Dropbox paths are case-insensitive, so the comparison is too.
+    """
+    return posixpath.normpath(path.lstrip("/")).casefold() == INDEX_PATH.casefold()
 
 
 class IndexedStorageAdapter(SmallSeaStorageAdapter):
@@ -108,9 +132,12 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
         or a second run, finds the same file and the same link.
         """
         try:
-            return self.raw.create(INDEX_PATH, encode_index({}))["url"]
-        except IndexConflict:
-            return self.raw.link(INDEX_PATH)
+            try:
+                return self.raw.create(INDEX_PATH, encode_index({}))["url"]
+            except IndexConflict:
+                return self.raw.link(INDEX_PATH)
+        except (IndexProviderError, IndexTransportError) as exn:
+            raise CloudMaterializationFailedExn("CreateLinkIndex") from exn
 
     def download(self, path: str):
         try:
@@ -126,6 +153,8 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
     def _upload(self, path, data, expected_etag, content_type="application/octet-stream"):
         if not data:
             raise ValueError("an indexed berth refuses zero-byte uploads")
+        if is_index_path(path):
+            return False, None, never_applied(f"{path}: reserved for the berth's index")
         try:
             if expected_etag == "*":
                 return True, self._create(path, data), "Object created"
@@ -221,26 +250,31 @@ class IndexReader:
         return True, resp.content, _etag(resp)
 
     def _lookup(self, path: str, expect_present: bool):
+        # The lock guards only the cached index, never a fetch or a sleep, so
+        # a long wait for one path doesn't hold up reads of others.
         with self._lock:
-            refreshed = False
-            if self.objects is None or (
-                path not in self.objects and not expect_present
-                and self._now() - self.fetched_at >= self.poll_refresh
-            ):
-                self._refresh()
-                refreshed = True
-            if path not in self.objects and expect_present:
-                deadline = self._now() + self.evidence_wait
-                if not refreshed:
-                    self._refresh()
-                while path not in self.objects and self._now() < deadline:
-                    self._sleep(1)
-                    self._refresh()
-            return self.objects.get(path)
+            objects, fetched_at = self.objects, self.fetched_at
+        refreshed = False
+        if objects is None or (
+            path not in objects and not expect_present
+            and self._now() - fetched_at >= self.poll_refresh
+        ):
+            objects = self._refresh()
+            refreshed = True
+        if path not in objects and expect_present:
+            deadline = self._now() + self.evidence_wait
+            if not refreshed:
+                objects = self._refresh()
+            while path not in objects and self._now() < deadline:
+                self._sleep(1)
+                objects = self._refresh()
+        return objects.get(path)
 
-    def _refresh(self) -> None:
-        self.objects = decode_index(self._fetch(self.index_url, INDEX_PATH).content)
-        self.fetched_at = self._now()
+    def _refresh(self) -> dict:
+        objects = decode_index(self._fetch(self.index_url, INDEX_PATH).content)
+        with self._lock:
+            self.objects, self.fetched_at = objects, self._now()
+        return objects
 
     def _check_host(self, url) -> None:
         parts = urlsplit(str(url))

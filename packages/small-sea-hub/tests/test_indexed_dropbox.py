@@ -7,6 +7,7 @@ Experiments/real_providers/.
 
 import itertools
 import json
+import threading
 
 import httpx
 import pytest
@@ -22,7 +23,7 @@ from small_sea_hub.adapters.indexed import (
     read_route_kind,
 )
 from small_sea_hub.backend import BerthCloudRecord, SmallSeaBackend
-from small_sea_hub.cloud_errors import CloudSetupIncompleteExn
+from small_sea_hub.cloud_errors import CloudMaterializationFailedExn, CloudSetupIncompleteExn
 
 FOLDER = "berth-1"
 
@@ -37,6 +38,7 @@ class FakeDropbox:
         self.revs = itertools.count(1)
         self.lose_reply_for = set()  # paths whose next upload lands but whose reply is lost
         self.anonymous_hosts = []
+        self.refuse_links = False
 
     def install(self, router):
         router.post(f"{DROPBOX_CONTENT}/files/upload").mock(side_effect=self.upload)
@@ -87,6 +89,8 @@ class FakeDropbox:
 
     def create_link(self, request):
         path = json.loads(request.content)["path"]
+        if self.refuse_links:
+            return httpx.Response(403, json={"error_summary": "no_permission/.."})
         if path in self.links:
             return httpx.Response(409, json={"error_summary": "shared_link_already_exists/.."})
         file_id = self.files[path]["id"].removeprefix("id:")
@@ -135,6 +139,13 @@ def test_setup_creates_the_index_and_a_second_setup_finds_the_same_one(dropbox):
     assert dropbox.index() == {}
     assert owner().enable_public_reads() == url
     assert len(dropbox.files) == 1
+
+
+def test_a_refused_setup_reports_materialization_failed(dropbox):
+    dropbox.refuse_links = True
+    with pytest.raises(CloudMaterializationFailedExn) as caught:
+        owner().enable_public_reads()
+    assert caught.value.reason == "cloud_materialization_failed"
 
 
 # ---- Writes ----
@@ -200,6 +211,20 @@ def test_an_index_write_whose_reply_was_lost_is_found_on_retry(dropbox):
     dropbox.lose_reply_for.add(f"/{FOLDER}/{INDEX_PATH}")
     assert owner().upload_fresh("B-1.bundle", b"bundle")[0]
     assert "B-1.bundle" in dropbox.index()
+
+
+@pytest.mark.parametrize("path", [INDEX_PATH, "Link-Index.YAML", "/link-index.yaml", "a/../link-index.yaml"])
+def test_writes_to_the_index_path_are_refused_and_leave_the_index_intact(dropbox, path):
+    url = set_up(dropbox)
+    owner().upload_fresh("latest-link.yaml", b"head")
+    before = dropbox.index()
+    _, rev = owner().raw.read(INDEX_PATH)
+    for result in (owner().upload_fresh(path, b"junk"), owner().upload_overwrite(path, b"junk"),
+                   owner().upload_if_match(path, b"junk", rev)):
+        ok, _, failure = result
+        assert not ok and failure.never_applied
+    assert dropbox.index() == before
+    assert reader(url).download("latest-link.yaml")[1] == b"head"
 
 
 def test_zero_bytes_are_refused(dropbox):
@@ -283,6 +308,46 @@ def test_an_empty_object_reads_as_absent(dropbox):
     stopped._add_entries({"latest-link.yaml": stopped.raw.create("latest-link.yaml", b"")})
     ok, _, failure = reader(url).download("latest-link.yaml")
     assert not ok and failure.absent
+
+
+def test_a_wait_for_a_missing_path_does_not_block_reads_of_cached_ones(dropbox):
+    url = set_up(dropbox)
+    owner().upload_fresh("latest-link.yaml", b"head")
+    waiting, release = threading.Event(), threading.Event()
+    clock = Clock()
+
+    def sleep(seconds):
+        waiting.set()
+        release.wait(10)
+        clock.sleep(seconds)
+
+    bob = IndexReader(url, INDEX_READ_HOSTS["dropbox"], now=clock.now, sleep=sleep)
+    assert bob.download("latest-link.yaml")[1] == b"head"  # caches the index
+    waiter = threading.Thread(target=bob.download, args=("B-9.bundle",), kwargs={"expect_present": True})
+    waiter.start()
+    try:
+        assert waiting.wait(10)
+        result = []
+        head = threading.Thread(target=lambda: result.append(bob.download("latest-link.yaml")))
+        head.start()
+        head.join(5)
+        assert result and result[0][1] == b"head"
+    finally:
+        release.set()
+        waiter.join(10)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["{}", "{file: 'id:1'}", "{url: 7, file: 'id:1'}", "'just a string'"],
+    ids=["empty", "no-url", "url-not-a-string", "not-a-mapping"],
+)
+def test_a_malformed_index_entry_is_a_provider_failure(entry):
+    with respx.mock() as router:
+        router.get("https://www.dropbox.com/i").mock(return_value=httpx.Response(
+            200, content=f"version: 1\nobjects:\n  latest-link.yaml: {entry}\n".encode()))
+        ok, _, failure = reader("https://www.dropbox.com/i").download("latest-link.yaml")
+    assert not ok and not failure.absent and "malformed" in str(failure)
 
 
 @pytest.mark.parametrize(
