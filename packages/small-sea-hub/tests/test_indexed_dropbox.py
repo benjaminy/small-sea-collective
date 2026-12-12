@@ -337,6 +337,46 @@ def test_a_wait_for_a_missing_path_does_not_block_reads_of_cached_ones(dropbox):
         waiter.join(10)
 
 
+def test_an_older_index_that_arrives_late_does_not_hide_newer_entries():
+    old = b"version: 1\nobjects: {}\n"
+    new = b"version: 1\nobjects:\n  latest-link.yaml: {url: 'https://www.dropbox.com/h', file: 'id:1'}\n"
+    first_in, second_done = threading.Event(), threading.Event()
+    calls = itertools.count()
+
+    def index(request):
+        if next(calls) == 0:  # the first fetch is answered last, with the older index
+            first_in.set()
+            second_done.wait(10)
+            return httpx.Response(200, content=old)
+        return httpx.Response(200, content=new)
+
+    with respx.mock() as router:
+        router.get("https://www.dropbox.com/i").mock(side_effect=index)
+        router.get("https://www.dropbox.com/h").mock(return_value=httpx.Response(200, content=b"head"))
+        bob = reader("https://www.dropbox.com/i")
+        late = []
+        first = threading.Thread(target=lambda: late.append(bob.download("latest-link.yaml")))
+        first.start()
+        try:
+            assert first_in.wait(10)
+            assert bob.download("latest-link.yaml")[1] == b"head"
+        finally:
+            second_done.set()
+            first.join(10)
+        assert late[0][1] == b"head"
+        assert bob.download("latest-link.yaml")[1] == b"head"
+
+
+@pytest.mark.parametrize("url", ["https://[bad", "https://www.dropbox.com:notaport/x"],
+                         ids=["bad-host", "bad-port"])
+def test_a_malformed_url_in_the_index_is_a_provider_failure(url):
+    with respx.mock(assert_all_called=False) as router:
+        router.get("https://www.dropbox.com/i").mock(return_value=httpx.Response(
+            200, content=f"version: 1\nobjects:\n  x: {{url: '{url}', file: 'id:1'}}\n".encode()))
+        ok, _, failure = reader("https://www.dropbox.com/i").download("x")
+    assert not ok and not failure.absent and "malformed" in str(failure)
+
+
 @pytest.mark.parametrize(
     "entry",
     ["{}", "{file: 'id:1'}", "{url: 7, file: 'id:1'}", "'just a string'"],

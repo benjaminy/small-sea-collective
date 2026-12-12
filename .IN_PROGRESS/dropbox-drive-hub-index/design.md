@@ -97,10 +97,18 @@ No current caller uploads zero bytes: cod-sync objects, `signals.yaml` and runti
 The adapter sees only paths, and the experiment's shortcut for random names came from the caller.
 Measure what the extra upload and read cost per publication; one request per publication would later let the caller declare its names unique.
 
+**Paths that differ only in case.**
+Dropbox paths are case-insensitive, but index keys are not.
+If one device creates `L-1.yaml` and another then creates `l-1.yaml`, the second create reports a conflict, as it should, but leaves a second index entry naming the same file.
+The index therefore assumes callers never use two paths that differ only in case.
+Today's callers meet that: cod-sync generates lowercase hexadecimal names and rejects uppercase ones.
+The wrapper reserves the index's own path under any spelling.
+
 **Caches.**
 The owner's Hub caches each berth's index on the backend, since it builds a new adapter for every operation; the cache is keyed by allocation ID, account and location, so a replaced allocation never sees the old one's entries.
 A reader's cache is keyed by the index URL it read, for the same reason.
 Both refresh on a miss.
+A reader merges each index it fetches into the entries it already knows, since entries are only ever added; replacing them would let a fetch that finished late hide entries a newer fetch had found.
 
 ## 4. Reads
 

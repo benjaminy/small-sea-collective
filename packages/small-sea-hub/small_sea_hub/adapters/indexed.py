@@ -271,14 +271,21 @@ class IndexReader:
         return objects.get(path)
 
     def _refresh(self) -> dict:
-        objects = decode_index(self._fetch(self.index_url, INDEX_PATH).content)
+        fetched = decode_index(self._fetch(self.index_url, INDEX_PATH).content)
+        # Index entries are only ever added, so a fetch can only add to what
+        # this reader knows. Merging, rather than replacing, keeps a fetch
+        # that started earlier but finished later from forgetting entries.
         with self._lock:
-            self.objects, self.fetched_at = objects, self._now()
-        return objects
+            self.objects = {**(self.objects or {}), **fetched}
+            self.fetched_at = self._now()
+            return self.objects
 
     def _check_host(self, url) -> None:
-        parts = urlsplit(str(url))
-        host = parts.hostname or ""
+        try:
+            parts = urlsplit(str(url))
+            host = parts.hostname or ""
+        except ValueError as exn:
+            raise IndexProviderError(f"refusing to read from a malformed URL: {exn}") from exn
         if parts.scheme != "https" or not any(host == h or host.endswith("." + h) for h in self.allowed_hosts):
             raise IndexProviderError(f"refusing to read from {parts.scheme}://{host}")
 
@@ -289,13 +296,18 @@ class IndexReader:
             self._check_host(url)
             try:
                 resp = httpx.get(url, timeout=30, follow_redirects=False)
+            except httpx.InvalidURL as exn:
+                raise IndexProviderError(f"{name}: malformed URL: {exn}") from exn
             except httpx.HTTPError as exn:
                 raise IndexTransportError(f"{name}: {type(exn).__name__}") from exn
             if not resp.is_redirect:
                 break
             if not resp.has_redirect_location:
                 raise IndexProviderError(f"{name}: HTTP {resp.status_code} without a usable Location")
-            url = resp.next_request.url
+            try:
+                url = resp.next_request.url
+            except (httpx.InvalidURL, ValueError) as exn:
+                raise IndexProviderError(f"{name}: malformed redirect: {exn}") from exn
         else:
             raise IndexProviderError(f"{name}: more than {MAX_REDIRECTS} redirects")
         # The index names this object, so an HTML page is an error, not an
