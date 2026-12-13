@@ -3,6 +3,25 @@
 Draft for the owner, December 12, 2026.
 Recommendations are mine and are not decisions.
 
+## Review, December 12, 2026
+
+A reviewer agreed with most of this and changed four things; I agree with all four.
+
+- **Decisions 1, 2, 3, 5 stand:** sibling authority with a narrower verifier for commits after the merge base; one table list that refuses unknown tables and columns; app and berth IDs derived from the team and a stable app identifier (not a display name), separately for apps and berths; merge commits, no rebase.
+- **The Hub already stops a teammate's publication served from Alice's berth.**
+  It decrypts an owner's publication only if the expected member's device published it (`_accept_publication` in the Hub's backend).
+  So the case in section 1 is narrower: whether Alice's own device can publish a history that carries another member's commits, so that unsigned decisions in them are adopted as Alice's.
+- **Keep both endorsements (replaces decision 4).**
+  Quorum already counts distinct members (`_count_valid_endorsements`), so the UNIQUE constraint isn't needed for counting.
+  An endorsement commits to one acceptance through `subject_digest`, so two devices may have endorsed different acceptances, and dropping one could lose evidence.
+  Related: `_load_acceptance_row` takes whichever acceptance `fetchone()` returns, and `_admission_status` ranks a finalization above a revocation; whether that is right when one device revokes while its sibling finalizes is open.
+- **A fast-forward gets the same checks as a merge,** and uncommitted rows in the live `core.db` count as local changes.
+- **Fetching before a write is an optimization (replaces decision 6).**
+  The merge must be correct without it; refresh when a team opens, a notification arrives, or the person syncs.
+- **`berth_role` seeds** are member decisions for now; signing them waits for the spine cutover.
+
+Identical berth IDs don't make storage allocations or roles identical; those keep their own conflict rules.
+
 ## The problem
 
 Each member has one Core berth per team, and every one of the member's devices publishes to it.
