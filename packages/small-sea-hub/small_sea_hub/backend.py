@@ -1740,7 +1740,7 @@ class SmallSeaBackend:
     def _owner_index_cache(self, cloud) -> dict:
         """This Hub's cached copy of one allocation's index; a replaced allocation starts empty."""
         return self._owner_index_caches.setdefault(
-            (cloud.allocation_id, cloud.cloud_storage_id, cloud.location), {}
+            (cloud.allocation_id, cloud.cloud_storage_id, cloud.location, cloud.index_file_id), {}
         )
 
     def _download_through_index(self, protocol, index_url, path, label, expect_present=False):

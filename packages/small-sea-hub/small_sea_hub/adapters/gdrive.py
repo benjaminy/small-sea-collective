@@ -107,8 +107,10 @@ class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
         if resp.status_code == 409:
             self._check_existing(
                 self.index_file_id, "index",
-                lambda m: m.get("mimeType") != FOLDER_MIME and self.folder_id in (m.get("parents") or []),
+                lambda m: m.get("name") == INDEX_PATH and self.folder_id in (m.get("parents") or []),
             )
+            # An object of ours could carry the name too; only an index decodes.
+            decode_index(self._media(self.index_file_id, INDEX_PATH))
         elif resp.status_code != 200:
             raise IndexProviderError(f"creating {INDEX_PATH}: {_brief(resp)}")
 

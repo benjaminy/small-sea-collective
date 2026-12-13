@@ -18,6 +18,7 @@ from small_sea_hub.adapters.indexed import (
     IndexedStorageAdapter,
     IndexReader,
     decode_index,
+    encode_index,
 )
 from small_sea_hub.cloud_errors import CloudMaterializationFailedExn
 
@@ -81,6 +82,23 @@ def test_setup_refuses_an_id_that_names_something_else_and_shares_nothing(drive)
     _add_folder(drive, "elsewhere", "small-sea-elsewhere")
     with pytest.raises(CloudMaterializationFailedExn):
         owner(folder="elsewhere", index=INDEX).enable_public_reads()
+    # The index ID names an ordinary object in the berth's folder.
+    assert owner().upload_fresh("latest-link.yaml", b"head")[0]
+    head_id = index_of(drive)["latest-link.yaml"]["file"]
+    with pytest.raises(CloudMaterializationFailedExn):
+        owner(index=head_id).enable_public_reads()
+    # A file named like the index whose contents aren't one.
+    drive.files["impostor"] = {"name": INDEX_PATH, "mimeType": "application/octet-stream",
+                               "parents": [FOLDER], "data": b"latest: abc\n",
+                               "etag": '"x"', "trashed": False}
+    with pytest.raises(CloudMaterializationFailedExn):
+        owner(index="impostor").enable_public_reads()
+    # A file holding an index under another name.
+    drive.files["copy"] = {"name": "backup.yaml", "mimeType": "application/octet-stream",
+                           "parents": [FOLDER], "data": encode_index({}),
+                           "etag": '"x"', "trashed": False}
+    with pytest.raises(CloudMaterializationFailedExn):
+        owner(index="copy").enable_public_reads()
     assert drive.shared == {FOLDER}
 
 
@@ -208,3 +226,24 @@ def test_an_owner_whose_cached_index_lacks_a_path_reads_the_index_again(drive):
     assert owner(cache).upload_fresh("L-1.yaml", b"one")[0]  # caches an index naming L-1
     assert owner().upload_fresh("L-2.yaml", b"two")[0]  # another device
     assert owner(cache).download("L-2.yaml")[1] == b"two"
+
+
+def test_one_backend_keeps_two_indexes_in_one_folder_apart(drive):
+    # Two candidates can share an allocation ID and folder and differ only in
+    # their index; each must read through its own.
+    from small_sea_hub.backend import BerthCloudRecord, SmallSeaBackend
+
+    for index, head in (("index-a", b"head A"), ("index-b", b"head B")):
+        owner(index=index).enable_public_reads()
+        assert owner({}, index=index).upload_fresh("latest-link.yaml", head)[0]
+    backend = object.__new__(SmallSeaBackend)
+    backend._owner_index_caches = {}
+
+    def read(index):
+        cloud = BerthCloudRecord(b"\x01" * 16, b"\x02" * 16, FOLDER, b"\x03" * 16, "gdrive",
+                                 "https://www.googleapis.com/drive/v3", None, None, None, None, None,
+                                 "token", "2999-01-01T00:00:00+00:00", None, index_file_id=index)
+        return backend._make_gdrive_adapter(None, cloud).download("latest-link.yaml")[1]
+
+    assert read("index-a") == b"head A"
+    assert read("index-b") == b"head B"

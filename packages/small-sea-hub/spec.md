@@ -246,7 +246,7 @@ A Drive berth is an indexed berth, like Dropbox below: a folder shared with anyo
 Drive names aren't unique and every create makes a new file, so two devices can't agree on a folder or index by name.
 Instead the Manager asks the Hub for two IDs (`POST /manager/cloud_storage/{id}/drive_ids`, which calls Drive's `files.generateIds`) before it writes the allocation, and records them: the folder's ID as `location` and the index's as `index_file_id`.
 Explicit setup creates the folder and the index with those IDs, shares the folder, and records the index's download URL as `read_url`.
-Drive refuses a second create with the same ID (409); setup then checks that the existing file is a folder named `small-sea-{folder ID}` (or, for the index, a file in that folder) and not trashed, so two devices' setups end with one folder and one index.
+Drive refuses a second create with the same ID (409); setup then checks that the existing file is a folder named `small-sea-{folder ID}` (or, for the index, a file named `link-index.yaml` in that folder whose contents decode as an index) and not trashed, so two devices' setups end with one folder and one index.
 Setup shares the folder only after both checks pass, so it never makes public a folder it didn't create.
 If the index or a file it names is gone, owner reads and writes report a provider failure, not an absent object.
 An allocation without `index_file_id` reports `cloud_user_action_required` at setup; only a new allocation can fix it.
