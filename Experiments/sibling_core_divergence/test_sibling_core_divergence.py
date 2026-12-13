@@ -7,6 +7,7 @@ base. Each device has its own installation root and its own in-process Hub.
 See README.md for the question and what the runs showed.
 """
 
+import base64
 import pathlib
 import shutil
 import tempfile
@@ -26,8 +27,10 @@ from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.server import app
 from small_sea_manager.git_signing import core_signed_repo
 from small_sea_manager.git_verification import core_history_verifier
+from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys
 from small_sea_manager.manager import (
     AsyncSmallSeaStore,
+    CoreFetchRemoteError,
     TeamManager,
     _AsyncCodSync,
     _AsyncRepo,
@@ -35,6 +38,7 @@ from small_sea_manager.manager import (
 )
 from test_support import accept_and_export, bootstrap_on_own_hub, minio_server_gen  # noqa: F401  (pytest fixture)
 
+from invitation_snapshot import SnapshotRefused, accept_from_snapshot, publish_snapshot
 from sibling_merge import SiblingMergeRefused, merge_sibling_head
 
 TEAM = "ProjectX"
@@ -330,8 +334,17 @@ def _make_bucket_public(minio, bucket):
     }))
 
 
-def _bob_accepts(a, minio):
+def _on(device, fn, *args):
+    """Run a coroutine function with the app pointed at this device's Hub."""
+    app.state.backend = device.backend
+    return anyio.run(lambda: fn(*args))
+
+
+def _bob_accepts(a, minio, snapshot=False):
     """Bob, a new participant on A's installation and Hub, accepts an invitation from A.
+
+    With snapshot, A also publishes a Core snapshot, and Bob clones from it
+    instead of reading A's chain (invitation_snapshot.py).
 
     Returns (Bob's device, the proposal ID, the acceptance token).
     """
@@ -347,8 +360,14 @@ def _bob_accepts(a, minio):
     _make_bucket_public(minio, allocation["location"])
     token = a.sync("create_invitation", TEAM, "Bob")
     assert a.outcome("push_team", TEAM) in ("published", "already_present")
-    app.state.backend = a.backend
-    acceptance = accept_and_export(bob.manager, token)
+    if snapshot:
+        token = _on(a, publish_snapshot, a.manager, TEAM, token)
+        report = _on(bob, accept_from_snapshot, bob.manager, token)
+        assert (report["route"], report["acceptance"]) == ("ready", "exportable"), report
+        acceptance = bob.sync("export_admission_acceptance", TEAM)["acceptance_token"]
+    else:
+        app.state.backend = a.backend
+        acceptance = accept_and_export(bob.manager, token)
     [proposal] = [i["id"] for i in a.sync("list_invitations", TEAM) if i["invitee_label"] == "Bob"]
     return bob, proposal, acceptance
 
@@ -434,3 +453,128 @@ def test_a_sibling_history_with_another_members_commit_is_refused(playground_dir
     with pytest.raises(SiblingMergeRefused) as refused:
         merge_sibling_head(a.root, a.participant_hex, TEAM, head)
     assert refused.value.code == "not_this_members_device"
+
+
+# ---- Inviting from a snapshot (invitation_snapshot.py) ----
+
+def _peer_sender_devices(device):
+    """The devices whose sender keys this device holds for TEAM."""
+    team_id, _ = provisioning._team_row(device.root, device.participant_hex, TEAM)
+    db = provisioning.device_local_db_path(device.root, device.participant_hex)
+    return {r.sender_device_key_id for r in load_all_peer_sender_keys(db, team_id)}
+
+
+def _device_key_id(device):
+    _private, public = provisioning.get_current_team_device_key(device.root, device.participant_hex, TEAM)
+    return provisioning.key_id_from_public(public)
+
+
+def _deliver_sender_keys(device):
+    """What a device's Hub watcher does: leave its sender key for each teammate device it knows."""
+    artifacts = provisioning.reconcile_runtime_state(
+        device.root, device.participant_hex, TEAM)["redistribution_artifacts"]
+
+    async def upload():
+        async with device.manager._hub_http() as http:
+            session = await device.manager._hub_session(http, TEAM)
+        for artifact in artifacts:
+            ok, _etag, msg = device.backend.upload_runtime_artifact(
+                session.token, artifact["artifact_path"], artifact["distribution_payload"].encode())
+            assert ok, msg
+
+    app.state.backend = device.backend
+    anyio.run(upload)
+    return len(artifacts)
+
+
+def test_an_invitee_joins_from_a_snapshot_after_a_sibling_published(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+
+    # The chain now holds a link only B's sender key opens. Bob reads none of it.
+    bob, _proposal, acceptance = _bob_accepts(a, minio, snapshot=True)
+    # Bob's main is the snapshot plus his own route announcement.
+    assert bob.main().is_ancestor(a.main().head(), bob.main().head())
+    held = _peer_sender_devices(bob)
+    assert _device_key_id(a) in held and _device_key_id(b) not in held
+    assert a.sync("complete_invitation_acceptance", TEAM, acceptance)["admission"] == "finalized"
+    assert a.outcome("push_team", TEAM) == "published"
+
+
+
+def test_a_snapshot_that_does_not_match_its_digest_is_refused(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, _b = _two_devices(playground_dir, minio)
+    bob_hex = provisioning.create_new_participant(a.root, "Bob")
+    bob = Device(a.root, bob_hex, backend=a.backend)
+    token = a.sync("create_invitation", TEAM, "Bob")
+    assert a.outcome("push_team", TEAM) == "published"
+    token = json.loads(base64.b64decode(_on(a, publish_snapshot, a.manager, TEAM, token)))
+    token["bootstrap_snapshot"]["sha256"] = "0" * 64
+    with pytest.raises(SnapshotRefused):
+        _on(bob, accept_from_snapshot, bob.manager, base64.b64encode(json.dumps(token).encode()).decode())
+
+
+def _admit_bob_from_snapshot(a, b, minio):
+    """B publishes, A takes it, and Bob joins from A's snapshot and imports his admission."""
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    bob, _proposal, acceptance = _bob_accepts(a, minio, snapshot=True)
+    completion = a.sync("complete_invitation_acceptance", TEAM, acceptance)
+    assert completion["admission"] == "finalized"
+    assert a.outcome("push_team", TEAM) == "published"
+    assert bob.sync("import_admission_package", TEAM, completion["admission_package"])
+    return bob
+
+
+def _teammate_hex(device):
+    return provisioning._team_row(device.root, device.participant_hex, TEAM)[1].hex()
+
+
+def _b_learns_bobs_prekeys(b, bob):
+    """Bob leaves his sender key and publishes; B fetches Bob's Core and takes his prekey bundle."""
+    assert _deliver_sender_keys(bob) == 2  # one each for A and B
+    assert bob.outcome("push_team", TEAM) == "published"
+    b.run("fetch_teammate_core", TEAM, _teammate_hex(bob))
+    assert [r["outcome"] for r in b.sync("integrate_core_sources", TEAM)] == ["integrated"]
+
+
+def test_a_teammate_reads_a_siblings_publication_once_the_sibling_has_his_prekeys(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _admit_bob_from_snapshot(a, b, minio)
+    assert b.sync_core() == "fast_forward"
+    _b_learns_bobs_prekeys(b, bob)
+    assert _deliver_sender_keys(b) >= 1
+
+    b.sync("create_invitation", TEAM, "Carol")
+    assert b.outcome("push_team", TEAM) == "published"
+    # Bob's fetch finds B's link, asks for B's distribution, and reads on.
+    assert bob.run("fetch_teammate_core", TEAM, _teammate_hex(a)).observed_head_sha == b.main().head()
+    assert _device_key_id(b) in _peer_sender_devices(bob)
+
+
+def test_a_teammate_cannot_read_what_a_sibling_published_before_it_had_his_prekeys(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _admit_bob_from_snapshot(a, b, minio)
+    # B takes in Bob's admission and publishes before Bob has published anything.
+    assert b.sync_core() == "fast_forward"
+    b.sync("create_invitation", TEAM, "Carol")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert bob.outcome("fetch_teammate_core", TEAM, _teammate_hex(a)) == "PeerSenderKeyUnavailableError"
+
+    # B gets Bob's prekey bundle only now, so the key it gives him starts after Carol's link.
+    _b_learns_bobs_prekeys(b, bob)
+    assert _deliver_sender_keys(b) >= 1
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+    # Publishing again doesn't help: the walk back still passes Carol's link.
+    b.sync("create_invitation", TEAM, "Dana")
+    assert b.outcome("push_team", TEAM) == "published"
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))

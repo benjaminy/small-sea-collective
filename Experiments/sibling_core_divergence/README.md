@@ -101,16 +101,55 @@ After B published to Alice's Core berth, Bob's acceptance failed with `InvalidSi
 The invitation carries the inviting device's sender key, and the chain Bob must read holds a link that B encrypted with its own.
 In the other tests Bob accepts before B publishes anything.
 
+## Third round: inviting from a snapshot (December 13, 2026)
+
+`invitation_snapshot.py` tries a reviewer's proposal for the invitation problem above, outside the Manager's invitation path.
+The inviting device bundles its committed Core history up to one head and uploads that bundle through its own Hub into its Core berth.
+The Hub encrypts it with that device's sender key, as it does every publication.
+The device then adds the bundle's ID, its head, and the SHA-256 of its plaintext to the invitation token.
+The invitee downloads that one object with the sender key the token already carries, checks the digest, and clones from it,
+by handing `provisioning.accept_invitation` a one-link chain made from the token; the rest of acceptance is unchanged.
+
+**The invitee joins without the sibling's key.**
+B published, A fast-forwarded and invited Bob from a snapshot, and Bob accepted.
+Bob's main contains the snapshot's head, Bob holds A's sender key and not B's, and A finalized his admission.
+Without the snapshot, the same order fails with `InvalidSignature` (the test above).
+
+**A snapshot whose bytes don't match the digest is refused** before anything is cloned.
+This is check B2 of [bootstrap trust](../../Documentation/bootstrap-trust.md#b2--bind-the-delivered-snapshot-to-the-exchange).
+The token isn't signed, so the digest is only as trustworthy as the channel that carried the token.
+
+**Later publications by the sibling: readable only if the sibling learned Bob's prekeys first.**
+Bob imports his admission from the package A gives him, not from Alice's chain, as in the two-person experiment.
+For B to give Bob its sender key, B needs Bob's prekey bundle, and B gets that only by fetching Bob's Core after Bob publishes it.
+The tests do by hand what a Hub's watcher does: each device leaves its sender key for each teammate device it has prekeys for.
+- If Bob publishes, B takes in his Core, B leaves its key, and only then publishes, Bob reads B's link: his fetch asks for B's key and goes on.
+- If B publishes first (it has taken in Bob's admission, but not his prekeys), Bob can never read that link.
+  The key B gives him later starts at B's current position in its sender-key chain, after the link (`No skipped key for iteration ...`).
+  B publishing again doesn't help: Bob's fetch walks back through the old link.
+
+The same ordering mattered for Bob's own key while I was probing: a key he gave A and B after publishing couldn't open what he had published.
+A running Hub's watcher gives out keys when the Core database changes, which usually comes before the push, but nothing makes it come first.
+
+A doesn't hit this, because the token gives Bob A's key from before A published anything after the invitation.
+B can't publish to Alice's berth without first taking in A's head, so B always knows of Bob's admission before it publishes again.
+What B lacks is Bob's prekey bundle; neither the acceptance nor the finalization carries it.
+
 ## Open questions
 
 - Deterministic app and berth IDs, and keeping both endorsements, are the reviewer's decisions; both are Manager schema changes this round did not make.
 - Should a revocation and a finalization made concurrently by one member's devices end `finalized`, or go to the person?
-- How should an invitee get the sender keys of every device that published to the inviter's chain?
-  The invitation could carry them all, or the invitee could read only from links the inviting device published.
+- How does a sibling give a newly admitted teammate its sender key before its next publication?
+  Some options, none tried: the finalization carries the invitee's prekey bundle, so a sibling that takes in the admission can give out its key at once, and a push waits until it has;
+  a sender-key distribution starts at an earlier position in the chain, which also lets the newcomer read anything published from that position onward;
+  or the invitee asks for a fresh snapshot.
+- Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
 ## Not tested
 
-- A running Hub's watcher delivering sender keys between the devices.
+- A running Hub's watcher delivering sender keys between the devices or to Bob; the tests do its work by hand.
+- Whether a teammate who isn't a sibling hits the same unreadable link: a device that publishes after Bob's admission but before it has his prekeys.
+- How large a snapshot gets for a team with a long Core history.
 - Any provider other than MinIO.
 - Two devices endorsing *different* acceptances of one proposal.
 - Concurrent activation followed by independent storage allocation, which needs deterministic IDs first.
