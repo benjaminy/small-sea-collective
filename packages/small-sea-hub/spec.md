@@ -122,7 +122,7 @@ the execution responsibility that produces the result:
 | Storage | Permitted Hub write | Limit |
 | --- | --- | --- |
 | NoteToSelf `core.db`, `berth_cloud_allocation.location` | A provider-issued locator for an existing allocation | The Hub receives the result of materialization. It does not choose or replace the allocation, and the conditional writeback rejects a result for an allocation that has since changed. |
-| NoteToSelf `core.db`, `berth_cloud_allocation.read_url` | The HTTPS read URL that explicit storage setup produced for public reads: a base URL (R2) or the berth's index URL (Dropbox); the protocol says which | Written only by explicit setup (`/cloud/setup` and the Manager's per-berth setup), for the same allocation ID and account it set up. The Manager signs it into the next storage announcement. |
+| NoteToSelf `core.db`, `berth_cloud_allocation.read_url` | The HTTPS read URL that explicit storage setup produced for public reads: a base URL (R2) or the berth's index URL (Dropbox, Google Drive); the protocol says which | Written only by explicit setup (`/cloud/setup` and the Manager's per-berth setup), for the same allocation ID and account it set up. The Manager signs it into the next storage announcement. |
 | NoteToSelf `device_local.db`, cloud credentials | A refreshed access token and expiry | Refresh happens during Hub provider I/O. This is not authority to create an account or to connect, replace, or disconnect credentials. |
 | NoteToSelf `device_local.db`, cryptographic runtime state | Sender and receiver key material, key rotation, runtime reconciliation state, and redistribution delivery and receipt marks | The Hub performs the operation that advances this state. Membership, admission, and key-distribution policy stay with the Manager. |
 
@@ -238,17 +238,23 @@ A newly turned-on `r2.dev` domain refuses some reads with 401 for about a minute
 The Hub refuses a read URL that is not HTTPS, and encodes the key as a URL path, so characters like `#` and `?` stay part of the key.
 
 **Google Drive** (`protocol = "gdrive"`): OAuth2.
-Requires shared `client_id`, a berth allocation whose provider-facing location
-may be finalized during materialization, plus local `client_secret` and
-`refresh_token`.
+Requires shared `client_id`, plus local `client_secret` and `refresh_token`.
 The Hub refreshes the access token transparently before each operation and
 persists the new token back to local `cloud_storage_credential`.
-The current `cloud_storage.path_metadata` field is adapter cache state, not a
-berth storage location.
-The adapter is experimental and does not satisfy writable Cod Sync's atomic
-create-only contract because Google Drive file names are not unique.
-It remains useful for functional testing, but must not hold real Cod Sync data
-until publication is keyed by a provider-enforced unique file ID.
+
+A Drive berth is an indexed berth, like Dropbox below: a folder shared with anyone holding its link, holding `link-index.yaml` and one file per object.
+Drive names aren't unique and every create makes a new file, so two devices can't agree on a folder or index by name.
+Instead the Manager asks the Hub for two IDs (`POST /manager/cloud_storage/{id}/drive_ids`, which calls Drive's `files.generateIds`) before it writes the allocation, and records them: the folder's ID as `location` and the index's as `index_file_id`.
+Explicit setup creates the folder and the index with those IDs, shares the folder, and records the index's download URL as `read_url`.
+Drive refuses a second create with the same ID (409); setup then checks that the existing file is a folder named `small-sea-{folder ID}` (or, for the index, a file in that folder) and not trashed, so two devices' setups end with one folder and one index.
+Setup shares the folder only after both checks pass, so it never makes public a folder it didn't create.
+If the index or a file it names is gone, owner reads and writes report a provider failure, not an absent object.
+An allocation without `index_file_id` reports `cloud_user_action_required` at setup; only a new allocation can fix it.
+
+The owner finds every object through the index, as teammates do.
+A create makes a new file, then adds its entry to the index with compare-and-swap; if another device's entry for the path got there first, the Hub deletes its own file and reports a conflict.
+Compare-and-swap uses Drive's v2 API, since v3 ignores `If-Match` without saying so.
+Drive's anonymous downloads carry no ETag, so a teammate's Hub uses a SHA-256 of the bytes.
 
 **Dropbox** (`protocol = "dropbox"`): OAuth2.
 Same token refresh pattern as Google Drive. The berth allocation `location`
@@ -265,7 +271,7 @@ An empty file therefore means "created but not yet written": a download reports 
 The Hub keeps the last index it read per allocation, account and location.
 
 A teammate's Hub keeps one cached copy of each index, per index URL.
-It looks a path up in the cached index, and follows redirects one at a time, over HTTPS, and only to `dropbox.com` and `dropboxusercontent.com` (or their subdomains), checking each destination before sending anything to it.
+It looks a path up in the cached index, and follows redirects one at a time, over HTTPS, and only to the provider's own hosts (`dropbox.com` and `dropboxusercontent.com`, or `drive.google.com` and `drive.usercontent.google.com`, or their subdomains), checking each destination before sending anything to it.
 A path missing from the cached index is absent, and the Hub fetches the index again at most every 10 seconds, unless the reader passed `expect_present` (a head names the object): then the Hub fetches the index again and keeps trying for up to 90 seconds.
 An empty object is absent; an HTML page in place of an object the index names is a failure, not an absence.
 When the response has no ETag, the Hub uses a SHA-256 of the bytes as the etag.
@@ -787,6 +793,22 @@ Errors:
 
 ---
 
+**`POST /manager/cloud_storage/{cloud_storage_id}/drive_ids`** — Manager sessions only.
+Two IDs from Google Drive's `files.generateIds`, for an allocation the Manager is about to write on that account; the Hub writes nothing.
+
+```json
+{ "folder_id": "<id>", "index_file_id": "<id>" }
+```
+
+Errors:
+
+- `400` if the account isn't on Google Drive
+- `404` if the session's participant has no such account
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_credentials_missing" }`
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }` when Drive refuses or can't be reached, including a failed token refresh (`failed_operation` is `RefreshToken`)
+
+---
+
 **`POST /cloud_file`** — Upload a file.
 
 ```json
@@ -817,7 +839,7 @@ Errors:
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_allocation_conflict" }`
 - `409` with `{ "error": "cloud_storage_required", "reason": "announcement_missing" }`
-- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_setup_incomplete" }` for an indexed berth (Dropbox) whose index explicit setup hasn't created yet
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_setup_incomplete" }` for an indexed berth (Dropbox, Google Drive) whose index explicit setup hasn't created yet
 - `409` with `{ "error": "epoch_key_unavailable" }` for an encrypted NoteToSelf session on a device with no NoteToSelf key
 - `403` with `{ "error": "note_to_self_requires_encryption" }` for a passthrough NoteToSelf session
 

@@ -27,6 +27,7 @@ from small_sea_hub.adapters import (SmallSeaDropboxAdapter,
                                     SmallSeaGDriveAdapter, SmallSeaGotifyAdapter,
                                     SmallSeaNtfyAdapter, SmallSeaS3Adapter,
                                     SmallSeaStorageAdapter)
+from small_sea_hub.adapters.gdrive import generate_ids as generate_drive_ids
 from small_sea_hub.adapters.indexed import (INDEX_READ_HOSTS, IndexedStorageAdapter,
                                             IndexReader, read_route_kind)
 from small_sea_hub.adapters.oauth import (is_token_expired,
@@ -289,6 +290,7 @@ class BerthCloudRecord:
     token_expiry: str | None
     path_metadata: str | None
     read_url: str | None = None
+    index_file_id: str | None = None
 
 
 @dataclass
@@ -1368,7 +1370,8 @@ class SmallSeaBackend:
                         csc.access_token,
                         csc.token_expiry,
                         cs.path_metadata,
-                        bca.read_url
+                        bca.read_url,
+                        bca.index_file_id
                     FROM berth_cloud_allocation bca
                     JOIN cloud_storage cs ON cs.id = bca.cloud_storage_id
                     LEFT JOIN local.cloud_storage_credential csc
@@ -1482,6 +1485,54 @@ class SmallSeaBackend:
 
     def materialize_for_session(self, session_hex):
         return self._materialize(self._lookup_session(session_hex))
+
+    def generate_drive_ids(self, session_hex, cloud_storage_id_hex):
+        """Ask Drive for a folder ID and an index ID, for an allocation the Manager is about to write.
+
+        The Manager records both in the allocation, so every device's setup
+        creates the same folder and index. The Hub writes nothing here.
+        """
+        ss_session = self._lookup_session(session_hex)
+        with attached_note_to_self_connection(
+            self.root_dir, ss_session.participant_id.hex()
+        ) as conn:
+            account = conn.execute(
+                """
+                SELECT
+                    cs.id,
+                    cs.protocol,
+                    cs.url,
+                    csc.access_key,
+                    csc.secret_key,
+                    cs.client_id,
+                    csc.client_secret,
+                    csc.refresh_token,
+                    csc.access_token,
+                    csc.token_expiry,
+                    cs.path_metadata
+                FROM cloud_storage cs
+                LEFT JOIN local.cloud_storage_credential csc
+                  ON csc.cloud_storage_id = cs.id
+                WHERE cs.id = ?
+                """,
+                (bytes.fromhex(cloud_storage_id_hex),),
+            ).fetchone()
+        if account is None:
+            raise SmallSeaNotFoundExn(f"No cloud storage account {cloud_storage_id_hex}")
+        account = CloudStorageRecord(*account)
+        if account.protocol != "gdrive":
+            raise SmallSeaBackendExn(f"Generated IDs are for Google Drive, not {account.protocol}")
+        if self._cloud_credentials_missing(account):
+            raise CloudCredentialsMissingExn()
+        import httpx
+
+        try:
+            access_token = self._refresh_token_if_needed(ss_session, account)
+        except (httpx.HTTPError, KeyError, ValueError) as exn:
+            # Other refreshes in the Hub let this escape; see the design notes.
+            raise CloudMaterializationFailedExn("RefreshToken", type(exn).__name__) from exn
+        folder_id, index_file_id = generate_drive_ids(access_token)
+        return {"folder_id": folder_id, "index_file_id": index_file_id}
 
     def materialize_berth_for_manager(self, session_hex, berth_id_hex):
         """Materialize another berth of the Manager session's own team.
@@ -1673,23 +1724,23 @@ class SmallSeaBackend:
         )
 
     def _make_gdrive_adapter(self, ss_session, cloud):
-        import json as _json
-
         access_token = self._refresh_token_if_needed(ss_session, cloud)
-        path_metadata = None
-        if cloud.path_metadata:
-            path_metadata = _json.loads(cloud.path_metadata)
-        return SmallSeaGDriveAdapter(
-            access_token, location=cloud.location, path_metadata=path_metadata
+        return IndexedStorageAdapter(
+            SmallSeaGDriveAdapter(access_token, cloud.location, cloud.index_file_id),
+            self._owner_index_cache(cloud),
         )
 
     def _make_dropbox_adapter(self, ss_session, cloud):
         access_token = self._refresh_token_if_needed(ss_session, cloud)
-        cache = self._owner_index_caches.setdefault(
-            (cloud.allocation_id, cloud.cloud_storage_id, cloud.location), {}
-        )
         return IndexedStorageAdapter(
-            SmallSeaDropboxAdapter(access_token, folder_prefix=cloud.location), cache
+            SmallSeaDropboxAdapter(access_token, folder_prefix=cloud.location),
+            self._owner_index_cache(cloud),
+        )
+
+    def _owner_index_cache(self, cloud) -> dict:
+        """This Hub's cached copy of one allocation's index; a replaced allocation starts empty."""
+        return self._owner_index_caches.setdefault(
+            (cloud.allocation_id, cloud.cloud_storage_id, cloud.location), {}
         )
 
     def _download_through_index(self, protocol, index_url, path, label, expect_present=False):
@@ -1898,6 +1949,7 @@ class SmallSeaBackend:
             ss_session.berth_id,
             route["location"],
             *account,
+            index_file_id=route.get("index_file_id"),
         )
         if self._cloud_credentials_missing(cloud):
             raise CloudCredentialsMissingExn()

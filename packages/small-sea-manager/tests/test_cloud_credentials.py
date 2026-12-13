@@ -482,6 +482,9 @@ def test_hub_token_refresh_changes_only_the_allocated_accounts_token_and_expiry(
     )
     provisioning.add_berth_cloud_allocation_by_berth_id(
         root, alice_hex, session.berth_id, target, location="existing-location",
+        # Drive allocations carry generated IDs; Dropbox ignores these.
+        drive_ids={"cloud_storage_id": target, "folder_id": "existing-location",
+                   "index_file_id": "existing-index"},
     )
     shared_before = _shared_state(root, alice_hex)
     target_before = _credential_row(root, alice_hex, target)

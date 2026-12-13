@@ -1,8 +1,8 @@
 # Option A in the Hub: design notes
 
 **Status (December 12):** second draft, after a teammate's review.
-Four questions are decided (below); Drive's setup is open (section 2), and the step-1 probe found 2b workable.
-Dropbox (step 3) is built and staged; it passed its micro tests and one run against the real Dropbox; see "Built so far".
+Five questions are decided (below), including Drive's setup (2b).
+Dropbox (step 3) is built and committed, and passed one run against the real Dropbox; Drive (step 4) is built against a fake of Drive and hasn't run against the real one; see "Built so far".
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
 
 ## Decisions so far
@@ -11,7 +11,8 @@ Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md)
 |---|---|
 | How the announcement says "use the index" | The protocol decides: `dropbox` and `gdrive` mean an index, `r2` a base URL. One function, shared by every Hub read path, makes that mapping. No `read_route_kind` field; we reconsider only with a concrete reason. |
 | Batching | Second build, after measuring the Hub. Measure Dropbox's three-step creates separately, so their cost isn't credited to batching later. |
-| Drive's index file ID | Parsed from the recorded read URL. The Drive adapter both builds and parses that URL, and a micro test checks they round-trip. |
+| Drive's index file ID | Its own allocation column, `index_file_id`, written by the Manager. (Superseded: parsing it from the read URL stopped working once 2b made the ID exist before any read URL does.) |
+| Drive's setup race | 2b: the Manager allocates with IDs Drive generated, which it gets through the Hub. Setup checks what's there after a 409 and never regenerates IDs. Team creation and acceptance stay offline by leaving a Drive berth unallocated. |
 | Drive v2 and testing-mode sign-in | Both accepted for R&D, as separate risks. Keep the stale-etag probe (`probe_gdrive_cas.py`) as an opt-in regression check; find out whether the app can leave testing mode without a full verification, since `drive.file` is a non-sensitive scope. |
 
 ## What the Hub has to do
@@ -155,7 +156,7 @@ Micro tests run against fakes of the providers' HTTP APIs (respx, as the existin
 
 Step 3 doesn't depend on step 2, so it was built first.
 
-## Built so far (staged, not committed)
+## Built so far
 
 - `small_sea_hub/adapters/indexed.py`: `IndexedStorageAdapter` (the owner's side, for Dropbox), `IndexReader` (a teammate's side), and `read_route_kind`.
 - `SmallSeaDropboxAdapter` gained the raw operations; the backend wraps every Dropbox adapter in `IndexedStorageAdapter`, refuses ordinary I/O before setup (`cloud_setup_incomplete`), and reads Dropbox and Drive read URLs through the index.
@@ -165,4 +166,20 @@ Step 3 doesn't depend on step 2, so it was built first.
 - Opt-in: `Experiments/real_providers/test_hub_index_adapter.py`, the Hub's adapter and reader against the real Dropbox, passed on December 12 (one run, one test account): setup twice, creates, compare-and-swap, overwrite, a reader catching up on a path its cached index lacked, a stopped create finished by the next one, and two devices creating one path at once (the loser got `path/conflict/file`).
 - `probe_index_reads.py` (step 1); results in sections 2 and 4.
 
-Not covered yet: an end-to-end micro test through `/cloud/setup`, an upload and a peer read with a real participant's databases; identity bootstrap on Dropbox (step 5); the cost of three-step creates.
+- Drive (step 4): `SmallSeaGDriveAdapter` is now the raw Drive operations (the `appDataFolder` adapter is gone); `IndexedStorageAdapter` has a branch for providers whose owner also reads through the index.
+  Setup creates the folder and index with the allocation's generated IDs and checks the existing file after a 409.
+  The Hub's `POST /manager/cloud_storage/{id}/drive_ids` returns two generated IDs; the allocation gained `index_file_id` (NoteToSelf shared schema 61), which allocation snapshots carry.
+  The Manager's allocation functions raise `DriveIdsRequired` on a Drive account without IDs; team creation and acceptance leave the berth unallocated, and the NoteToSelf push, route preparation and reconciliation fetch the IDs and allocate.
+- Micro tests: `test_indexed_gdrive.py` (a stateful fake of Drive in `tests/fake_google_drive.py`), an end-to-end test in `test_cloud_api.py` (IDs from the endpoint, allocation, `cloud_setup_incomplete` before setup, setup, upload, owner read, anonymous read), and the Manager's `test_drive_allocation.py`.
+
+The two-device experiment ([Experiments/drive_two_devices](../../Experiments/drive_two_devices/README.md)) ran on December 12 against the fake Drive.
+Two devices that allocate before syncing end with two folders and a pause, which each device resolves; a shared allocation gives one folder.
+It also found that a device whose folder lost can't publish to the chosen one afterwards, for reasons that aren't about Drive: its Core chain diverges from its sibling's and nothing joins them.
+
+Not covered yet:
+- Drive against the real service, including whether sharing the folder twice is harmless and whether unused generated IDs expire;
+- micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
+- identity bootstrap on Dropbox and Drive (step 5);
+- the cost of three-step creates;
+- a Drive create whose index write fails leaves a file no index names; nothing cleans it up;
+- a failed OAuth refresh escapes as an HTTP 500 from every Hub route except the Drive IDs endpoint, which reports `cloud_materialization_failed`.

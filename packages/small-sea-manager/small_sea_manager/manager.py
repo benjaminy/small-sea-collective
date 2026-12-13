@@ -602,9 +602,16 @@ class TeamManager:
         async with self._hub_http() as http:
             session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             berth_id, adopted = await self._ensure_note_to_self_adopted_count(session)
-            provisioning._auto_allocate_berth_cloud_if_available(
-                self.root_dir, self.participant_hex, berth_id
-            )
+            try:
+                provisioning._auto_allocate_berth_cloud_if_available(
+                    self.root_dir, self.participant_hex, berth_id
+                )
+            except provisioning.DriveIdsRequired as exn:
+                drive_ids = await session.drive_ids(exn.cloud_storage_id_hex)
+                provisioning._auto_allocate_berth_cloud_if_available(
+                    self.root_dir, self.participant_hex, berth_id,
+                    drive_ids={"cloud_storage_id": exn.cloud_storage_id_hex, **drive_ids},
+                )
             await session.ensure_cloud_ready()
             repo_dir = self._note_to_self_repo_dir()
             nts_repo = git_signing.nts_signed_repo(
@@ -1267,6 +1274,24 @@ class TeamManager:
             and observed["cloud_storage_id"] == expected["cloud_storage_id"]
         )
 
+    async def _drive_ids(self, team_name, cloud_storage_id_hex):
+        """IDs from Google Drive for a new allocation on that account.
+
+        Returns `(drive_ids, None)`, or `(None, route_reason)` when the Hub or
+        Drive can't provide them; the berth then stays as it was.
+        """
+        async with self._hub_http() as http:
+            try:
+                session = await self._hub_session(http, team_name)
+                ids = await session.drive_ids(cloud_storage_id_hex)
+            except SmallSeaCloudStorageRequired as exc:
+                return None, ROUTE_REASON_BY_CLOUD_REASON.get(
+                    exc.reason, "route_preparation_error"
+                )
+            except (SmallSeaHubUnavailable, SmallSeaError):
+                return None, "hub_session_unavailable"
+        return {"cloud_storage_id": cloud_storage_id_hex, **ids}, None
+
     async def _publish_berth_route(
         self, team_name, state, allocation, app_name=_CORE_APP
     ) -> tuple[dict, str | None]:
@@ -1396,9 +1421,18 @@ class TeamManager:
         # invitee who adds cloud storage afterwards retries into a route. The
         # silent first-account pick belongs to this path alone: an invitee is
         # racing to publish a first route, not choosing where their data lives.
-        allocation = provisioning._auto_allocate_berth_cloud_if_available(
-            self.root_dir, self.participant_hex, state["core_berth_id"]
-        )
+        try:
+            allocation = provisioning._auto_allocate_berth_cloud_if_available(
+                self.root_dir, self.participant_hex, state["core_berth_id"]
+            )
+        except provisioning.DriveIdsRequired as exn:
+            drive_ids, reason = await self._drive_ids(team_name, exn.cloud_storage_id_hex)
+            if drive_ids is None:
+                return self._report(state, route_reason=reason)
+            allocation = provisioning._auto_allocate_berth_cloud_if_available(
+                self.root_dir, self.participant_hex, state["core_berth_id"],
+                drive_ids=drive_ids,
+            )
         if allocation is None:
             return self._report(state, route_reason="storage_not_configured")
 
@@ -1467,13 +1501,23 @@ class TeamManager:
         if state["berth_id"] is None:
             return self._route_report(state, route_reason="storage_not_configured")
 
-        allocation, reason = provisioning.resolve_berth_cloud_allocation_intent(
-            self.root_dir,
-            self.participant_hex,
-            state["berth_id"],
-            cloud_storage_id_hex=cloud_storage_id,
-            new_location=new_location,
-        )
+        def resolve(drive_ids=None):
+            return provisioning.resolve_berth_cloud_allocation_intent(
+                self.root_dir,
+                self.participant_hex,
+                state["berth_id"],
+                cloud_storage_id_hex=cloud_storage_id,
+                new_location=new_location,
+                drive_ids=drive_ids,
+            )
+
+        try:
+            allocation, reason = resolve()
+        except provisioning.DriveIdsRequired as exn:
+            drive_ids, reason = await self._drive_ids(team_name, exn.cloud_storage_id_hex)
+            allocation = None
+            if drive_ids is not None:
+                allocation, reason = resolve(drive_ids)
         if allocation is None:
             return self._route_report(state, route_reason=reason)
 

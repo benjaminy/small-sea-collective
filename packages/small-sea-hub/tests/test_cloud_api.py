@@ -636,37 +636,102 @@ def test_missing_credentials_return_cloud_credentials_missing(test_env):
     _assert_cloud_storage_required(resp, "cloud_credentials_missing")
 
 
-def test_gdrive_pending_location_returns_cloud_user_action_required(test_env):
+def test_a_drive_berth_set_up_with_generated_ids_round_trips_objects(test_env):
+    """Allocation with IDs from the Hub, setup, an upload, and reads by the owner and a teammate."""
+    import respx
+    from fake_google_drive import FakeDrive
+
     client = test_env["client"]
     backend = test_env["backend"]
     playground_dir = test_env["playground_dir"]
-
-    session_hex = _open_session(client)
+    session_hex = _open_session(client, mode="encrypted")
+    auth = {"Authorization": f"Bearer {session_hex}"}
     ss_session = backend._lookup_session(session_hex)
+    participant_hex = ss_session.participant_id.hex()
     storage_id = Provisioning.add_cloud_storage(
         playground_dir,
-        ss_session.participant_id.hex(),
+        participant_hex,
         protocol="gdrive",
-        url="appDataFolder",
+        url="https://www.googleapis.com/drive/v3",
         access_token="already-fresh",
         token_expiry=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
     )
-    Provisioning.add_berth_cloud_allocation_by_berth_id(
-        playground_dir,
-        ss_session.participant_id.hex(),
-        ss_session.berth_id,
-        storage_id,
-        # GDrive treats any pending-* location as a not-yet-provider-issued
-        # locator that requires user action before materialization can proceed.
-        location="pending-gdrive-folder",
-    )
+    with pytest.raises(Provisioning.DriveIdsRequired):
+        Provisioning.add_berth_cloud_allocation_by_berth_id(
+            playground_dir, participant_hex, ss_session.berth_id, storage_id
+        )
 
+    drive = FakeDrive()
+    with respx.mock(assert_all_called=False) as router:
+        router.route(host="testserver").pass_through()
+        drive.install(router)
+        resp = client.post(f"/manager/cloud_storage/{storage_id}/drive_ids", headers=auth)
+        assert resp.status_code == 200
+        ids = resp.json()
+        allocation = Provisioning.add_berth_cloud_allocation_by_berth_id(
+            playground_dir, participant_hex, ss_session.berth_id, storage_id,
+            drive_ids={"cloud_storage_id": storage_id, **ids},
+        )
+        assert allocation["location"] == ids["folder_id"]
+
+        greeting = {"path": "greeting.txt", "data": base64.b64encode(b"hello").decode()}
+        resp = client.post("/cloud_file", json=greeting, headers=auth)
+        _assert_cloud_storage_required(resp, "cloud_setup_incomplete")
+
+        resp = client.post("/cloud/setup", headers=auth)
+        assert resp.status_code == 200
+        assert set(drive.files) == {ids["folder_id"], ids["index_file_id"]}
+        read_url = Provisioning.get_berth_cloud_allocation_for_berth(
+            playground_dir, participant_hex, ss_session.berth_id
+        )["read_url"]
+        assert ids["index_file_id"] in read_url
+
+        resp = client.post("/cloud_file", json=greeting, headers=auth)
+        assert resp.status_code == 200 and resp.json()["ok"]
+        resp = client.get("/cloud_file", params={"path": "greeting.txt"}, headers=auth)
+        assert resp.content == b"hello"
+
+        ok, published, _ = backend._download_from_route(
+            "gdrive", read_url, "greeting.txt", "Peer download"
+        )
+        assert ok and b"hello" not in published
+
+
+def test_drive_ids_report_a_failed_token_refresh_as_a_materialization_failure(test_env):
+    import httpx
+    import respx
+
+    client = test_env["client"]
+    session_hex = _open_session(client, mode="encrypted")
+    participant_hex = test_env["backend"]._lookup_session(session_hex).participant_id.hex()
+    storage_id = Provisioning.add_cloud_storage(
+        test_env["playground_dir"], participant_hex, protocol="gdrive",
+        url="https://www.googleapis.com/drive/v3", client_id="c", client_secret="s",
+        refresh_token="r", access_token="stale",
+        token_expiry=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+    )
+    with respx.mock(assert_all_called=False) as router:
+        router.route(host="testserver").pass_through()
+        router.post("https://oauth2.googleapis.com/token").mock(
+            side_effect=httpx.ConnectError("simulated: offline"))
+        resp = client.post(
+            f"/manager/cloud_storage/{storage_id}/drive_ids",
+            headers={"Authorization": f"Bearer {session_hex}"},
+        )
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "cloud_storage_required", "reason": "cloud_materialization_failed",
+                           "failed_operation": "RefreshToken", "provider_code": "ConnectError"}
+
+
+def test_drive_ids_are_only_for_drive_accounts(test_env):
+    client = test_env["client"]
+    session_hex = _open_session(client)
+    storage_id = _register_cloud(test_env["backend"], session_hex, test_env["minio"])
     resp = client.post(
-        "/cloud/setup",
+        f"/manager/cloud_storage/{storage_id}/drive_ids",
         headers={"Authorization": f"Bearer {session_hex}"},
     )
-
-    _assert_cloud_storage_required(resp, "cloud_user_action_required")
+    assert resp.status_code == 400
 
 
 def test_materialization_failure_returns_cloud_materialization_failed(

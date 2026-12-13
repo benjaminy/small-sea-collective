@@ -1180,6 +1180,15 @@ Hub may write the provider-issued locator back into the allocation row as a
 narrow "record provider reality" exception. The writeback must be conditional
 on the allocation still matching the materialization request.
 
+<a id="drive-allocation"></a>
+**Google Drive allocations** carry two IDs that Drive generated before the Manager wrote the row: the berth folder's ID as `location`, and the berth index's ID as `index_file_id`.
+Drive names aren't unique, so these IDs are what let every one of the participant's devices create the same folder and index at setup.
+Only the Hub can ask Drive for them (`SmallSeaSession.drive_ids`), so a Drive allocation needs the Hub and a connection:
+team creation and invitation acceptance, which must work offline, leave a Drive berth unallocated, and the next NoteToSelf push, route preparation or route reconciliation fetches the IDs and allocates it.
+If the Hub or Drive can't provide them, route preparation and reconciliation report the Hub's reason (such as `materialization_failed` or `hub_session_unavailable`) and change nothing.
+The Manager never regenerates the IDs of an existing allocation; a new pair comes only with a new allocation.
+Two devices that each allocate the same berth before synchronizing still make two allocations, which the placement rule below catches.
+
 V1 allows at most one *live* allocation per berth once its placement is settled.
 The rule is no longer a unique index: two of a participant's devices can each rotate one berth while disconnected, and refusing the merged rows named a commit rather than a disagreement and rejected every unrelated row travelling with it.
 More than one live allocation is instead an unresolved question, which the Manager projects as a device-local pause and the Hub enforces at its one allocation lookup.
@@ -1564,6 +1573,8 @@ CREATE TABLE IF NOT EXISTS berth_cloud_allocation (
     cloud_storage_id BLOB NOT NULL,
     location         TEXT NOT NULL,
     created_at       TEXT NOT NULL,
+    read_url         TEXT,  -- written by the Hub as a setup result
+    index_file_id    TEXT,  -- Google Drive only; see Drive allocation
     FOREIGN KEY (cloud_storage_id) REFERENCES cloud_storage(id)
 );
 

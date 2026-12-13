@@ -116,6 +116,7 @@ def _route_snapshot(row) -> dict:
         "protocol": row["protocol"],
         "url": row["url"],
         "location": row["location"],
+        "index_file_id": row["index_file_id"],
         "client_id": row["client_id"],
         "path_metadata": row["path_metadata"],
         "created_at": row["created_at"],
@@ -130,6 +131,7 @@ def live_candidates(conn, berth_id: bytes) -> list:
             bca.id,
             bca.cloud_storage_id,
             bca.location,
+            bca.index_file_id,
             bca.created_at,
             cs.protocol,
             cs.url,
@@ -579,14 +581,15 @@ def _restore_withdrawn_candidate(conn, berth_id: bytes, chosen: dict) -> None:
     conn.execute(
         """
         INSERT INTO berth_cloud_allocation (
-            id, berth_id, cloud_storage_id, location, created_at
-        ) VALUES (?, ?, ?, ?, ?)
+            id, berth_id, cloud_storage_id, location, index_file_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
         """,
         (
             allocation_id,
             berth_id,
             cloud_storage_id,
             chosen["location"],
+            chosen.get("index_file_id"),
             chosen["created_at"],
         ),
     )

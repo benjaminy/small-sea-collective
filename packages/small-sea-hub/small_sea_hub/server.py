@@ -18,6 +18,7 @@ from fastapi.templating import Jinja2Templates
 from small_sea_manager import admission_events as AdmissionEvents
 import small_sea_manager.provisioning as Provisioning
 from small_sea_hub.backend import (
+    SmallSeaBackendExn,
     NoteToSelfPlaintextWriteExn,
     SmallSeaAppBootstrapRequiredExn,
     SmallSeaBackend,
@@ -1365,6 +1366,27 @@ async def cloud_setup(session_hex: str = Depends(_require_session)):
         "status": outcome.status,
         "location": outcome.final_location,
     }
+
+
+@app.post("/manager/cloud_storage/{cloud_storage_id}/drive_ids")
+async def manager_drive_ids(
+    cloud_storage_id: str, session_hex: str = Depends(_require_manager_session_hex)
+):
+    """Two IDs from Google Drive for an allocation the Manager is about to write."""
+    try:
+        bytes.fromhex(cloud_storage_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="cloud_storage_id must be hex")
+    try:
+        return await _in_thread(
+            app.state.backend.generate_drive_ids, session_hex, cloud_storage_id
+        )
+    except CloudStorageRequiredExn as exn:
+        return _cloud_storage_required_response(exn)
+    except SmallSeaNotFoundExn:
+        raise
+    except SmallSeaBackendExn as exn:
+        raise HTTPException(status_code=400, detail=str(exn))
 
 
 @app.post("/manager/berths/{berth_id}/cloud/setup")

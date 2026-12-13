@@ -49,6 +49,11 @@ CREATE TABLE IF NOT EXISTS berth_cloud_allocation (
     -- reads somewhere other than the protocol's own reader, and NULL otherwise.
     -- Written by the Hub as a setup result.
     read_url TEXT,
+    -- Google Drive only: the file ID setup gives the berth's index, generated
+    -- by Drive before the allocation was written, so every device's setup
+    -- creates the same index. `location` holds the folder's generated ID.
+    -- Written by the Manager when it allocates; NULL for other protocols.
+    index_file_id TEXT,
     FOREIGN KEY (cloud_storage_id) REFERENCES cloud_storage(id)
 );
 

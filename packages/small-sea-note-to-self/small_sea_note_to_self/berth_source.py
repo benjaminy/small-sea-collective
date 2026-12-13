@@ -19,17 +19,19 @@ import json
 #: Bumped when the shape of a retained report changes. Retained snapshots are
 #: read back after a restart and after the shared rows they describe are gone,
 #: so an older one has to be recognizable as older rather than misread.
-REPORT_VERSION = 1
+REPORT_VERSION = 2
 
 #: The route fields that make one candidate distinct from another. `location`
 #: is included because the Hub's locator writeback moves it as an execution
 #: result: a locator that changed is a different place than the reviewed one.
+#: `index_file_id` is part of a Google Drive berth's place, beside `location`.
 ROUTE_FIELDS = (
     "allocation_id",
     "cloud_storage_id",
     "protocol",
     "url",
     "location",
+    "index_file_id",
     "client_id",
     "path_metadata",
     "created_at",

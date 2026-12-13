@@ -21,15 +21,20 @@ from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.cloud_errors import CloudAllocationConflictExn
 from small_sea_manager import berth_source_decision as decision
 from small_sea_manager import manager as manager_module
+from small_sea_note_to_self.berth_source import ROUTE_FIELDS, candidate_key
 from small_sea_note_to_self.db import attached_note_to_self_connection
 from test_support import publish_main
 
 
 @pytest.fixture
 def inspection(playground_dir, monkeypatch):
+    return _inspection(playground_dir, monkeypatch)
+
+
+def _inspection(playground_dir, monkeypatch, source_extra=()):
     root = pathlib.Path(playground_dir)
     participant, nts_repo = fixtures._participant(root)
-    fixtures._competing_allocations(root, participant, nts_repo)
+    fixtures._competing_allocations(root, participant, nts_repo, source_extra=source_extra)
     manager_module.TeamManager(root, participant).integrate_note_to_self()
     (root / "cloud").mkdir()
     async_store = AsyncLocalFolderStore(root / "cloud")
@@ -244,3 +249,33 @@ def test_divergent_inspection_preserves_both_heads(inspection, monkeypatch):
     candidate = next(c for c in status["candidates"] if c["candidate_key"] == env.key)
     assert {o["observed_head"] for o in candidate["observations"]} == {env.head, sibling}
     assert all(env.repo.resolve_ref(o["ref_name"]) == o["observed_head"] for o in candidate["observations"])
+
+
+
+def test_inspecting_a_drive_candidate_reaches_its_index(playground_dir, monkeypatch):
+    """A Drive candidate's index ID is part of its key and reaches the Hub's adapter."""
+    route = {field: "x" for field in ROUTE_FIELDS}
+    assert candidate_key(fixtures._BERTH_ID, route) != candidate_key(
+        fixtures._BERTH_ID, {**route, "index_file_id": "y"})
+
+    env = _inspection(playground_dir, monkeypatch, source_extra=[(
+        "UPDATE berth_cloud_allocation SET index_file_id = 'index-A' WHERE location = 'loc-A'", ())])
+    with contextlib.closing(attached_note_to_self_connection(env.root, env.participant)) as conn:
+        conn.execute(
+            "INSERT INTO local.cloud_storage_credential (cloud_storage_id, access_key, secret_key) VALUES (?, ?, ?)",
+            (fixtures._CLOUD_ID, "test-key", "test-secret"),
+        )
+        conn.commit()
+    backend = object.__new__(SmallSeaBackend)
+    backend.root_dir = env.root
+    backend._lookup_session = lambda token: SimpleNamespace(
+        participant_id=bytes.fromhex(env.participant), berth_id=fixtures._BERTH_ID, mode="passthrough")
+    calls = []
+
+    def adapter_for(session, cloud):
+        calls.append(cloud)
+        return SimpleNamespace(download=lambda path: (True, b"bytes", "etag"))
+
+    backend._make_storage_adapter_from_record = adapter_for
+    backend.inspect_berth_source_candidate("test", env.key, "latest-link.yaml")
+    assert calls[-1].index_file_id == "index-A"

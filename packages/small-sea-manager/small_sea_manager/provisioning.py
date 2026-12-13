@@ -5924,7 +5924,7 @@ def create_team(root_dir, participant_hex, team_name):
             "SmallSeaCollectiveCore",
             lambda _teammate_id: "read-write",
         )
-        _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id)
+        _allocate_unless_drive(root_dir, participant_hex, berth_id)
         _upsert_team_device_row(
             conn,
             teammate_id,
@@ -6537,9 +6537,7 @@ async def accept_invitation(
         # A signed announcement must name a locator the provider will not
         # rewrite, and only Hub materialization settles that. Route publication
         # is TeamManager's separate, retryable step.
-        _auto_allocate_berth_cloud_if_available(
-            root_dir, acceptor_participant_hex, core_berth_id
-        )
+        _allocate_unless_drive(root_dir, acceptor_participant_hex, core_berth_id)
     # Team sender state is local-only and does not publish admission.
     install_peer_sender_key(
         device_local_db_path(root_dir, acceptor_participant_hex),
@@ -7583,9 +7581,37 @@ def set_notification_service(
 
 
 def _bucket_safe_generated_location(protocol: str) -> str:
-    if protocol == "gdrive":
-        return f"pending-{uuid7().hex()}"
     return f"ss-{uuid7().hex()}"
+
+
+class DriveIdsRequired(Exception):
+    """A new allocation on a Google Drive account needs IDs that only Drive can generate.
+
+    The Manager asks the Hub for them (`SmallSeaSession.drive_ids`) and
+    allocates again, passing them as `drive_ids`. Code that can't reach the
+    Hub, such as team creation, leaves the berth unallocated instead.
+    """
+
+    def __init__(self, cloud_storage_id_hex: str):
+        super().__init__(f"a Drive allocation on {cloud_storage_id_hex} needs generated IDs")
+        self.cloud_storage_id_hex = cloud_storage_id_hex
+
+
+def _new_allocation_placement(cloud_row, drive_ids=None, location=None):
+    """(location, index_file_id) for a new allocation on this account.
+
+    On Drive both are IDs Drive generated, so that every device's setup
+    creates the same folder and index; `drive_ids` must name this account.
+    """
+    protocol = cloud_row[1]
+    if protocol == "gdrive":
+        if drive_ids is None or drive_ids.get("cloud_storage_id") != cloud_row[0].hex():
+            raise DriveIdsRequired(cloud_row[0].hex())
+        return drive_ids["folder_id"], drive_ids["index_file_id"]
+    location = location or _bucket_safe_generated_location(protocol)
+    if protocol in ("s3", "r2"):
+        _validate_s3_location(location)
+    return location, None
 
 
 def _validate_s3_location(location: str) -> None:
@@ -7695,6 +7721,7 @@ def add_berth_cloud_allocation_by_berth_id(
     cloud_storage_id_hex,
     *,
     location=None,
+    drive_ids=None,
 ):
     root_dir = pathlib.Path(root_dir)
     if isinstance(berth_id, str):
@@ -7710,17 +7737,15 @@ def add_berth_cloud_allocation_by_berth_id(
 
         cloud_row = _cloud_storage_row(conn, cloud_storage_id)
         protocol = cloud_row[1]
-        final_location = location or _bucket_safe_generated_location(protocol)
-        if protocol in ("s3", "r2"):
-            _validate_s3_location(final_location)
+        final_location, index_file_id = _new_allocation_placement(cloud_row, drive_ids, location)
         allocation_id = uuid7()
         conn.execute(
             """
             INSERT INTO berth_cloud_allocation (
-                id, berth_id, cloud_storage_id, location, created_at
-            ) VALUES (?, ?, ?, ?, ?)
+                id, berth_id, cloud_storage_id, location, index_file_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (allocation_id, berth_id, cloud_storage_id, final_location, _now_iso()),
+            (allocation_id, berth_id, cloud_storage_id, final_location, index_file_id, _now_iso()),
         )
         conn.commit()
     return {
@@ -7740,6 +7765,7 @@ def resolve_berth_cloud_allocation_intent(
     *,
     cloud_storage_id_hex=None,
     new_location=False,
+    drive_ids=None,
 ):
     """Resolve the Core allocation an established teammate means to publish.
 
@@ -7760,10 +7786,14 @@ def resolve_berth_cloud_allocation_intent(
     question rather than rotating through it: an ordinary rotation is this
     device stating a preference, and only an explicit resolution may remove a
     competing candidate.
+
+    A new allocation on a Drive account raises `DriveIdsRequired`, changing
+    nothing, unless `drive_ids` carries IDs for that account.
     """
     root_dir = pathlib.Path(root_dir)
     if isinstance(berth_id, str):
         berth_id = bytes.fromhex(berth_id)
+    needs_ids = None
     requested_id = (
         bytes.fromhex(cloud_storage_id_hex)
         if cloud_storage_id_hex is not None
@@ -7832,10 +7862,13 @@ def resolve_berth_cloud_allocation_intent(
                 reason, replaced = None, True
 
         if replaced:
-            protocol = cloud_row[1]
-            location = _bucket_safe_generated_location(protocol)
-            if protocol in ("s3", "r2"):
-                _validate_s3_location(location)
+            try:
+                location, index_file_id = _new_allocation_placement(cloud_row, drive_ids)
+            except DriveIdsRequired as exn:
+                # Changes nothing; committed below like a refusal, so the
+                # projection above is kept.
+                needs_ids, replaced, reason = exn, False, "drive_ids_required"
+        if replaced:
             if current is not None:
                 # By id, not by berth: the pause check above proved this is
                 # the only live row, and deleting by berth would make an
@@ -7848,10 +7881,10 @@ def resolve_berth_cloud_allocation_intent(
             conn.execute(
                 """
                 INSERT INTO berth_cloud_allocation (
-                    id, berth_id, cloud_storage_id, location, created_at
-                ) VALUES (?, ?, ?, ?, ?)
+                    id, berth_id, cloud_storage_id, location, index_file_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (allocation_id, berth_id, cloud_row[0], location, _now_iso()),
+                (allocation_id, berth_id, cloud_row[0], location, index_file_id, _now_iso()),
             )
             resolved = {
                 "id": allocation_id.hex(),
@@ -7885,6 +7918,8 @@ def resolve_berth_cloud_allocation_intent(
     finally:
         conn.close()
 
+    if needs_ids is not None:
+        raise needs_ids
     if reason is not None:
         return None, reason
     return resolved, None
@@ -7948,7 +7983,25 @@ def get_berth_cloud_allocation_for_berth(root_dir, participant_hex, berth_id):
     }
 
 
-def _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id):
+def _allocate_unless_drive(root_dir, participant_hex, berth_id):
+    """Allocate offline where that's possible.
+
+    A Drive allocation needs IDs from the Hub, so for team creation and
+    acceptance, which must work offline, the berth stays unallocated; the
+    next push or route preparation allocates it.
+    """
+    try:
+        _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id)
+    except DriveIdsRequired:
+        pass
+
+
+def _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id, drive_ids=None):
+    """Allocate the berth on the first registered account, if it has no allocation.
+
+    Raises `DriveIdsRequired` if that account is on Google Drive and
+    `drive_ids` doesn't carry IDs for it.
+    """
     root_dir = pathlib.Path(root_dir)
     if isinstance(berth_id, str):
         berth_id = bytes.fromhex(berth_id)
@@ -7964,17 +8017,15 @@ def _auto_allocate_berth_cloud_if_available(root_dir, participant_hex, berth_id)
         if cloud_row is None:
             return None
         protocol = cloud_row[1]
-        location = _bucket_safe_generated_location(protocol)
-        if protocol in ("s3", "r2"):
-            _validate_s3_location(location)
+        location, index_file_id = _new_allocation_placement(cloud_row, drive_ids)
         allocation_id = uuid7()
         conn.execute(
             """
             INSERT INTO berth_cloud_allocation (
-                id, berth_id, cloud_storage_id, location, created_at
-            ) VALUES (?, ?, ?, ?, ?)
+                id, berth_id, cloud_storage_id, location, index_file_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (allocation_id, berth_id, cloud_row[0], location, _now_iso()),
+            (allocation_id, berth_id, cloud_row[0], location, index_file_id, _now_iso()),
         )
         conn.commit()
     return {

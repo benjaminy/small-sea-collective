@@ -99,11 +99,17 @@ def is_index_path(path: str) -> bool:
 
 
 class IndexedStorageAdapter(SmallSeaStorageAdapter):
-    """The owner's side of an indexed berth, over a raw Dropbox adapter.
+    """The owner's side of an indexed berth, over a raw Dropbox or Drive adapter.
 
-    The raw adapter reads and writes by path (Dropbox paths are unique). Every
-    create follows three steps, so that a Hub that stops partway never leaves
-    a file the owner can read and teammates can't:
+    On Drive (`raw.uses_index_for_owner_reads`), names aren't unique, so the
+    owner finds every object through the index too. A create makes a new file
+    and then adds its entry with compare-and-swap; if another device's entry
+    for the path got there first, this device deletes its own file and
+    reports a conflict.
+
+    On Dropbox, the raw adapter reads and writes by path (Dropbox paths are
+    unique). Every create follows three steps, so that a Hub that stops
+    partway never leaves a file the owner can read and teammates can't:
 
     1. create an empty file in create-only mode, or find the one already there;
     2. make sure the index names whatever file is at the path;
@@ -128,20 +134,35 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
     def enable_public_reads(self) -> str:
         """Create the berth's index if it isn't there yet; return its anonymous URL.
 
-        Idempotent: on Dropbox the index's path is fixed, so a second device,
-        or a second run, finds the same file and the same link.
+        Idempotent: the index's name (Dropbox) or ID (Drive) is fixed, so a
+        second device, or a second run, finds the same file and the same URL.
         """
         try:
-            try:
-                return self.raw.create(INDEX_PATH, encode_index({}))["url"]
-            except IndexConflict:
-                return self.raw.link(INDEX_PATH)
-        except (IndexProviderError, IndexTransportError) as exn:
+            return self.raw.set_up_index()
+        except (IndexProviderError, IndexTransportError, IndexConflict) as exn:
             raise CloudMaterializationFailedExn("CreateLinkIndex") from exn
+
+    def _entry(self, path: str) -> dict:
+        """The index's entry for `path` (Drive), refreshing the cached index on a miss."""
+        if path not in self.cache.get("objects", {}):
+            self.cache["objects"], _ = self.raw.read_index()
+        if path not in self.cache["objects"]:
+            raise IndexAbsent(path)
+        return self.cache["objects"][path]
+
+    def _read(self, path: str):
+        if self.raw.uses_index_for_owner_reads:
+            return self.raw.read(path, self._entry(path))
+        return self.raw.read(path)
+
+    def _update(self, path: str, data: bytes, etag: str) -> str:
+        if self.raw.uses_index_for_owner_reads:
+            return self.raw.update(path, self._entry(path), data, etag)
+        return self.raw.update(path, data, etag)
 
     def download(self, path: str):
         try:
-            data, etag = self.raw.read(path)
+            data, etag = self._read(path)
         except IndexAbsent:
             return False, None, absent(f"{path}: not found")
         except (IndexProviderError, IndexTransportError) as exn:
@@ -159,7 +180,7 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
             if expected_etag == "*":
                 return True, self._create(path, data), "Object created"
             if expected_etag is not None:
-                return True, self.raw.update(path, data, expected_etag), "Object updated"
+                return True, self._update(path, data, expected_etag), "Object updated"
             return True, self._overwrite(path, data), "Object written"
         except IndexConflict as exn:
             return False, None, cas_conflict(str(exn))
@@ -172,6 +193,10 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
             return False, None, outcome_unknown(f"{path}: {exn}")
 
     def _create(self, path: str, data: bytes) -> str:
+        if self.raw.uses_index_for_owner_reads:
+            entry, etag = self.raw.create_new(path, data)
+            self._add_entries({path: entry})
+            return etag
         try:
             entry = self.raw.create(path, b"")
         except IndexConflict:
@@ -183,6 +208,15 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
         return self.raw.update(path, data, etag)
 
     def _overwrite(self, path: str, data: bytes) -> str:
+        if self.raw.uses_index_for_owner_reads:
+            try:
+                return self.raw.overwrite(path, self._entry(path), data)
+            except IndexAbsent:
+                pass
+            try:
+                return self._create(path, data)
+            except IndexConflict:
+                return self.raw.overwrite(path, self._entry(path), data)
         if path in self.cache.get("objects", {}):
             return self.raw.overwrite(path, data)
         try:
@@ -198,6 +232,11 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
             if len(ours) == len(entries):
                 return  # already there, perhaps from a write whose reply we lost
             taken = [p for p in entries if p in objects and p not in ours]
+            if taken and self.raw.uses_index_for_owner_reads:
+                # Another device's create won; nothing names our files.
+                for p in taken:
+                    self.raw.discard(p, entries[p])
+                raise IndexConflict(f"{', '.join(taken)}: another device created it first")
             if taken:
                 # Dropbox paths are unique, so the index naming another file
                 # at a path means the index and the folder disagree.

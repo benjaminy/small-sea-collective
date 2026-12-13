@@ -6,7 +6,6 @@ import pytest
 import respx
 
 from small_sea_hub.adapters.dropbox import DROPBOX_CONTENT, SmallSeaDropboxAdapter
-from small_sea_hub.adapters.gdrive import DRIVE_API, DRIVE_UPLOAD, SmallSeaGDriveAdapter
 from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
 from small_sea_hub.cloud_errors import CloudValidatorMissingExn
 
@@ -54,8 +53,6 @@ def test_s3_head_etag_behavior_unchanged():
 @pytest.mark.parametrize(
     ("adapter_kind", "operation"),
     [
-        ("gdrive", "read"),
-        ("gdrive", "write"),
         ("dropbox", "read"),
         ("dropbox", "write"),
         ("s3", "read"),
@@ -64,25 +61,7 @@ def test_s3_head_etag_behavior_unchanged():
 )
 @respx.mock
 def test_no_adapter_substitutes_empty_etag(adapter_kind, operation):
-    if adapter_kind == "gdrive":
-        adapter = SmallSeaGDriveAdapter("token", path_metadata={"head": "id"})
-        if operation == "read":
-            respx.get(f"{DRIVE_API}/files/id", params={"alt": "media"}).mock(
-                return_value=httpx.Response(200, content=b"head")
-            )
-            respx.get(f"{DRIVE_API}/files/id", params={"fields": "version"}).mock(
-                return_value=httpx.Response(200, json={})
-            )
-            action = lambda: adapter.download("head")
-        else:
-            respx.get(f"{DRIVE_API}/files/id", params={"fields": "version"}).mock(
-                return_value=httpx.Response(200, json={"version": "1"}, headers={"ETag": '"etag"'})
-            )
-            respx.patch(f"{DRIVE_UPLOAD}/files/id").mock(
-                return_value=httpx.Response(200, json={"id": "id"})
-            )
-            action = lambda: adapter.upload_if_match("head", b"head", "1")
-    elif adapter_kind == "dropbox":
+    if adapter_kind == "dropbox":
         adapter = SmallSeaDropboxAdapter("token")
         if operation == "read":
             respx.post(f"{DROPBOX_CONTENT}/files/download").mock(

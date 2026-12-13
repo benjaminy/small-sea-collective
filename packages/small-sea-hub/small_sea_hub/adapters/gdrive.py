@@ -1,209 +1,235 @@
+"""Google Drive operations for an indexed berth.
+
+A Drive berth is a link-shared folder holding link-index.yaml and one file per
+object. Drive names aren't unique and every create makes a new file, so the
+owner finds every object through the index, as teammates do; see
+IndexedStorageAdapter in indexed.py.
+
+The folder's and the index's IDs come from files.generateIds before the
+Manager writes the allocation (`location` is the folder's ID, and
+`index_file_id` the index's). Every device's setup creates both with those
+IDs; Drive refuses a second create with the same ID (409), so two devices
+setting up at once end with one folder and one index.
+
+Compare-and-swap uses the v2 API: v3 ignores If-Match without saying so.
+
+Every operation here reaches a file by an ID the index (or the allocation)
+named, so a 404 means that file is gone, not that the path is absent: it is a
+provider failure. Only the index lookup in IndexedStorageAdapter says absent.
+"""
+
 import json
-from typing import Optional
 
 import httpx
 
+from small_sea_hub.cloud_errors import CloudMaterializationFailedExn, MaterializationOutcome
+
 from .base import SmallSeaStorageAdapter
-from small_sea_hub.cloud_errors import (
-    MaterializationOutcome,
-    absent,
-    cas_conflict,
-    provider_failure,
-    CloudValidatorMissingExn,
+from .indexed import (
+    INDEX_PATH,
+    IndexConflict,
+    IndexProviderError,
+    IndexTransportError,
+    decode_index,
+    encode_index,
 )
 
 DRIVE_API = "https://www.googleapis.com/drive/v3"
 DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
+DRIVE_API_V2 = "https://www.googleapis.com/drive/v2"
+DRIVE_UPLOAD_V2 = "https://www.googleapis.com/upload/drive/v2"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def drive_download_url(file_id: str) -> str:
+    """The URL anyone holding the folder's link can download a file from."""
+    return f"https://drive.google.com/uc?export=download&id={file_id}"
+
+
+def generate_ids(access_token: str) -> tuple[str, str]:
+    """Two file IDs that a later create may use: (folder, index)."""
+    try:
+        resp = httpx.get(
+            f"{DRIVE_API}/files/generateIds",
+            headers={"Authorization": f"Bearer {access_token}"},
+            params={"count": 2, "space": "drive"},
+            timeout=60,
+        )
+    except httpx.HTTPError as exn:
+        raise CloudMaterializationFailedExn("GenerateIds", type(exn).__name__) from exn
+    if resp.status_code != 200:
+        raise CloudMaterializationFailedExn("GenerateIds", f"HTTP {resp.status_code}")
+    ids = resp.json().get("ids") or []
+    if len(ids) != 2 or not all(isinstance(i, str) and i for i in ids):
+        raise CloudMaterializationFailedExn("GenerateIds", "malformed reply")
+    return ids[0], ids[1]
 
 
 class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
-    """Google Drive adapter using the appDataFolder scope.
+    """The raw Drive operations IndexedStorageAdapter needs, for one berth."""
 
-    Files are stored in the app-specific hidden folder, invisible to the user.
-    Google Drive is ID-based, so we maintain a path→file_id mapping persisted
-    as JSON in CloudStorage.path_metadata.
+    uses_index_for_owner_reads = True
 
-    This adapter is experimental and does not satisfy writable Cod Sync's
-    atomic create-only contract. Drive file names are not unique, so two
-    concurrent first publications can both pass the name lookup and create a
-    file. Keep it available for functional testing, but do not use it for real
-    Cod Sync data until publication is keyed by a provider-enforced unique ID.
-    """
-
-    def __init__(
-        self,
-        access_token: str,
-        location: str = "appDataFolder",
-        path_metadata: dict[str, str] | None = None,
-    ):
-        super().__init__(location)
+    def __init__(self, access_token: str, folder_id: str, index_file_id: str | None):
+        super().__init__(folder_id)
         self.access_token = access_token
-        self.path_ids: dict[str, str] = path_metadata or {}
+        self.folder_id = folder_id
+        self.index_file_id = index_file_id
 
     def materialize(self) -> MaterializationOutcome:
-        if not self.bucket_name or self.bucket_name.startswith("pending-"):
-            return MaterializationOutcome("needs_user_action", self.bucket_name)
-        return MaterializationOutcome("materialized", self.bucket_name)
+        # An allocation from before generated IDs has a placeholder location
+        # and no index ID; only a new allocation can fix that.
+        if not self.index_file_id or not self.folder_id or self.folder_id.startswith("pending-"):
+            return MaterializationOutcome("needs_user_action", self.folder_id)
+        return MaterializationOutcome("materialized", self.folder_id)
+
+    # ---- Setup ----
+
+    def set_up_index(self) -> str:
+        """Create the folder, share it, and create the index; return the index's URL.
+
+        Idempotent across devices: the IDs are fixed, so a create that finds
+        its ID taken checks that the existing file is the one setup expects.
+        """
+        resp = self._send("POST", f"{DRIVE_API}/files", "creating the berth's folder",
+                          params={"fields": "id"},
+                          json={"id": self.folder_id, "name": self._folder_name(),
+                                "mimeType": FOLDER_MIME})
+        if resp.status_code == 409:
+            self._check_existing(
+                self.folder_id, "folder",
+                lambda m: m.get("mimeType") == FOLDER_MIME and m.get("name") == self._folder_name(),
+            )
+        elif resp.status_code != 200:
+            raise IndexProviderError(f"creating the berth's folder: {_brief(resp)}")
+
+        resp = self._multipart_create(INDEX_PATH, encode_index({}), file_id=self.index_file_id)
+        if resp.status_code == 409:
+            self._check_existing(
+                self.index_file_id, "index",
+                lambda m: m.get("mimeType") != FOLDER_MIME and self.folder_id in (m.get("parents") or []),
+            )
+        elif resp.status_code != 200:
+            raise IndexProviderError(f"creating {INDEX_PATH}: {_brief(resp)}")
+
+        # Shared last, so a folder that fails either check is never made public.
+        # Files in the folder inherit this, so every object's URL works for
+        # anyone holding it.
+        resp = self._send("POST", f"{DRIVE_API}/files/{self.folder_id}/permissions",
+                          "sharing the berth's folder", json={"type": "anyone", "role": "reader"})
+        if resp.status_code != 200:
+            raise IndexProviderError(f"sharing the berth's folder: {_brief(resp)}")
+        return drive_download_url(self.index_file_id)
+
+    def _folder_name(self) -> str:
+        return f"small-sea-{self.folder_id}"
+
+    def _check_existing(self, file_id: str, what: str, expected) -> None:
+        resp = self._send("GET", f"{DRIVE_API}/files/{file_id}", f"checking the existing {what}",
+                          params={"fields": "id,name,mimeType,parents,trashed"})
+        if resp.status_code != 200:
+            raise IndexProviderError(f"checking the existing {what}: {_brief(resp)}")
+        meta = resp.json()
+        if meta.get("trashed") or not expected(meta):
+            raise IndexProviderError(
+                f"the berth's {what} ID {file_id} names a file that isn't the {what} setup creates"
+            )
+
+    # ---- Objects ----
+
+    def create_new(self, path: str, data: bytes) -> tuple[dict, str]:
+        """Create a new file; return its index entry and its etag.
+
+        No other device knows the new file's ID until its entry is in the
+        index, so the etag read right after the create is the created bytes'.
+        """
+        resp = self._multipart_create(path, data)
+        if resp.status_code != 200:
+            raise IndexProviderError(f"creating {path}: {_brief(resp)}")
+        file_id = resp.json()["id"]
+        return {"file": file_id, "url": drive_download_url(file_id)}, self._etag(file_id, path)
+
+    def read(self, path: str, entry: dict) -> tuple[bytes, str]:
+        # Drive can't pin a media read to a version, so check the etag on both sides.
+        before = self._etag(entry["file"], path)
+        data = self._media(entry["file"], path)
+        if self._etag(entry["file"], path) != before:
+            raise IndexProviderError(f"{path} changed during the read")
+        return data, before
+
+    def update(self, path: str, entry: dict, data: bytes, etag: str) -> str:
+        return self._put(entry["file"], path, data, etag)
+
+    def overwrite(self, path: str, entry: dict, data: bytes) -> str:
+        return self._put(entry["file"], path, data, None)
+
+    def discard(self, path: str, entry: dict) -> None:
+        """Delete a file whose create lost; nothing names it."""
+        resp = self._send("DELETE", f"{DRIVE_API}/files/{entry['file']}", f"deleting the losing {path}")
+        if resp.status_code not in (204, 404):
+            raise IndexProviderError(f"deleting the losing {path}: {_brief(resp)}")
+
+    def read_index(self) -> tuple[dict, str]:
+        # Etag first, then bytes, with no second check: if another device
+        # writes in between, the bytes are newer than the etag, and the
+        # compare-and-swap that follows fails and reads again.
+        etag = self._etag(self.index_file_id, INDEX_PATH)
+        return decode_index(self._media(self.index_file_id, INDEX_PATH)), etag
+
+    def write_index(self, objects: dict, etag: str) -> None:
+        self._put(self.index_file_id, INDEX_PATH, encode_index(objects), etag)
+
+    # ---- HTTP ----
 
     def _headers(self, extra: dict | None = None) -> dict:
-        h = {"Authorization": f"Bearer {self.access_token}"}
-        if extra:
-            h.update(extra)
-        return h
+        return {"Authorization": f"Bearer {self.access_token}", **(extra or {})}
 
-    def get_path_metadata(self) -> dict[str, str]:
-        """Return current path→ID map for persistence."""
-        return dict(self.path_ids)
-
-    def _get_version(self, file_id: str) -> tuple[str, Optional[str]]:
-        resp = httpx.get(
-            f"{DRIVE_API}/files/{file_id}",
-            headers=self._headers(),
-            params={"fields": "version"},
-        )
-        resp.raise_for_status()
-        version = resp.json().get("version")
-        if version is None or str(version) == "":
-            raise CloudValidatorMissingExn("Drive returned no file version")
-        etag_header = resp.headers.get("ETag")
-        etag = etag_header.strip('"') if etag_header else None
-        return str(version), etag
-
-    def _find_file_id(self, path: str) -> str | None:
-        """Look up a file ID by path, checking the cache then querying Drive."""
-        if path in self.path_ids:
-            return self.path_ids[path]
-
-        resp = httpx.get(
-            f"{DRIVE_API}/files",
-            headers=self._headers(),
-            params={
-                "q": f"name='{path}' and 'appDataFolder' in parents and trashed=false",
-                "spaces": "appDataFolder",
-                "fields": "files(id,name)",
-            },
-        )
-        resp.raise_for_status()
-        files = resp.json().get("files", [])
-        if files:
-            file_id = files[0]["id"]
-            self.path_ids[path] = file_id
-            return file_id
-        return None
-
-    def download(self, path: str):
-        file_id = self._find_file_id(path)
-        if file_id is None:
-            return False, None, absent("File not found")
-
-        # Drive cannot pin a media read to a version, so read the version on
-        # both sides of the download. If it moved, the content may not match
-        # the version, and returning that pair could let a later conditional
-        # write overwrite a change the caller never saw.
+    def _send(self, method: str, url: str, what: str, headers: dict | None = None, **kwargs) -> httpx.Response:
         try:
-            before, _ = self._get_version(file_id)
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
-                raise
-            self.path_ids.pop(path, None)
-            return False, None, absent("File not found")
-        resp = httpx.get(
-            f"{DRIVE_API}/files/{file_id}",
-            headers=self._headers(),
-            params={"alt": "media"},
-        )
-        if resp.status_code == 404:
-            self.path_ids.pop(path, None)
-            return False, None, absent("File not found")
-        if resp.status_code != 200:
-            return False, None, provider_failure(
-                f"Download failed: HTTP {resp.status_code}"
-            )
-        after, _ = self._get_version(file_id)
-        if after != before:
-            return False, None, provider_failure("File changed during download")
-        return True, resp.content, after
+            return httpx.request(method, url, headers=self._headers(headers), timeout=60, **kwargs)
+        except httpx.HTTPError as exn:
+            raise IndexTransportError(f"{what}: {type(exn).__name__}") from exn
 
-    def _upload(
-        self,
-        path: str,
-        data: bytes,
-        expected_etag: Optional[str],
-        content_type: str = "application/octet-stream",
-    ):
-        file_id = self._find_file_id(path)
-
-        if expected_etag == "*":
-            # upload_fresh — must not already exist
-            if file_id is not None:
-                return False, None, cas_conflict("File already exists")
-            return self._create_file(path, data, content_type)
-
-        if file_id is None:
-            if expected_etag is not None:
-                return False, None, cas_conflict("File does not exist")
-            # File doesn't exist yet — create it
-            return self._create_file(path, data, content_type)
-
-        # Update existing file
-        headers = self._headers({"Content-Type": content_type})
-        if expected_etag is not None:
-            current_version, drive_etag = self._get_version(file_id)
-            if current_version != expected_etag:
-                return False, None, cas_conflict("ETag mismatch - object was modified")
-            if not drive_etag:
-                raise CloudValidatorMissingExn("Drive returned no HTTP ETag for conditional write")
-            headers["If-Match"] = drive_etag
-
-        resp = httpx.patch(
-            f"{DRIVE_UPLOAD}/files/{file_id}",
-            headers=headers,
-            params={"uploadType": "media", "fields": "id,version"},
-            content=data,
-        )
-
-        if resp.status_code == 412:
-            return False, None, cas_conflict("ETag mismatch - object was modified")
-
-        resp.raise_for_status()
-        body = resp.json()
-        new_etag = body.get("version")
-        if new_etag is None or str(new_etag) == "":
-            raise CloudValidatorMissingExn("Drive returned no file version")
-        self.path_ids[path] = body["id"]
-        return True, str(new_etag), "Object updated successfully"
-
-    def _create_file(self, path: str, data: bytes, content_type: str):
-        metadata = json.dumps({"name": path, "parents": ["appDataFolder"]})
-
-        # Multipart upload: metadata + file content
+    def _multipart_create(self, name: str, data: bytes, file_id: str | None = None) -> httpx.Response:
+        metadata = {"name": name, "parents": [self.folder_id]}
+        if file_id is not None:
+            metadata["id"] = file_id
         boundary = "small_sea_boundary"
         body = (
-            (
-                f"--{boundary}\r\n"
-                f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
-                f"{metadata}\r\n"
-                f"--{boundary}\r\n"
-                f"Content-Type: {content_type}\r\n\r\n"
-            ).encode()
-            + data
-            + f"\r\n--{boundary}--".encode()
-        )
+            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            f"{json.dumps(metadata)}\r\n"
+            f"--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
+        ).encode() + data + f"\r\n--{boundary}--".encode()
+        return self._send("POST", f"{DRIVE_UPLOAD}/files", f"creating {name}",
+                          headers={"Content-Type": f"multipart/related; boundary={boundary}"},
+                          params={"uploadType": "multipart", "fields": "id"}, content=body)
 
-        resp = httpx.post(
-            f"{DRIVE_UPLOAD}/files",
-            headers=self._headers(
-                {
-                    "Content-Type": f"multipart/related; boundary={boundary}",
-                }
-            ),
-            params={"uploadType": "multipart", "fields": "id,version"},
-            content=body,
-        )
-        resp.raise_for_status()
-        result = resp.json()
-        new_etag = result.get("version")
-        if new_etag is None or str(new_etag) == "":
-            raise CloudValidatorMissingExn("Drive returned no file version")
-        self.path_ids[path] = result["id"]
-        return True, str(new_etag), "Object updated successfully"
+    def _etag(self, file_id: str, path: str) -> str:
+        resp = self._send("GET", f"{DRIVE_API_V2}/files/{file_id}", f"reading {path}'s etag",
+                          params={"fields": "etag"})
+        if resp.status_code != 200 or not resp.json().get("etag"):
+            raise IndexProviderError(f"reading {path}'s etag: {_brief(resp)}")
+        return resp.json()["etag"]
+
+    def _media(self, file_id: str, path: str) -> bytes:
+        resp = self._send("GET", f"{DRIVE_API}/files/{file_id}", f"reading {path}",
+                          params={"alt": "media"})
+        if resp.status_code != 200:
+            raise IndexProviderError(f"reading {path}: {_brief(resp)}")
+        return resp.content
+
+    def _put(self, file_id: str, path: str, data: bytes, etag: str | None) -> str:
+        headers = {"Content-Type": "application/octet-stream"}
+        if etag is not None:
+            headers["If-Match"] = etag
+        resp = self._send("PUT", f"{DRIVE_UPLOAD_V2}/files/{file_id}", f"writing {path}",
+                          headers=headers, params={"uploadType": "media"}, content=data)
+        if resp.status_code == 412:
+            raise IndexConflict(f"{path}: etag mismatch")
+        if resp.status_code != 200 or not resp.json().get("etag"):
+            raise IndexProviderError(f"writing {path}: {_brief(resp)}")
+        return resp.json()["etag"]
+
+
+def _brief(resp: httpx.Response) -> str:
+    return f"HTTP {resp.status_code} {resp.text[:200]}"

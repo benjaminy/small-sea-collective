@@ -223,6 +223,13 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
         links = resp.json().get("links", [])
         return links[0]["url"] if links else None
 
+    def set_up_index(self) -> str:
+        """Create the empty index, or find the one already there; return its URL."""
+        try:
+            return self.create(INDEX_PATH, encode_index({}))["url"]
+        except IndexConflict:
+            return self.link(INDEX_PATH)
+
     def read_index(self) -> tuple[dict, str]:
         data, rev = self.read(INDEX_PATH)
         return decode_index(data), rev

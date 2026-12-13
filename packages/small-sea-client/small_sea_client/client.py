@@ -261,6 +261,14 @@ class SmallSeaSession:
         """
         await self._post("/cloud/setup", {})
 
+    async def drive_ids(self, cloud_storage_id_hex: str) -> dict:
+        """Manager sessions only: a folder ID and an index ID from Google Drive.
+
+        Returns {"folder_id": ..., "index_file_id": ...} for a new allocation
+        on that account.
+        """
+        return await self._post(f"/manager/cloud_storage/{cloud_storage_id_hex}/drive_ids", {})
+
     async def ensure_berth_cloud_ready(self, berth_id_hex: str) -> None:
         """Manager sessions only: set up storage for another berth of this team."""
         await self._post(f"/manager/berths/{berth_id_hex}/cloud/setup", {})
