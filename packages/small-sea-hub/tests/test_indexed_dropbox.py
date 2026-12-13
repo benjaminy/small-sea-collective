@@ -378,6 +378,15 @@ def test_a_malformed_url_in_the_index_is_a_provider_failure(url):
     assert not ok and not failure.absent and "malformed" in str(failure)
 
 
+@pytest.mark.parametrize("body", [b"version: 1\nobjects: [\n", b"version: 1\nobjects: {}\nwhen: 2026-02-31\n"],
+                         ids=["not-yaml", "impossible-date"])
+def test_an_index_that_does_not_parse_is_a_provider_failure(body):
+    with respx.mock() as router:
+        router.get("https://www.dropbox.com/i").mock(return_value=httpx.Response(200, content=body))
+        ok, _, failure = reader("https://www.dropbox.com/i").download("latest-link.yaml")
+    assert not ok and not failure.absent and "not YAML" in str(failure)
+
+
 @pytest.mark.parametrize(
     "entry",
     ["{}", "{file: 'id:1'}", "{url: 7, file: 'id:1'}", "'just a string'"],

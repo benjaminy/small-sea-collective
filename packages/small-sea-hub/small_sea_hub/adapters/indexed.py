@@ -79,7 +79,8 @@ def decode_index(data: bytes) -> dict:
     """
     try:
         doc = yaml.safe_load(data)
-    except yaml.YAMLError as exn:
+    except (yaml.YAMLError, ValueError) as exn:
+        # PyYAML raises ValueError for some values it can't build, like 2026-02-31.
         raise IndexProviderError("link-index.yaml is not YAML") from exn
     if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("objects"), dict):
         raise IndexProviderError("link-index.yaml is malformed")

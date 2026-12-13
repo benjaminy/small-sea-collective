@@ -93,6 +93,12 @@ def test_setup_refuses_an_id_that_names_something_else_and_shares_nothing(drive)
                                "etag": '"x"', "trashed": False}
     with pytest.raises(CloudMaterializationFailedExn):
         owner(index="impostor").enable_public_reads()
+    # A file named like the index that PyYAML can't even load.
+    drive.files["bad-date"] = {"name": INDEX_PATH, "mimeType": "application/octet-stream",
+                               "parents": [FOLDER], "data": b"not_an_index: 2026-02-31\n",
+                               "etag": '"x"', "trashed": False}
+    with pytest.raises(CloudMaterializationFailedExn):
+        owner(index="bad-date").enable_public_reads()
     # A file holding an index under another name.
     drive.files["copy"] = {"name": "backup.yaml", "mimeType": "application/octet-stream",
                            "parents": [FOLDER], "data": encode_index({}),
