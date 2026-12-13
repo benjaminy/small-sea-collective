@@ -149,20 +149,28 @@ Carrying it in the finalization, which I suggested, would not help with the revi
 
 `invitation_snapshot.py` also tries the reviewer's next proposal: a teammate who meets a link they can't read resumes from a newer snapshot.
 Any of Alice's devices that has given Bob its sender key does this:
-1. It bundles the commits from the one Bob's invitation was anchored to (`anchor_commit` on his proposal, which his first snapshot contains) up to the berth's head.
+1. It bundles the commits from a base Bob holds up to a head.
 2. It uploads the bundle through its Hub, encrypted with its current sender key.
 3. It leaves Bob's device a pointer to the bundle, also encrypted.
 
 Bob reads the pointer and the bundle through his Hub, whose check on Alice's publications decrypts only what Alice's devices published.
 He fetches the bundle as a one-link chain whose predecessor he already holds, with the verifier he uses for teammate chains, so every new commit must be signed by a team device.
-That pins the berth's head as Alice's latest; Bob's own main doesn't move.
+
+Two things changed after review (December 13, 2026); the runs below are described as they behave now.
+- **The base.** It was the commit Bob's invitation was anchored to, which fails for a reader who was never invited, such as a team's founder.
+  Now the reader offers commits it holds, newest first: the member's head it last pinned, then up to 64 commits of its main, like the "have" lines of Git's fetch negotiation.
+  The publisher takes the first one it holds, and the bundle's base is the merge base of that commit and its head.
+- **Which head counts as published.** Resuming used to pin the snapshot's head as Alice's latest, so a device could hand Bob a commit Alice's berth never published.
+  A reviewer showed it: B put an unpublished invitation in a snapshot, and Bob pinned it.
+  Now resuming only imports the commits, under a ref of their own, and Bob's ordinary fetch decides Alice's latest; it stops at the first link whose predecessor Bob holds.
+  In the test of that case, Bob holds B's unpublished commit but pins the head the berth published; it fails if resuming pins.
 
 **The reviewer's order, then recovery without A.**
 B published Carol's invitation while Bob's invitation was outstanding; A then admitted Bob.
 Bob and B traded keys and prekeys, and Bob's fetch of Alice's chain still failed with `No skipped key`; on the way, it picked up B's current key.
 B then left a resume snapshot, and only B and Bob acted.
 (Bob runs on A's installation and Hub, a shortcut of this experiment; A's Manager did nothing.)
-Bob's next ordinary fetch reported `unchanged`, and his main hadn't moved.
+Bob's next ordinary fetch pinned the head the snapshot carried, and his main hadn't moved.
 After that, B published and then A published, and Bob's ordinary fetch read each head.
 Integration reported `no_change`: Alice had only added invitations, which teammate integration doesn't copy.
 
@@ -171,17 +179,49 @@ If B publishes nothing before the invitation, A's Core, and so Bob's snapshot, h
 Bob can then leave his key for A only; B can't read Bob's Core, so it never learns Bob's prekeys and can leave its key for A only.
 Bob's fetch fails on B's link for want of any key from B.
 A resume snapshot from B can't help, because Bob can't open anything B encrypts.
-I expect A could break the circle, by taking in Bob's Core and publishing his prekeys where B reads them, or by leaving Bob a resume snapshot itself; neither was tried.
+
+**A can start a recovery, after which B and Bob finish it in both directions.**
+A reviewer tried this first, with a temporary change to the base; the test now does it with offered commits.
+1. A leaves Bob a resume snapshot of Alice's chain, which Bob opens with A's key; Bob takes in Alice's Core and so learns B's prekey bundle.
+2. Bob's key now reaches B, but B still can't read Bob's chain, because Bob published before B had his key (`No skipped key`).
+3. Bob leaves B a snapshot of his own chain, and B takes in his Core, learns his prekeys, and gives Bob its key. A does nothing from step 2 on.
+4. B publishes and Bob reads it; Bob publishes and B reads it, with ordinary fetches.
+
+## Fifth round: prekey bundles outside Core (December 13, 2026)
+
+Two problems had become tangled: a device that can't give another its sender key, because it lacks that device's prekey bundle, and a reader that can't decrypt links published before it held a key.
+Snapshots answer the second; `prekey_artifacts.py` tries an answer to the first that doesn't need A.
+Each device leaves its own signed prekey bundle, as its Core holds it, unencrypted at a fixed path in its member's berth, the way a Hub leaves sender-key distributions.
+A reader fetches the bundle through its Hub and stores it only if it verifies against the device key the reader already trusts from Core.
+The bundle holds public keys only, but the storage provider can now see them and count a member's devices.
+The calls go straight to the Hub backend's methods, as the tests' stand-in for the watcher does; the Hub has no endpoint for this.
+
+**From the deadlock above, B and Bob recover without A.**
+A's Manager did nothing after the deadlock (Bob still runs on A's installation and Hub).
+1. B and Bob each left their bundle, took the other's, and gave the other their sender key.
+2. Each still failed to read the other's earlier publications (`No skipped key`).
+3. B left Bob a snapshot of Alice's chain, and Bob's ordinary fetch pinned its head.
+4. Bob took in Alice's Core and published, then left B a snapshot of his chain, and B's ordinary fetch pinned its head.
+5. B published and Bob read it; Bob published and B read it.
+
+**A resume needs a readable latest link.**
+Without Bob's publication in step 4, B's ordinary fetch failed on Bob's `latest-link.yaml`, which Bob had encrypted before B had his key.
+Since the ordinary fetch now decides the published head, it must read the latest link; a publisher who gives out a key must publish again before a reader can resume.
+In these runs each publisher had something new to publish; nothing makes that so.
+
+**A bundle stored under another device's name is refused.**
+B's bundle, left at the path for A's device, doesn't verify against A's key, and Bob doesn't store it.
 
 ## Open questions
 
 - Deterministic app and berth IDs, and keeping both endorsements, are the reviewer's decisions; both are Manager schema changes this round did not make.
 - Should a revocation and a finalization made concurrently by one member's devices end `finalized`, or go to the person?
-- How does Bob find out that a resume snapshot is waiting, and which of Alice's devices should leave one?
-  The tests have B leave one when told to.
-- How do B and Bob first trade prekeys when B published nothing before the invitation?
+- How does a reader ask for a resume snapshot, and how does it learn one is waiting?
+  The tests pass the offered commits and call the publisher directly.
+- Should a device republish its latest link when it gives out a sender key, so that readers can resume?
+- Should prekey bundles live outside Core for good, and should the Hub serve them?
 - Does joining a team entitle a newcomer to Core's history?
-  The first snapshot is a full Git history, including versions of records no longer in the current database; the resume snapshot carries only commits after the invitation's anchor.
+  The first snapshot is a full Git history, including versions of records no longer in the current database; a resume snapshot carries only commits after a base the reader already holds.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
 ## Not tested
@@ -191,6 +231,8 @@ I expect A could break the circle, by taking in Bob's Core and publishing his pr
 - A resume snapshot containing a commit signed by a team device of someone other than Alice.
   The verifier accepts any team device, as it does for every teammate chain; nothing checks that the commits are Alice's.
 - A resume snapshot whose base Bob doesn't hold.
+- A reader whose shared history with the publisher lies more than 64 commits back.
+- A prekey bundle that is stale or replaced: the reader keeps whichever verified generation is newer, as for bundles from Core, but no test changes one.
 - How large a snapshot gets for a team with a long Core history.
 - Any provider other than MinIO.
 - Two devices endorsing *different* acceptances of one proposal.

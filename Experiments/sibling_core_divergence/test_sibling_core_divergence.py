@@ -36,6 +36,7 @@ from small_sea_manager.manager import (
     TeamManager,
     _AsyncCodSync,
     _AsyncRepo,
+    core_peer_latest_ref,
     create_identity_join_request,
 )
 from test_support import accept_and_export, bootstrap_on_own_hub, minio_server_gen  # noqa: F401  (pytest fixture)
@@ -43,10 +44,12 @@ from test_support import accept_and_export, bootstrap_on_own_hub, minio_server_g
 from invitation_snapshot import (
     SnapshotRefused,
     accept_from_snapshot,
+    offered_commits,
     publish_resume_snapshot,
     publish_snapshot,
     resume_from_snapshot,
 )
+import prekey_artifacts
 from sibling_merge import SiblingMergeRefused, merge_sibling_head
 
 TEAM = "ProjectX"
@@ -662,9 +665,10 @@ def test_a_resume_snapshot_from_the_sibling_lets_the_teammate_read_on(playground
     # Only B and Bob act here. (Bob runs on A's installation and Hub, a
     # shortcut of this experiment; A's Manager does nothing.)
     head = b.fetch_own_core()
-    _on(b, publish_resume_snapshot, b.manager, TEAM, head, bytes.fromhex(_teammate_hex(bob)), _device_key_id(bob))
-    assert _on(bob, resume_from_snapshot, bob.manager, TEAM, alice, _device_key_id(bob)) == head
-    assert bob.run("fetch_teammate_core", TEAM, alice).disposition == "unchanged"
+    _resume(b, bob, alice, head)
+    # The snapshot only imported commits; the ordinary fetch pins the head.
+    fetched = bob.run("fetch_teammate_core", TEAM, alice)
+    assert (fetched.observed_head_sha, fetched.current_head_sha) == (head, head)
     assert bob.main().head() == bob_main
 
     # Ordinary fetches carry on from there, whichever of Alice's devices publishes.
@@ -682,10 +686,40 @@ def test_a_resume_snapshot_from_the_sibling_lets_the_teammate_read_on(playground
     assert bob.main().head() == bob_main
 
 
-def test_a_sibling_that_never_published_before_the_invitation_cannot_trade_keys_with_the_invitee(
-        playground_dir, minio_server_gen):
+def _resume(publisher, reader, member_hex, head):
+    """The reader offers what it holds; the publisher bundles up to head; the reader imports it."""
+    offered = offered_commits(reader.manager, TEAM, member_hex)
+    _on(publisher, publish_resume_snapshot, publisher.manager, TEAM, head, offered, _device_key_id(reader))
+    assert _on(reader, resume_from_snapshot, reader.manager, TEAM, member_hex, _device_key_id(reader)) == head
+
+
+def test_a_resume_snapshot_cannot_make_an_unpublished_head_the_members_latest(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    alice = _teammate_hex(a)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, alice)
+
+    # B commits an invitation it never publishes, and puts it in the snapshot.
+    published = b.fetch_own_core()
+    b.sync("create_invitation", TEAM, "Zed")
+    sync = _core_db(b).parent
+    b_repo = core_signed_repo(b.root, b.participant_hex, TEAM, Repo(sync / ".git", sync))
+    b_repo.stage(["core.db"])
+    b_repo.commit("Invite Zed, unpublished")
+    unpublished = b.main().head()
+    assert unpublished != published
+    _resume(b, bob, alice, unpublished)
+
+    # Bob holds the commit, but Alice's latest is what her berth publishes.
+    fetched = bob.run("fetch_teammate_core", TEAM, alice)
+    assert (fetched.observed_head_sha, fetched.current_head_sha) == (published, published)
+    assert bob.main().resolve_ref(core_peer_latest_ref(alice)) == published
+
+
+def _b_and_bob_cannot_trade_keys(a, b, minio):
+    """B publishes nothing before Bob's invitation; afterwards neither can give the other a key."""
     # B's prekey bundle is not in A's Core yet, so it isn't in Bob's snapshot either.
     bob, _proposal, acceptance = _bob_accepts(a, minio, snapshot=True)
     assert b.sync_core() == "merged"
@@ -704,5 +738,118 @@ def test_a_sibling_that_never_published_before_the_invitation_cannot_trade_keys_
     # So B can't read Bob's Core, never learns his prekeys, and gives its key to A only.
     assert b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob)) == "PeerSenderKeyUnavailableError"
     assert _deliver_sender_keys(b) == 1
+    return bob
+
+
+def test_a_sibling_that_never_published_before_the_invitation_cannot_trade_keys_with_the_invitee(
+        playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
     assert _device_key_id(b) not in _peer_sender_devices(bob)
     assert bob.outcome("fetch_teammate_core", TEAM, _teammate_hex(a)) == "PeerSenderKeyUnavailableError"
+
+
+def test_after_a_starts_it_b_and_bob_recover_each_others_chains(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    alice, bob_hex = _teammate_hex(a), _teammate_hex(bob)
+
+    # A leaves Bob a snapshot of Alice's chain, which Bob can open with A's key.
+    _resume(a, bob, alice, a.fetch_own_core())
+    bob.run("fetch_teammate_core", TEAM, alice)
+    assert [r["outcome"] for r in bob.sync("integrate_core_sources", TEAM)] == ["integrated"]
+    # Alice's Core gave Bob B's prekey bundle, so now his key reaches B too.
+    assert _deliver_sender_keys(bob) == 2
+
+    # B still can't read Bob's chain: Bob published before B had his key.
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        b.run("fetch_teammate_core", TEAM, bob_hex)
+    # Bob leaves B a snapshot of his own chain; A takes no part from here.
+    bob_head = bob.main().head()
+    assert bob.outcome("push_team", TEAM) in ("published", "already_present")
+    _resume(bob, b, bob_hex, bob.main().head())
+    b.run("fetch_teammate_core", TEAM, bob_hex)
+    assert [r["outcome"] for r in b.sync("integrate_core_sources", TEAM)] == ["integrated"]
+    assert _deliver_sender_keys(b) == 2  # A and Bob
+
+    # Ordinary publications now go both ways.
+    b.sync("create_invitation", TEAM, "Dana")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert bob.run("fetch_teammate_core", TEAM, alice).observed_head_sha == b.main().head()
+    bob.sync("create_invitation", TEAM, "Erin")
+    assert bob.outcome("push_team", TEAM) == "published"
+    assert b.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob.main().head()
+    assert bob.main().is_ancestor(bob_head, bob.main().head())
+
+
+
+def _publish_prekeys(device):
+    app.state.backend = device.backend
+    prekey_artifacts.publish_own_prekeys(device.manager, device.backend, TEAM)
+
+
+def _take_prekeys(reader, member, device):
+    app.state.backend = reader.backend
+    return prekey_artifacts.take_teammate_prekeys(
+        reader.manager, reader.backend, TEAM, _teammate_hex(member), _device_key_id(device))
+
+
+def test_with_prekeys_outside_core_b_and_bob_recover_without_a(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    alice, bob_hex = _teammate_hex(a), _teammate_hex(bob)
+    # From here A does nothing. (Bob still runs on A's installation and Hub.)
+
+    # Each leaves its signed prekey bundle in its member's berth; each takes the other's.
+    _publish_prekeys(b)
+    _publish_prekeys(bob)
+    assert _take_prekeys(bob, a, b)
+    assert _take_prekeys(b, bob, bob)
+    assert _deliver_sender_keys(bob) == 2  # A and B
+    assert _deliver_sender_keys(b) == 2  # A and Bob
+
+    # Each now holds the other's current key, but not for what was published before.
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, alice)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        b.run("fetch_teammate_core", TEAM, bob_hex)
+
+    # Resume snapshots repair both, each based on a commit both devices hold.
+    alice_head = b.fetch_own_core()
+    _resume(b, bob, alice, alice_head)
+    assert bob.run("fetch_teammate_core", TEAM, alice).current_head_sha == alice_head
+    assert [r["outcome"] for r in bob.sync("integrate_core_sources", TEAM)] == ["integrated"]
+    # B's ordinary fetch must read Bob's latest link to learn his head, and the
+    # one Bob published before B had his key is unreadable. Bob publishes what
+    # he just took in, so his latest link uses the key B now holds.
+    assert bob.outcome("push_team", TEAM) == "published"
+    bob_head = bob.main().head()
+    _resume(bob, b, bob_hex, bob_head)
+    assert b.run("fetch_teammate_core", TEAM, bob_hex).current_head_sha == bob_head
+    # B took Bob's prekey bundle from his artifact already; integration finds
+    # nothing else of the kinds it copies.
+    assert [r["outcome"] for r in b.sync("integrate_core_sources", TEAM)] == ["no_change"]
+
+    # Ordinary publications now go both ways.
+    b.sync("create_invitation", TEAM, "Dana")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert bob.run("fetch_teammate_core", TEAM, alice).observed_head_sha == b.main().head()
+    bob.sync("create_invitation", TEAM, "Erin")
+    assert bob.outcome("push_team", TEAM) == "published"
+    assert b.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob.main().head()
+
+
+def test_a_prekey_bundle_left_under_another_devices_name_is_refused(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    # B leaves its own bundle where A's should be.
+    _publish_prekeys(b)
+    token = prekey_artifacts._session_token(b.manager, TEAM)
+    ok, data, _etag = b.backend.download_runtime_artifact_from_cloud(token, prekey_artifacts._path(_device_key_id(b)))
+    assert ok
+    assert b.backend.upload_runtime_artifact(token, prekey_artifacts._path(_device_key_id(a)), data)[0]
+    assert not _take_prekeys(bob, a, a)

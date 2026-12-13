@@ -16,13 +16,15 @@ The invitee downloads that one object with the sender key the token already
 carries, checks the digest, and clones from it. Nothing in the chain is read,
 so no other device's sender key is needed.
 
-A second snapshot lets a teammate resume reading a member's chain when a link
-in it is one the teammate can't decrypt. Any device of the member that has
-given the teammate its sender key bundles the commits from the teammate's
-invitation anchor to the berth's head, and leaves a pointer to that bundle for
-the teammate's device. The teammate fetches it with the teammate-chain
-verifier, so every commit must be signed by a team device; holding the berth's
-head, an ordinary fetch then stops before the unreadable link.
+A second snapshot lets a reader resume reading a member's chain when a link
+in it is one the reader can't decrypt. The reader names commits it holds. A
+device of the member that has given the reader its sender key bundles the
+commits from the merge base of the first of those it also holds up to a head,
+and leaves a pointer to that bundle for the reader's device. The reader
+imports it with the teammate-chain verifier, so every commit must be signed
+by a team device, but doesn't take its head as the member's latest: an
+ordinary fetch decides that, and stops at the first link whose predecessor
+the reader now holds.
 """
 
 import base64
@@ -121,24 +123,37 @@ def _resume_pointer_path(device_key_id_hex):
     return f"resume-{device_key_id_hex}.json"
 
 
-def _invitation_anchor(root_dir, participant_hex, team_name, teammate_id):
-    """The Core commit the teammate's admission proposal names; their first snapshot contains it."""
-    engine = provisioning._sqlite_engine(provisioning._team_db_path(root_dir, participant_hex, team_name))
-    try:
-        with engine.connect() as conn:
-            [anchor] = conn.exec_driver_sql(
-                "SELECT anchor_commit FROM admission_proposal WHERE invitee_teammate_id = ?",
-                (teammate_id,)).fetchone()
-    finally:
-        engine.dispose()
-    return anchor
+# Where a reader keeps what a resume snapshot imported, so Git keeps the objects.
+RESUME_REF_PREFIX = "refs/small-sea/experiment/resume/"
 
 
-async def publish_resume_snapshot(manager, team_name, head, teammate_id, device_key_id):
-    """Bundle anchor..head for one teammate device and leave it a pointer. Returns the base used."""
+def offered_commits(manager, team_name, teammate_id_hex, limit=64):
+    """What a reader offers as held: the member's head it last pinned, then main's recent history.
+
+    Like the "have" lines of Git's fetch negotiation, newest first, so the
+    publisher can find a commit both devices hold without knowing the reader.
+    """
     repo_dir = manager._team_repo_dir(team_name)
     repo = Repo(repo_dir / ".git", repo_dir)
-    base = _invitation_anchor(manager.root_dir, manager.participant_hex, team_name, teammate_id)
+    pinned = repo.resolve_ref(core_peer_latest_ref(teammate_id_hex))
+    history = repo._run(["rev-list", f"--max-count={limit}", "HEAD"]).stdout.split()
+    return ([pinned] if pinned else []) + history
+
+
+async def publish_resume_snapshot(manager, team_name, head, offered, device_key_id):
+    """Bundle base..head for one reader device and leave it a pointer. Returns the base.
+
+    The base is the merge base of head and the first offered commit this device
+    holds, so both devices hold it whoever invited whom.
+    """
+    repo_dir = manager._team_repo_dir(team_name)
+    repo = Repo(repo_dir / ".git", repo_dir)
+    shared = next((c for c in offered if repo.has_commit(c)), None)
+    if shared is None:
+        raise SnapshotRefused("this device holds none of the offered commits")
+    base = repo.merge_base(shared, head)
+    if base == head:
+        raise SnapshotRefused("the reader already holds the head")
     bundle_id = new_uid()
     with tempfile.TemporaryDirectory(prefix="resume-snapshot-") as work:
         path = pathlib.Path(work) / "core.bundle"
@@ -177,15 +192,18 @@ class _ResumeStore:
 
 
 async def resume_from_snapshot(manager, team_name, teammate_id_hex, own_device_key_id):
-    """Fetch the resume snapshot a teammate's device left for this device; pin it as that teammate's head."""
+    """Import the resume snapshot a member's device left for this device. Returns its head.
+
+    Nothing claims that head is what the member published: it is kept under its
+    own ref, and the member's latest moves only through an ordinary fetch.
+    """
     repo_dir = manager._team_repo_dir(team_name)
     verifier = core_history_verifier(manager.root_dir, manager.participant_hex, team_name)
     async with manager._hub_http() as http:
         session = await manager._hub_session(http, team_name)
         peer = PeerSmallSeaStore(session.token, teammate_id_hex, http)
-        pointer_bytes, _etag = await peer._download(_resume_pointer_path(own_device_key_id.hex()))
+        pointer = json.loads((await peer._download(_resume_pointer_path(own_device_key_id.hex())))[0])
         result = await _AsyncCodSync(
-            _AsyncRepo(repo_dir / ".git", repo_dir), _ResumeStore(peer, json.loads(pointer_bytes)),
-            verifier=verifier,
-        ).fetch(pin_to_ref=core_peer_latest_ref(teammate_id_hex))
-    return result.pinned_head
+            _AsyncRepo(repo_dir / ".git", repo_dir), _ResumeStore(peer, pointer), verifier=verifier,
+        ).fetch(pin_to_ref=f"{RESUME_REF_PREFIX}{teammate_id_hex}/{pointer['bundle_id']}")
+    return result.observed_head
