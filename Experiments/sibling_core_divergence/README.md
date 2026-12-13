@@ -51,18 +51,19 @@ Core's integration copies some rows and records no merge.
 `sibling_merge.py` tries the design in [`.IN_PROGRESS/sibling-core-sync/design.md`](../../.IN_PROGRESS/sibling-core-sync/design.md), outside the Manager's integration path.
 A device fetches the head in its own Core berth and joins it with its main:
 
-1. It commits any uncommitted rows in its live `core.db`, so they count as local work.
+1. It commits its live `core.db` if the rows differ from those at HEAD, so they count as local work.
 2. It requires every commit the sibling added after the merge base to be signed by a device of this member.
 3. It merges rows three ways, with the merge base as base, under one SQLite transaction.
    A list gives each table a class: signed records are only added; Constitution events go through the checks a teammate's would, and the rows derived from them are rebuilt rather than copied; prekey bundles keep the newer verified one; the member's unsigned decisions take whichever side changed.
    A table not on the list refuses the merge.
 4. It fast-forwards when it had no local work, and otherwise records a two-parent merge commit signed by this device.
+   A fast-forward checks that the merged rows equal the sibling's, then replaces the live file with the sibling's bytes.
 
 The runs in the first round are unchanged; the tests after them use the merge.
 
 **Fast-forward works.**
 B published; A fetched and fast-forwarded, invited Bob, and published.
-B fast-forwarded and listed Bob's invitation.
+B fast-forwarded, listed Bob's invitation, and had nothing to publish (`already_present`).
 
 **Divergence merges, in both directions.**
 A and B each invited someone before syncing. A published, B was refused, and B merged.
@@ -73,7 +74,16 @@ Giving the merge commit only one parent fails the test, and so does leaving `adm
 
 **Uncommitted rows are local work.**
 The linked-device bootstrap left B's own prekey bundle in its live `core.db` without committing it.
+A probe compared rows, not bytes: the bundle is a row HEAD lacks.
 So B's first catch-up is a merge, not a fast-forward.
+
+**Idle devices settle (December 13, 2026).**
+After one fast-forward, both devices synced and pushed three more times each.
+Every sync reported `already_contained`, every push `already_present`, and neither main nor the berth's head moved.
+This needed the byte copy in step 4.
+Without it, the live file after a fast-forward holds the sibling's rows in different bytes, and the Manager's `push_team` commits `core.db` whenever its bytes differ from HEAD.
+So an idle device published a commit with no change in it, and the idle and fast-forward tests fail.
+NoteToSelf avoids this by comparing rows before it commits (`live_differs_from_head`); a sibling merge in the Manager would need `push_team` to do the same, rather than copying files.
 
 **The member check is what stops another member's commit.**
 After Bob was admitted, B published a commit signed by Bob's team device key that changed an unsigned setting.
@@ -105,3 +115,6 @@ In the other tests Bob accepts before B publishes anything.
 - Two devices endorsing *different* acceptances of one proposal.
 - Concurrent activation followed by independent storage allocation, which needs deterministic IDs first.
 - Signatures on individual records the sibling authored; the member check covers the commits, not the rows inside them.
+  This must be done before the merge moves into the Manager.
+- A live `core.db` whose bytes differ from HEAD while its rows match, at step 1.
+  Step 1 compares rows, but every run passes with a byte comparison too.

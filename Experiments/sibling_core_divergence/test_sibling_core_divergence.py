@@ -212,7 +212,24 @@ def test_a_device_that_fetches_first_fast_forwards(playground_dir, minio_server_
     assert a.outcome("push_team", TEAM) == "published"
     assert b.sync_core() == "fast_forward"
     assert b.invitations() == ["Bob"]
-    assert b.outcome("push_team", TEAM) in ("published", "already_present")
+    # B changed nothing after fast-forwarding, so it has nothing to publish.
+    assert b.outcome("push_team", TEAM) == "already_present"
+
+
+def test_idle_devices_that_keep_syncing_add_no_commits(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    settled = b.main().head()
+    assert a.main().head() == settled
+    for _ in range(3):
+        for device in (a, b):
+            assert device.sync_core() == "already_contained"
+            assert device.outcome("push_team", TEAM) == "already_present"
+    for device in (a, b):
+        assert device.main().head() == settled
+        assert device.fetch_own_core() == settled
 
 
 def test_two_devices_that_change_core_before_syncing_merge_and_publish(playground_dir, minio_server_gen):
@@ -291,8 +308,11 @@ def test_two_devices_that_change_one_setting_differently_conflict(playground_dir
             device.root, device.participant_hex, TEAM, proposal_expiry_seconds=seconds)
 
     _diverge(a, b, expiry(a, 3600), expiry(b, 7200))
+    # B's refused push committed B's change, so the merge has no local rows to commit.
+    head_b = b.main().head()
     assert _refusal(b) == "conflict"
     # Nothing moved: B keeps its own value and its own main.
+    assert b.main().head() == head_b
     with sqlite3.connect(_core_db(b)) as conn:
         assert conn.execute(
             "SELECT value FROM team_setting WHERE key = 'proposal_expiry_seconds'").fetchone() == ("7200",)

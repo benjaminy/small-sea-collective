@@ -6,16 +6,24 @@ design before any of it moves into the Manager.
 
 The steps:
 
-1. Commit any uncommitted rows in the live core.db, so they count as local work.
+1. Commit the live core.db if its rows differ from HEAD's, so they count as
+   local work. Rows, not bytes: a database can hold exactly HEAD's rows in
+   different bytes.
 2. Require every commit the sibling added after the merge base to be signed by
    a device of this member. The fetch-time verifier only asks for some team
    member's device.
 3. Merge rows three ways (base = merge base), table by table, under one
    SQLite transaction. A table with no rule refuses the merge.
 4. Record a fast-forward when this device had nothing new, and otherwise a
-   two-parent merge commit signed by this device.
+   two-parent merge commit signed by this device. A fast-forward also replaces
+   the live file with the sibling's bytes, once the merged rows are known to
+   equal the sibling's. The Manager's push commits core.db whenever its bytes
+   differ from HEAD, so without this an idle device would publish a commit
+   with no change in it.
 """
 
+import contextlib
+import os
 import pathlib
 import sqlite3
 import tempfile
@@ -27,6 +35,7 @@ from small_sea_manager import provisioning
 from small_sea_manager.constitution_projection import store_and_project
 from small_sea_manager.git_signing import core_signed_repo
 from small_sea_manager.git_verification import _ssh_key
+from small_sea_manager.note_to_self_sync import live_differs_from_head
 from splice_merge.core import apply_delta, compute_delta, reconcile_deltas, sqlite_to_json
 from wrasse_trust.events import decode_event
 from wrasse_trust.keys import key_id_from_public
@@ -74,13 +83,20 @@ class SiblingMergeRefused(Exception):
 def merge_sibling_head(root_dir, participant_hex, team_name, source_sha) -> str:
     """Join source_sha into this device's main. Returns how: "already_contained", "fast_forward" or "merged".
 
-    Raises SiblingMergeRefused, leaving the live database and main as they were.
+    Raises SiblingMergeRefused. A refusal leaves the sibling's rows out of the
+    live database and main short of the sibling's head; but step 1 may already
+    have committed this device's own uncommitted rows. The exception is
+    fast_forward_rows_differ, which comes after the rows are applied; no run
+    has hit it.
     """
     root_dir = pathlib.Path(root_dir)
     sync_dir = provisioning._team_sync_dir(root_dir, participant_hex, team_name)
     repo = core_signed_repo(root_dir, participant_hex, team_name, Repo(sync_dir / ".git", sync_dir))
 
-    if repo.work_tree_paths_differ_from_head(["core.db"]):
+    live_path = sync_dir / "core.db"
+    with contextlib.closing(sqlite3.connect(live_path)) as live:
+        has_local_rows = live_differs_from_head(repo, live)
+    if has_local_rows:
         repo.stage(["core.db"])
         repo.commit("Update team Core")
     local_head = repo.head()
@@ -91,7 +107,6 @@ def merge_sibling_head(root_dir, participant_hex, team_name, source_sha) -> str:
         raise SiblingMergeRefused("no_common_history")
 
     team_id, member_id = provisioning._team_row(root_dir, participant_hex, team_name)
-    live_path = sync_dir / "core.db"
     _require_member_signatures(root_dir, participant_hex, team_id, member_id, live_path, repo, base, source_sha)
 
     with tempfile.TemporaryDirectory(prefix="sibling-merge-") as work:
@@ -103,12 +118,17 @@ def merge_sibling_head(root_dir, participant_hex, team_name, source_sha) -> str:
         with sqlite3.connect(f"file:{work / 'source.db'}?mode=ro", uri=True) as source:
             source_shape = _shape(source)
             source_events = [decode_event(r[0]) for r in source.execute("SELECT encoded FROM constitution_event")]
-    _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source_json, source_shape, source_events)
+        _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source_json, source_shape, source_events)
 
-    if repo.is_ancestor(local_head, source_sha):
-        repo.read_tree(source_sha)
-        repo.advance_ref(MAIN_REF, source_sha)
-        return "fast_forward"
+        if repo.is_ancestor(local_head, source_sha):
+            # The live rows came from the merge above, under its checks.
+            # Only once they equal the sibling's may its bytes replace them.
+            if compute_delta(source_json, sqlite_to_json(str(live_path))):
+                raise SiblingMergeRefused("fast_forward_rows_differ")
+            os.replace(work / "source.db", live_path)
+            repo.read_tree(source_sha)
+            repo.advance_ref(MAIN_REF, source_sha)
+            return "fast_forward"
     repo.stage(["core.db"])
     tree = repo.write_tree()
     commit = repo.commit_tree(tree, [local_head, source_sha], "Merge Core history from a sibling device")
