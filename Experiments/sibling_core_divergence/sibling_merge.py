@@ -85,9 +85,7 @@ def merge_sibling_head(root_dir, participant_hex, team_name, source_sha) -> str:
 
     Raises SiblingMergeRefused. A refusal leaves the sibling's rows out of the
     live database and main short of the sibling's head; but step 1 may already
-    have committed this device's own uncommitted rows. The exception is
-    fast_forward_rows_differ, which comes after the rows are applied; no run
-    has hit it.
+    have committed this device's own uncommitted rows.
     """
     root_dir = pathlib.Path(root_dir)
     sync_dir = provisioning._team_sync_dir(root_dir, participant_hex, team_name)
@@ -118,13 +116,13 @@ def merge_sibling_head(root_dir, participant_hex, team_name, source_sha) -> str:
         with sqlite3.connect(f"file:{work / 'source.db'}?mode=ro", uri=True) as source:
             source_shape = _shape(source)
             source_events = [decode_event(r[0]) for r in source.execute("SELECT encoded FROM constitution_event")]
-        _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source_json, source_shape, source_events)
+        fast_forward = repo.is_ancestor(local_head, source_sha)
+        _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source_json, source_shape,
+                    source_events, fast_forward)
 
-        if repo.is_ancestor(local_head, source_sha):
-            # The live rows came from the merge above, under its checks.
-            # Only once they equal the sibling's may its bytes replace them.
-            if compute_delta(source_json, sqlite_to_json(str(live_path))):
-                raise SiblingMergeRefused("fast_forward_rows_differ")
+        if fast_forward:
+            # The merge checked that the live rows equal the sibling's, so
+            # its bytes may replace them.
             os.replace(work / "source.db", live_path)
             repo.read_tree(source_sha)
             repo.advance_ref(MAIN_REF, source_sha)
@@ -161,7 +159,8 @@ def _shape(conn):
     return {n: [(c[1], c[2], c[5]) for c in conn.execute(f"PRAGMA table_info('{n}')")] for n in names}
 
 
-def _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source_json, source_shape, source_events):
+def _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source_json, source_shape,
+                source_events, fast_forward):
     engine = provisioning._sqlite_engine(live_path)
     try:
         with engine.connect() as conn:
@@ -200,6 +199,10 @@ def _merge_rows(root_dir, participant_hex, team_id, live_path, base_json, source
 
                 if raw.execute("PRAGMA foreign_key_check").fetchall():
                     raise SiblingMergeRefused("foreign_keys")
+                # A fast-forward makes main the sibling's head, so the rows
+                # must be exactly the sibling's; otherwise nothing is kept.
+                if fast_forward and compute_delta(source_json, sqlite_to_json(raw)):
+                    raise SiblingMergeRefused("fast_forward_rows_differ")
                 conn.commit()
             except BaseException:
                 conn.rollback()

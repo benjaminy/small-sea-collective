@@ -84,6 +84,13 @@ This needed the byte copy in step 4.
 Without it, the live file after a fast-forward holds the sibling's rows in different bytes, and the Manager's `push_team` commits `core.db` whenever its bytes differ from HEAD.
 So an idle device published a commit with no change in it, and the idle and fast-forward tests fail.
 NoteToSelf avoids this by comparing rows before it commits (`live_differs_from_head`); a sibling merge in the Manager would need `push_team` to do the same, rather than copying files.
+Copying is an experiment shortcut for two more reasons: equal rows and columns don't show that the sibling's file has the expected constraints, triggers and other schema definitions, and another process may still have the old file open.
+
+**A refused fast-forward keeps none of the sibling's rows (December 13, 2026).**
+A reviewer found that the fast-forward's row comparison ran after the merge had committed its transaction.
+B published an invitation together with a row in `invitation`, a table the merge ignores, so the merged rows couldn't equal B's.
+A's merge refused (`fast_forward_rows_differ`) and left main alone, but B's invitation stayed in A's live database, where a later commit would have taken it as A's own work.
+The comparison now runs inside the transaction; after the refusal, A's live rows equal its HEAD's, and the test fails without the fix.
 
 **The member check is what stops another member's commit.**
 After Bob was admitted, B published a commit signed by Bob's team device key that changed an unsigned setting.
@@ -127,28 +134,63 @@ The tests do by hand what a Hub's watcher does: each device leaves its sender ke
 - If B publishes first (it has taken in Bob's admission, but not his prekeys), Bob can never read that link.
   The key B gives him later starts at B's current position in its sender-key chain, after the link (`No skipped key for iteration ...`).
   B publishing again doesn't help: Bob's fetch walks back through the old link.
+- A reviewer found a worse order: B publishes while the invitation is still outstanding, before Bob is admitted at all.
+  Bob's snapshot predates that link, and no device can give Bob a key until he is admitted, so the link is unreadable however quickly B learns his prekeys.
+  An invitation may stay open for days.
 
 The same ordering mattered for Bob's own key while I was probing: a key he gave A and B after publishing couldn't open what he had published.
 A running Hub's watcher gives out keys when the Core database changes, which usually comes before the push, but nothing makes it come first.
 
 A doesn't hit this, because the token gives Bob A's key from before A published anything after the invitation.
-B can't publish to Alice's berth without first taking in A's head, so B always knows of Bob's admission before it publishes again.
-What B lacks is Bob's prekey bundle; neither the acceptance nor the finalization carries it.
+Neither the acceptance nor the finalization carries Bob's prekey bundle.
+Carrying it in the finalization, which I suggested, would not help with the reviewer's order: the link B published before the admission stays behind Bob's key.
+
+## Fourth round: resuming from a snapshot (December 13, 2026)
+
+`invitation_snapshot.py` also tries the reviewer's next proposal: a teammate who meets a link they can't read resumes from a newer snapshot.
+Any of Alice's devices that has given Bob its sender key does this:
+1. It bundles the commits from the one Bob's invitation was anchored to (`anchor_commit` on his proposal, which his first snapshot contains) up to the berth's head.
+2. It uploads the bundle through its Hub, encrypted with its current sender key.
+3. It leaves Bob's device a pointer to the bundle, also encrypted.
+
+Bob reads the pointer and the bundle through his Hub, whose check on Alice's publications decrypts only what Alice's devices published.
+He fetches the bundle as a one-link chain whose predecessor he already holds, with the verifier he uses for teammate chains, so every new commit must be signed by a team device.
+That pins the berth's head as Alice's latest; Bob's own main doesn't move.
+
+**The reviewer's order, then recovery without A.**
+B published Carol's invitation while Bob's invitation was outstanding; A then admitted Bob.
+Bob and B traded keys and prekeys, and Bob's fetch of Alice's chain still failed with `No skipped key`; on the way, it picked up B's current key.
+B then left a resume snapshot, and only B and Bob acted.
+(Bob runs on A's installation and Hub, a shortcut of this experiment; A's Manager did nothing.)
+Bob's next ordinary fetch reported `unchanged`, and his main hadn't moved.
+After that, B published and then A published, and Bob's ordinary fetch read each head.
+Integration reported `no_change`: Alice had only added invitations, which teammate integration doesn't copy.
+
+**Without an earlier publication by B, B and Bob can't trade keys at all.**
+If B publishes nothing before the invitation, A's Core, and so Bob's snapshot, has no prekey bundle for B.
+Bob can then leave his key for A only; B can't read Bob's Core, so it never learns Bob's prekeys and can leave its key for A only.
+Bob's fetch fails on B's link for want of any key from B.
+A resume snapshot from B can't help, because Bob can't open anything B encrypts.
+I expect A could break the circle, by taking in Bob's Core and publishing his prekeys where B reads them, or by leaving Bob a resume snapshot itself; neither was tried.
 
 ## Open questions
 
 - Deterministic app and berth IDs, and keeping both endorsements, are the reviewer's decisions; both are Manager schema changes this round did not make.
 - Should a revocation and a finalization made concurrently by one member's devices end `finalized`, or go to the person?
-- How does a sibling give a newly admitted teammate its sender key before its next publication?
-  Some options, none tried: the finalization carries the invitee's prekey bundle, so a sibling that takes in the admission can give out its key at once, and a push waits until it has;
-  a sender-key distribution starts at an earlier position in the chain, which also lets the newcomer read anything published from that position onward;
-  or the invitee asks for a fresh snapshot.
+- How does Bob find out that a resume snapshot is waiting, and which of Alice's devices should leave one?
+  The tests have B leave one when told to.
+- How do B and Bob first trade prekeys when B published nothing before the invitation?
+- Does joining a team entitle a newcomer to Core's history?
+  The first snapshot is a full Git history, including versions of records no longer in the current database; the resume snapshot carries only commits after the invitation's anchor.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
 ## Not tested
 
 - A running Hub's watcher delivering sender keys between the devices or to Bob; the tests do its work by hand.
-- Whether a teammate who isn't a sibling hits the same unreadable link: a device that publishes after Bob's admission but before it has his prekeys.
+- Whether a teammate who isn't Alice or Bob hits the same unreadable link in their own chain.
+- A resume snapshot containing a commit signed by a team device of someone other than Alice.
+  The verifier accepts any team device, as it does for every teammate chain; nothing checks that the commits are Alice's.
+- A resume snapshot whose base Bob doesn't hold.
 - How large a snapshot gets for a team with a long Core history.
 - Any provider other than MinIO.
 - Two devices endorsing *different* acceptances of one proposal.

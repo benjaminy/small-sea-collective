@@ -8,6 +8,7 @@ See README.md for the question and what the runs showed.
 """
 
 import base64
+import contextlib
 import pathlib
 import shutil
 import tempfile
@@ -27,6 +28,7 @@ from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.server import app
 from small_sea_manager.git_signing import core_signed_repo
 from small_sea_manager.git_verification import core_history_verifier
+from small_sea_manager.note_to_self_sync import live_differs_from_head
 from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys
 from small_sea_manager.manager import (
     AsyncSmallSeaStore,
@@ -38,7 +40,13 @@ from small_sea_manager.manager import (
 )
 from test_support import accept_and_export, bootstrap_on_own_hub, minio_server_gen  # noqa: F401  (pytest fixture)
 
-from invitation_snapshot import SnapshotRefused, accept_from_snapshot, publish_snapshot
+from invitation_snapshot import (
+    SnapshotRefused,
+    accept_from_snapshot,
+    publish_resume_snapshot,
+    publish_snapshot,
+    resume_from_snapshot,
+)
 from sibling_merge import SiblingMergeRefused, merge_sibling_head
 
 TEAM = "ProjectX"
@@ -322,6 +330,27 @@ def test_two_devices_that_change_one_setting_differently_conflict(playground_dir
             "SELECT value FROM team_setting WHERE key = 'proposal_expiry_seconds'").fetchone() == ("7200",)
 
 
+def test_a_refused_fast_forward_keeps_none_of_the_siblings_rows(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+
+    # B invites Carol, and its Core also gains a row in `invitation`, a table
+    # the merge ignores, so the merged rows can't equal B's.
+    b.sync("create_invitation", TEAM, "Carol")
+    with sqlite3.connect(_core_db(b)) as conn:
+        conn.execute("INSERT INTO invitation (id, nonce, created_at) VALUES (x'01', x'02', 'now')")
+    assert b.outcome("push_team", TEAM) == "published"
+
+    head_a = a.main().head()
+    assert _refusal(a) == "fast_forward_rows_differ"
+    assert a.main().head() == head_a
+    assert a.invitations() == []
+    with contextlib.closing(sqlite3.connect(_core_db(a))) as conn:
+        assert not live_differs_from_head(a.main(), conn)
+
+
 def _make_bucket_public(minio, bucket):
     boto3.client(
         "s3", endpoint_url=minio["endpoint"], aws_access_key_id=minio["access_key"],
@@ -578,3 +607,102 @@ def test_a_teammate_cannot_read_what_a_sibling_published_before_it_had_his_preke
     assert b.outcome("push_team", TEAM) == "published"
     with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+
+
+
+def _sibling_publishes_while_bob_is_invited(a, b, minio):
+    """B publishes between Bob's invitation and his admission; afterwards everyone trades keys.
+
+    Returns Bob, who holds B's sender key but whose first fetch of Alice's
+    chain passes through B's link from before he had it.
+    """
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    bob, _proposal, acceptance = _bob_accepts(a, minio, snapshot=True)
+    # The invitation is outstanding; B catches up with A and publishes.
+    assert b.sync_core() == "fast_forward"
+    b.sync("create_invitation", TEAM, "Carol")
+    assert b.outcome("push_team", TEAM) == "published"
+    # A catches up with B and admits Bob.
+    assert a.sync_core() == "fast_forward"
+    completion = a.sync("complete_invitation_acceptance", TEAM, acceptance)
+    assert completion["admission"] == "finalized"
+    assert a.outcome("push_team", TEAM) == "published"
+    assert bob.sync("import_admission_package", TEAM, completion["admission_package"])
+    # B learns of the admission and Bob's prekeys, and gives Bob its key.
+    assert b.sync_core() == "fast_forward"
+    _b_learns_bobs_prekeys(b, bob)
+    assert _deliver_sender_keys(b) == 2  # one each for A and Bob
+    return bob
+
+
+def test_a_sibling_publication_between_invitation_and_admission_stays_unreadable(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    # B published nothing after learning of Bob, yet Carol's link is behind his key.
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+
+
+def test_a_resume_snapshot_from_the_sibling_lets_the_teammate_read_on(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    alice = _teammate_hex(a)
+    bob_main = bob.main().head()
+
+    # Bob's ordinary fetch fails on Carol's link; on the way it picks up B's
+    # current key, through the hint in an earlier failure on B's link.
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, alice)
+    assert _device_key_id(b) in _peer_sender_devices(bob)
+
+    # Only B and Bob act here. (Bob runs on A's installation and Hub, a
+    # shortcut of this experiment; A's Manager does nothing.)
+    head = b.fetch_own_core()
+    _on(b, publish_resume_snapshot, b.manager, TEAM, head, bytes.fromhex(_teammate_hex(bob)), _device_key_id(bob))
+    assert _on(bob, resume_from_snapshot, bob.manager, TEAM, alice, _device_key_id(bob)) == head
+    assert bob.run("fetch_teammate_core", TEAM, alice).disposition == "unchanged"
+    assert bob.main().head() == bob_main
+
+    # Ordinary fetches carry on from there, whichever of Alice's devices publishes.
+    b.sync("create_invitation", TEAM, "Dana")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert bob.run("fetch_teammate_core", TEAM, alice).observed_head_sha == b.main().head()
+    assert a.sync_core() == "fast_forward"
+    a.sync("create_invitation", TEAM, "Erin")
+    assert a.outcome("push_team", TEAM) == "published"
+    assert bob.run("fetch_teammate_core", TEAM, alice).observed_head_sha == a.main().head()
+
+    # Integration runs. Alice has only added invitations since admitting Bob,
+    # and teammate integration doesn't copy those, so Bob's main stays put.
+    assert [r["outcome"] for r in bob.sync("integrate_core_sources", TEAM)] == ["no_change"]
+    assert bob.main().head() == bob_main
+
+
+def test_a_sibling_that_never_published_before_the_invitation_cannot_trade_keys_with_the_invitee(
+        playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    # B's prekey bundle is not in A's Core yet, so it isn't in Bob's snapshot either.
+    bob, _proposal, acceptance = _bob_accepts(a, minio, snapshot=True)
+    assert b.sync_core() == "merged"
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    b.sync("create_invitation", TEAM, "Carol")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    completion = a.sync("complete_invitation_acceptance", TEAM, acceptance)
+    assert a.outcome("push_team", TEAM) == "published"
+    assert bob.sync("import_admission_package", TEAM, completion["admission_package"])
+    assert b.sync_core() == "fast_forward"
+
+    # Bob knows B's device but has no prekey bundle for it, so his key goes to A only.
+    assert _deliver_sender_keys(bob) == 1
+    assert bob.outcome("push_team", TEAM) == "published"
+    # So B can't read Bob's Core, never learns his prekeys, and gives its key to A only.
+    assert b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob)) == "PeerSenderKeyUnavailableError"
+    assert _deliver_sender_keys(b) == 1
+    assert _device_key_id(b) not in _peer_sender_devices(bob)
+    assert bob.outcome("fetch_teammate_core", TEAM, _teammate_hex(a)) == "PeerSenderKeyUnavailableError"
