@@ -476,12 +476,47 @@ def test_reconcile_runtime_state_does_not_repeat_delivered_current_sender_key(pl
             sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
             sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
             target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
+            target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
         )
 
     second = provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")
 
     assert second["redistribution_artifacts"] == []
     assert second["skipped_device_key_ids_hex"] == []
+
+
+def test_reconcile_runtime_state_sends_again_after_the_target_rotates_its_signed_prekey(playground_dir):
+    """The target may prune the signed prekey an earlier delivery used, so that delivery no longer counts."""
+    root = pathlib.Path(playground_dir)
+    alice_hex = create_new_participant(root, "Alice")
+    create_team(root, alice_hex, "ProjectX")
+    linked_device_key, linked_device_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    linked_device_key_id = _publish_device_prekey_bundle_for_public_key(
+        root, alice_hex, "ProjectX", linked_device_key.public_key, linked_device_private_key,
+        issue_link_cert=True,
+    )
+
+    first = provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")
+    [artifact] = [a for a in first["redistribution_artifacts"]
+                  if a["target_device_key_id_hex"] == linked_device_key_id.hex()]
+    provisioning.mark_redistribution_delivery(
+        root, alice_hex,
+        team_id=bytes.fromhex(first["team_id_hex"]),
+        sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
+        sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
+        target_device_key_id=linked_device_key_id,
+        target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
+    )
+    assert provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")["redistribution_artifacts"] == []
+
+    # The linked device publishes a bundle with a new signed prekey; the same sender chain goes again.
+    _publish_device_prekey_bundle_for_public_key(
+        root, alice_hex, "ProjectX", linked_device_key.public_key, linked_device_private_key,
+    )
+    [again] = provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")["redistribution_artifacts"]
+    assert again["target_device_key_id_hex"] == linked_device_key_id.hex()
+    assert again["sender_chain_id_hex"] == artifact["sender_chain_id_hex"]
+    assert again["target_signed_prekey_id_hex"] != artifact["target_signed_prekey_id_hex"]
 
 
 def test_reconcile_runtime_state_retries_after_bundle_publication(playground_dir):

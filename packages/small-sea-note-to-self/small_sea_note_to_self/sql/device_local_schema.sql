@@ -116,11 +116,14 @@ CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (
     PRIMARY KEY (team_id, signed_prekey_id)
 );
 
+-- A delivery counts as done only while the target still publishes the signed
+-- prekey it was made for; after the target rotates, the key is sent again.
 CREATE TABLE IF NOT EXISTS redistribution_delivery (
     team_id BLOB NOT NULL,
     sender_device_key_id BLOB NOT NULL,
     sender_chain_id BLOB NOT NULL,
     target_device_key_id BLOB NOT NULL,
+    target_signed_prekey_id BLOB NOT NULL,
     delivered_at TEXT NOT NULL,
     PRIMARY KEY (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
 );

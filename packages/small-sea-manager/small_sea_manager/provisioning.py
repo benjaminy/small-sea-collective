@@ -4442,7 +4442,15 @@ def _delivery_exists(
     sender_device_key_id: bytes,
     sender_chain_id: bytes,
     target_device_key_id: bytes,
+    target_signed_prekey_id: bytes | None,
 ) -> bool:
+    """True if this sender chain went to the target for the signed prekey it publishes now.
+
+    A target that has rotated its signed prekey may already have pruned the one
+    an earlier delivery used, so that delivery no longer counts.
+    """
+    if target_signed_prekey_id is None:
+        return False
     with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
         row = conn.execute(
             """
@@ -4452,8 +4460,10 @@ def _delivery_exists(
               AND sender_device_key_id = ?
               AND sender_chain_id = ?
               AND target_device_key_id = ?
+              AND target_signed_prekey_id = ?
             """,
-            (team_id, sender_device_key_id, sender_chain_id, target_device_key_id),
+            (team_id, sender_device_key_id, sender_chain_id, target_device_key_id,
+             target_signed_prekey_id),
         ).fetchone()
     return row is not None
 
@@ -4466,6 +4476,7 @@ def mark_redistribution_delivery(
     sender_device_key_id: bytes,
     sender_chain_id: bytes,
     target_device_key_id: bytes,
+    target_signed_prekey_id: bytes,
 ) -> None:
     with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
         conn.execute(
@@ -4475,14 +4486,16 @@ def mark_redistribution_delivery(
                 sender_device_key_id,
                 sender_chain_id,
                 target_device_key_id,
+                target_signed_prekey_id,
                 delivered_at
-            ) VALUES (?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 team_id,
                 sender_device_key_id,
                 sender_chain_id,
                 target_device_key_id,
+                target_signed_prekey_id,
                 _now_iso(),
             ),
         )
@@ -4680,6 +4693,7 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
                 artifacts.append(
                     {
                         "target_device_key_id_hex": device_key_id.hex(),
+                        "target_signed_prekey_id_hex": bundle.signed_prekey.prekey_id.hex(),
                         "sender_device_key_id_hex": sender_device_key_id.hex(),
                         "sender_chain_id_hex": sender_distribution.sender_chain_id.hex(),
                         "artifact_path": runtime_redistribution_artifact_path(
@@ -4924,6 +4938,28 @@ def _accept_device_introduction(
         engine.dispose()
 
 
+def _current_signed_prekey_ids(root_dir, participant_hex, team_name, team_id, public_keys_by_teammate):
+    """{device key ID: the signed prekey ID its verified bundle publishes} for devices that have one."""
+    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
+    current = {}
+    try:
+        with engine.connect() as conn:
+            for public_keys in public_keys_by_teammate.values():
+                for public_key in public_keys:
+                    device_key_id = key_id_from_public(public_key)
+                    try:
+                        bundle = _load_device_prekey_bundle(
+                            conn, device_key_id, team_id=team_id, trusted_public_key=public_key,
+                        )
+                    except ValueError:
+                        continue
+                    if bundle is not None:
+                        current[device_key_id] = bundle.signed_prekey.prekey_id
+    finally:
+        engine.dispose()
+    return current
+
+
 def reconcile_runtime_state(root_dir, participant_hex, team_name):
     root_dir = pathlib.Path(root_dir)
     team_id, self_in_team = _team_row(root_dir, participant_hex, team_name)
@@ -4983,6 +5019,9 @@ def reconcile_runtime_state(root_dir, participant_hex, team_name):
     sender_record = load_team_sender_key(local_db_path, team_id)
     if sender_record is None:
         raise ValueError(f"No local sender key found for team '{team_name}'")
+    current_signed_prekey_ids = _current_signed_prekey_ids(
+        root_dir, participant_hex, team_name, team_id, trusted_public_keys_by_teammate,
+    )
     pending_target_device_key_ids = []
     for device_key_id in current_trusted_device_key_ids:
         if device_key_id == sender_record.sender_device_key_id:
@@ -4994,6 +5033,7 @@ def reconcile_runtime_state(root_dir, participant_hex, team_name):
             sender_device_key_id=sender_record.sender_device_key_id,
             sender_chain_id=sender_record.chain_id,
             target_device_key_id=device_key_id,
+            target_signed_prekey_id=current_signed_prekey_ids.get(device_key_id),
         ):
             pending_target_device_key_ids.append(device_key_id)
 
