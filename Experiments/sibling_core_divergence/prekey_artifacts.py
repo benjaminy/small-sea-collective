@@ -56,6 +56,10 @@ def take_teammate_prekeys(manager, backend, team_name, teammate_id_hex, device_k
         _session_token(manager, team_name), teammate_id_hex, _path(device_key_id))
     if not ok:
         return False
+    try:
+        bundle_json = data.decode()
+    except UnicodeDecodeError:
+        return False
     team_id, _ = provisioning._team_row(manager.root_dir, manager.participant_hex, team_name)
     engine = provisioning._sqlite_engine(
         provisioning._team_db_path(manager.root_dir, manager.participant_hex, team_name))
@@ -70,7 +74,7 @@ def take_teammate_prekeys(manager, backend, team_name, teammate_id_hex, device_k
             if device_key_id not in trusted:
                 return False
             return provisioning._merge_device_prekey_bundle(
-                conn, device_key_id, data.decode(), team_id=team_id,
+                conn, device_key_id, bundle_json, team_id=team_id,
                 trusted_public_key=trusted[device_key_id])
     finally:
         engine.dispose()

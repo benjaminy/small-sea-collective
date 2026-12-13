@@ -22,6 +22,7 @@ import pytest
 from botocore.config import Config as BotoConfig
 from cryptography.exceptions import InvalidSignature
 import small_sea_manager.provisioning as provisioning
+from cod_sync.protocol import PublicationRetryableError
 from cod_sync.repo import Repo
 from fastapi.testclient import TestClient
 from small_sea_hub.backend import SmallSeaBackend
@@ -50,6 +51,7 @@ from invitation_snapshot import (
     resume_from_snapshot,
 )
 import prekey_artifacts
+from refresh_publication import observe_latest, refresh_latest, rewrite_latest_link_only
 from sibling_merge import SiblingMergeRefused, merge_sibling_head
 
 TEAM = "ProjectX"
@@ -842,7 +844,7 @@ def test_with_prekeys_outside_core_b_and_bob_recover_without_a(playground_dir, m
     assert b.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob.main().head()
 
 
-def test_a_prekey_bundle_left_under_another_devices_name_is_refused(playground_dir, minio_server_gen):
+def test_a_prekey_bundle_under_another_devices_name_or_malformed_is_refused(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _b_and_bob_cannot_trade_keys(a, b, minio)
@@ -853,3 +855,180 @@ def test_a_prekey_bundle_left_under_another_devices_name_is_refused(playground_d
     assert ok
     assert b.backend.upload_runtime_artifact(token, prekey_artifacts._path(_device_key_id(a)), data)[0]
     assert not _take_prekeys(bob, a, a)
+
+    # Bytes that aren't a bundle at all are refused the same way.
+    for junk in (b"\xff\xfe not utf-8", b"not json", b"[]"):
+        assert b.backend.upload_runtime_artifact(token, prekey_artifacts._path(_device_key_id(a)), junk)[0]
+        assert not _take_prekeys(bob, a, a)
+
+
+
+# ---- Refreshing a publication without a new commit (refresh_publication.py) ----
+
+def test_an_idle_publisher_refreshes_its_head_so_a_resumed_reader_can_read_it(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    bob_hex = _teammate_hex(bob)
+    _publish_prekeys(b)
+    _publish_prekeys(bob)
+    assert _take_prekeys(bob, a, b)
+    assert _take_prekeys(b, bob, bob)
+    assert _deliver_sender_keys(bob) == 2  # A and B
+
+    # B's fetch fails on Bob's earlier publication, and picks up Bob's key on the way.
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        b.run("fetch_teammate_core", TEAM, bob_hex)
+    # B resumes from a snapshot of Bob's published head; Bob publishes nothing new.
+    bob_head = bob.fetch_own_core()
+    _resume(bob, b, bob_hex, bob_head)
+    with pytest.raises(CoreFetchRemoteError, match="latest-link.yaml"):
+        b.run("fetch_teammate_core", TEAM, bob_hex)
+
+    # Re-uploading the latest link alone isn't enough: Cod Sync still reads its bundle.
+    _on(bob, rewrite_latest_link_only, bob.manager, TEAM, _on(bob, observe_latest, bob.manager, TEAM))
+    with pytest.raises(CoreFetchRemoteError, match=r"B-\w+\.bundle"):
+        b.run("fetch_teammate_core", TEAM, bob_hex)
+
+    # A refresh writes a new bundle and link for the same head; no commit is made.
+    observed = _on(bob, observe_latest, bob.manager, TEAM)
+    assert observed.link.head == bob_head
+    assert _on(bob, refresh_latest, bob.manager, TEAM, observed) == "refreshed"
+    assert bob.fetch_own_core() == bob_head
+    assert b.run("fetch_teammate_core", TEAM, bob_hex).current_head_sha == bob_head
+
+    # Bob's next ordinary publication reads as usual.
+    bob.sync("create_invitation", TEAM, "Erin")
+    assert bob.outcome("push_team", TEAM) == "published"
+    assert b.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob.main().head()
+
+
+def _both_publishing(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    return a, b
+
+
+def test_a_refresh_that_a_real_publication_overtakes_stops(playground_dir, minio_server_gen):
+    a, b = _both_publishing(playground_dir, minio_server_gen)
+    observed = _on(b, observe_latest, b.manager, TEAM)
+    a.sync("create_invitation", TEAM, "Bob")
+    assert a.outcome("push_team", TEAM) == "published"
+    assert _on(b, refresh_latest, b.manager, TEAM, observed) == "lost"
+    assert _on(b, observe_latest, b.manager, TEAM).link.head == a.main().head()
+
+
+def test_two_refreshes_of_one_head_leave_one_link_for_it(playground_dir, minio_server_gen):
+    a, b = _both_publishing(playground_dir, minio_server_gen)
+    seen_by_a = _on(a, observe_latest, a.manager, TEAM)
+    seen_by_b = _on(b, observe_latest, b.manager, TEAM)
+    assert _on(b, refresh_latest, b.manager, TEAM, seen_by_b) == "refreshed"
+    assert _on(a, refresh_latest, a.manager, TEAM, seen_by_a) == "lost"
+    latest = _on(a, observe_latest, a.manager, TEAM).link
+    assert latest.head == seen_by_a.link.head
+    assert latest.link_id != seen_by_a.link.link_id
+    assert a.outcome("push_team", TEAM) == "already_present"
+
+
+class _RefreshBeforeHeadWrite:
+    """A's store, except that B refreshes the berth just before A's head write."""
+
+    def __init__(self, inner, a, b):
+        self._inner, self._a, self._b = inner, a, b
+        self.refresh = None
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def put_latest_link(self, data, expected_etag, link_uid=None):
+        app.state.backend = self._b.backend
+        observed = await observe_latest(self._b.manager, TEAM)
+        self.refresh = await refresh_latest(self._b.manager, TEAM, observed)
+        app.state.backend = self._a.backend
+        return await self._inner.put_latest_link(data, expected_etag, link_uid=link_uid)
+
+
+def test_a_publication_that_a_refresh_overtakes_is_retried_not_lost(playground_dir, minio_server_gen):
+    a, b = _both_publishing(playground_dir, minio_server_gen)
+    a.sync("create_invitation", TEAM, "Bob")
+    sync = _core_db(a).parent
+    a_repo = core_signed_repo(a.root, a.participant_hex, TEAM, Repo(sync / ".git", sync))
+    a_repo.stage(["core.db"])
+    a_repo.commit("Invite Bob")
+
+    async def publish():
+        repo_dir = a.manager._team_repo_dir(TEAM)
+        verifier = core_history_verifier(a.root, a.participant_hex, TEAM)
+        async with a.manager._hub_http() as http:
+            session = await a.manager._hub_session(http, TEAM)
+            store = _RefreshBeforeHeadWrite(AsyncSmallSeaStore(session.token, http), a, b)
+            try:
+                await _AsyncCodSync(_AsyncRepo(repo_dir / ".git", repo_dir), store, verifier=verifier).publish()
+            except PublicationRetryableError:
+                return store.refresh, "retryable"
+            return store.refresh, "published"
+
+    app.state.backend = a.backend
+    assert anyio.run(publish) == ("refreshed", "retryable")
+    # The refresh rolled nothing back, and A's next push goes on top of it.
+    assert a.outcome("push_team", TEAM) == "published"
+    assert _on(b, observe_latest, b.manager, TEAM).link.head == a.main().head()
+
+
+
+# ---- A stale prekey bundle on first contact ----
+
+def _stored_generation(reader, device):
+    with sqlite3.connect(_core_db(reader)) as conn:
+        [bundle_json] = conn.execute(
+            "SELECT prekey_bundle_json FROM device_prekey_bundle WHERE device_key_id = ?",
+            (_device_key_id(device),)).fetchone()
+    return json.loads(bundle_json)["payload"]["generation"]
+
+
+def _bob_meets_bs_old_bundle(a, b, minio):
+    """B rotates its prekeys, a late write puts the old bundle back, and Bob reads that first."""
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    _publish_prekeys(b)
+    token = prekey_artifacts._session_token(b.manager, TEAM)
+    path = prekey_artifacts._path(_device_key_id(b))
+    ok, first, _etag = b.backend.download_runtime_artifact_from_cloud(token, path)
+    assert ok
+    provisioning._publish_local_device_prekey_bundle(b.root, b.participant_hex, TEAM, refresh=True)
+    _publish_prekeys(b)
+    assert b.backend.upload_runtime_artifact(token, path, first)[0]  # the late write
+    assert _take_prekeys(bob, a, b)
+    assert _stored_generation(bob, b) == 1
+    return bob
+
+
+def test_a_stale_prekey_bundle_still_works_while_b_keeps_the_retired_key(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _bob_meets_bs_old_bundle(a, b, minio)
+    assert _deliver_sender_keys(bob) == 2
+    # B's fetch of Bob's Core receives Bob's key, sent to B's retired signed prekey.
+    b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob))
+    assert _device_key_id(bob) in _peer_sender_devices(b)
+
+
+def test_a_stale_prekey_bundle_fails_once_b_has_pruned_the_retired_key(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _bob_meets_bs_old_bundle(a, b, minio)
+    # Past the grace period, B deletes the retired signed prekey on its next lookup.
+    with sqlite3.connect(provisioning.device_local_db_path(b.root, b.participant_hex)) as conn:
+        conn.execute("UPDATE redistribution_retired_signed_prekey SET retired_at = '2000-01-01T00:00:00+00:00'")
+    assert _deliver_sender_keys(bob) == 2
+    assert b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob)) == "PeerSenderKeyUnavailableError"
+    assert _device_key_id(bob) not in _peer_sender_devices(b)
+
+    # Bob recovers only once he sees the newer bundle, which the late write had hidden.
+    _publish_prekeys(b)
+    assert _take_prekeys(bob, a, b)
+    assert _stored_generation(bob, b) == 2
+    assert _deliver_sender_keys(bob) == 2
+    b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob))
+    assert _device_key_id(bob) in _peer_sender_devices(b)

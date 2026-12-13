@@ -193,7 +193,7 @@ Two problems had become tangled: a device that can't give another its sender key
 Snapshots answer the second; `prekey_artifacts.py` tries an answer to the first that doesn't need A.
 Each device leaves its own signed prekey bundle, as its Core holds it, unencrypted at a fixed path in its member's berth, the way a Hub leaves sender-key distributions.
 A reader fetches the bundle through its Hub and stores it only if it verifies against the device key the reader already trusts from Core.
-The bundle holds public keys only, but the storage provider can now see them and count a member's devices.
+The bundle holds public keys only, but it is not only keys; see the metadata inventory in the sixth round.
 The calls go straight to the Hub backend's methods, as the tests' stand-in for the watcher does; the Hub has no endpoint for this.
 
 **From the deadlock above, B and Bob recover without A.**
@@ -208,9 +208,71 @@ A's Manager did nothing after the deadlock (Bob still runs on A's installation a
 Without Bob's publication in step 4, B's ordinary fetch failed on Bob's `latest-link.yaml`, which Bob had encrypted before B had his key.
 Since the ordinary fetch now decides the published head, it must read the latest link; a publisher who gives out a key must publish again before a reader can resume.
 In these runs each publisher had something new to publish; nothing makes that so.
+The sixth round handles an idle publisher.
 
-**A bundle stored under another device's name is refused.**
+**A bundle stored under another device's name, or malformed, is refused.**
 B's bundle, left at the path for A's device, doesn't verify against A's key, and Bob doesn't store it.
+A reviewer found that bytes that aren't UTF-8 raised `UnicodeDecodeError` before verification; they are now refused, as are bytes that aren't JSON or aren't a bundle.
+
+## Sixth round: refreshing a publication, and stale prekeys (December 13, 2026)
+
+**Republishing the latest link alone doesn't help an idle publisher.**
+A reviewer showed this, and the test records it.
+B, resumed from a snapshot of Bob's head, still couldn't read Bob's `latest-link.yaml`.
+After Bob re-uploaded that same link under his current key, B's fetch failed on the link's bundle instead:
+Cod Sync downloads and validates the latest bundle even when the reader holds its head (`_already_satisfied` in `cod_sync/protocol.py`).
+
+**A refresh without a new commit works.**
+`refresh_publication.py` writes a new bundle and a new link for the head the berth already publishes, naming the same head and the same predecessor, so Git history is unchanged.
+As in an ordinary publication, it writes the bundle and the archived link first and the latest link last, conditional on the etag it read; if that write loses, it stops.
+After Bob refreshed, B's ordinary fetch pinned Bob's head, which hadn't changed, and B read Bob's next ordinary publication.
+The tests trigger the refresh by hand, when a reader needs it; nothing triggers it when a key is given out, which would have every device republish whenever someone is admitted.
+
+**Races: no refresh rolls back a publication.**
+- *A refresh overtaken by a real publication:* B read the latest link, A published a new head, and B's refresh lost its conditional write; the berth kept A's head.
+- *Two refreshes of one head:* both read the same link; B's refresh won and A's lost.
+  The berth's head was unchanged, under B's new link, and A's next push was `already_present`.
+- *A publication overtaken by a refresh:* B refreshed between A's observation and A's head write.
+  A's write failed its condition, settlement saw the head it had built on under a new etag, and Cod Sync reported it retryable, as for any lost race; A's next push published on top of the refreshed link.
+
+Replacing the conditional write with an unconditional one fails the first two tests; the third doesn't depend on it, since it's A's own write that loses there.
+
+**How a refresh fits Cod Sync's guarantees, from reading the code.**
+- Every object it writes is new: bundle and archived link get fresh IDs, and only `latest-link.yaml` is replaced, under the same condition an ordinary publication uses.
+- Its bundle builds on the declared predecessor, so the fetch checks hold as for any link.
+- The archived history gains a second link with the same head and predecessor as the one replaced.
+  Readers walk back from the latest link only, so they never meet the replaced one.
+- What other devices keep names heads, not links: push markers, and the teammate pin, which stays `unchanged`.
+  Parked refs and teammate observation refs are named by link ID, so a device that parked or observed the replaced link keeps a ref to the same head under the old link's ID; nothing I read compares those to the latest link.
+- A device must be able to publish to the berth to refresh it, so only the member's own devices can.
+
+**What a public prekey bundle exposes, beside what is already exposed.**
+A reviewer pointed out that the bundle's signed payload carries the team ID, which ties together the berths of every member who publishes one.
+The sender-key artifacts the Hub already leaves in each berth (`runtime/redistribution/<target>/<sender>.json`) are base64 JSON, not encrypted, apart from the ratchet message inside.
+
+| In the clear | Sender-key artifact (today) | Prekey bundle (this experiment) |
+|---|---|---|
+| Team ID | yes | yes |
+| Publishing device's key ID | yes, also in the path | yes, also in the path |
+| Publishing device's public team key | yes | no |
+| Another device's key ID | the target's, also in the path | no |
+| Sender-key chain ID | yes | no |
+| X3DH public keys | the sender's identity and ephemeral keys | the device's identity and signed prekey |
+| Prekey generation and publication time | no | yes |
+
+So the link between members' berths through the team ID, and between devices through key IDs, exists today.
+The bundle adds when a device last rotated its prekeys.
+Which of this Small Sea means to expose, and to whom (the provider; anyone who can read a berth), is a decision for the owner; I made none.
+
+**A stale prekey bundle on first contact.**
+B rotated its prekeys to generation 2 and left the new bundle; a late write then put generation 1 back at the path, and Bob, meeting B for the first time, stored generation 1.
+- While B still kept the retired signed prekey (30 days after rotation, today), B received the key Bob sent against it.
+- Once B had pruned it, B could not open Bob's key, and the fetch stayed `PeerSenderKeyUnavailableError`.
+  Bob recovered only after B left generation 2 again and Bob took it; his stored generation then rose to 2, and his next key reached B.
+
+So a late write can leave a pruned bundle where every new contact will find it, until B next rotates or republishes.
+`publish_own_prekeys` writes unconditionally; a write conditional on what it last saw would stop the late write.
+I didn't build that, following the reviewer's advice to establish the consequences first.
 
 ## Open questions
 
@@ -218,8 +280,10 @@ B's bundle, left at the path for A's device, doesn't verify against A's key, and
 - Should a revocation and a finalization made concurrently by one member's devices end `finalized`, or go to the person?
 - How does a reader ask for a resume snapshot, and how does it learn one is waiting?
   The tests pass the offered commits and call the publisher directly.
-- Should a device republish its latest link when it gives out a sender key, so that readers can resume?
+- What triggers a refresh, and who asks for it? The tests call it by hand.
 - Should prekey bundles live outside Core for good, and should the Hub serve them?
+- Which metadata should berths expose, and to whom? Both the sender-key artifacts and a public prekey bundle carry the team ID.
+- Should prekey bundles be written conditionally, so that a late write can't restore an older generation?
 - Does joining a team entitle a newcomer to Core's history?
   The first snapshot is a full Git history, including versions of records no longer in the current database; a resume snapshot carries only commits after a base the reader already holds.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
@@ -232,7 +296,9 @@ B's bundle, left at the path for A's device, doesn't verify against A's key, and
   The verifier accepts any team device, as it does for every teammate chain; nothing checks that the commits are Alice's.
 - A resume snapshot whose base Bob doesn't hold.
 - A reader whose shared history with the publisher lies more than 64 commits back.
-- A prekey bundle that is stale or replaced: the reader keeps whichever verified generation is newer, as for bundles from Core, but no test changes one.
+- A reader that already holds generation 2 meeting generation 1 again; a reviewer saw the downgrade refused.
+- A refresh while a reader is halfway through fetching the replaced link.
+- Parked or observation refs that name a replaced link, in any later step.
 - How large a snapshot gets for a team with a long Core history.
 - Any provider other than MinIO.
 - Two devices endorsing *different* acceptances of one proposal.
