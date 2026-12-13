@@ -1,0 +1,416 @@
+"""Two of Alice's devices change one team's Core before either sees the other's change.
+
+Both devices share one Core allocation on a local MinIO, so there is no
+storage dispute and no Drive: only two Core chains that diverge from a common
+base. Each device has its own installation root and its own in-process Hub.
+
+See README.md for the question and what the runs showed.
+"""
+
+import pathlib
+import shutil
+import tempfile
+
+import json
+import sqlite3
+
+import anyio
+import boto3
+import pytest
+from botocore.config import Config as BotoConfig
+from cryptography.exceptions import InvalidSignature
+import small_sea_manager.provisioning as provisioning
+from cod_sync.repo import Repo
+from fastapi.testclient import TestClient
+from small_sea_hub.backend import SmallSeaBackend
+from small_sea_hub.server import app
+from small_sea_manager.git_signing import core_signed_repo
+from small_sea_manager.git_verification import core_history_verifier
+from small_sea_manager.manager import (
+    AsyncSmallSeaStore,
+    TeamManager,
+    _AsyncCodSync,
+    _AsyncRepo,
+    create_identity_join_request,
+)
+from test_support import accept_and_export, bootstrap_on_own_hub, minio_server_gen  # noqa: F401  (pytest fixture)
+
+from sibling_merge import SiblingMergeRefused, merge_sibling_head
+
+TEAM = "ProjectX"
+# Where a device keeps the head it last fetched from its own Core berth.
+SIBLING_REF = "refs/small-sea/experiment/own-berth"
+
+
+@pytest.fixture
+def playground_dir():
+    path = tempfile.mkdtemp()
+    yield pathlib.Path(path)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+class Device:
+    """One installation of Alice, with its own Hub backend.
+
+    The Hub's FastAPI app holds one backend at a time, so every call made on
+    a device's behalf points the app at that device's backend first.
+    """
+
+    def __init__(self, root, participant_hex, backend=None):
+        self.root = root
+        self.participant_hex = participant_hex
+        self.backend = backend or SmallSeaBackend(root_dir=str(root), auto_approve_sessions=True)
+        self.manager = TeamManager(root, participant_hex, _http_client=TestClient(app))
+
+    def sync(self, method, *args, **kwargs):
+        app.state.backend = self.backend
+        return getattr(self.manager, method)(*args, **kwargs)
+
+    def run(self, method, *args, **kwargs):
+        app.state.backend = self.backend
+        return anyio.run(lambda: getattr(self.manager, method)(*args, **kwargs))
+
+    def outcome(self, method, *args):
+        """What a call returned, or the name of what it raised."""
+        try:
+            return self.run(method, *args)
+        except Exception as exn:  # the experiment records what happened, whatever it is
+            return type(exn).__name__
+
+    def main(self):
+        sync = self.root / "Participants" / self.participant_hex / TEAM / "Sync"
+        return Repo(sync / ".git", sync)
+
+    def fetch_own_core(self):
+        """Fetch the head published in this member's own Core berth, as a push would see it."""
+        manager = self.manager
+
+        async def fetch():
+            repo_dir = manager._team_repo_dir(TEAM)
+            verifier = core_history_verifier(self.root, self.participant_hex, TEAM)
+            async with manager._hub_http() as http:
+                session = await manager._hub_session(http, TEAM)
+                store = AsyncSmallSeaStore(session.token, http)
+                result = await _AsyncCodSync(
+                    _AsyncRepo(repo_dir / ".git", repo_dir), store, verifier=verifier
+                ).fetch(pin_to_ref=SIBLING_REF)
+            return result.observed_head
+
+        app.state.backend = self.backend
+        return anyio.run(fetch)
+
+    def sync_core(self):
+        """Fetch the berth's head and join it with this device's main."""
+        return merge_sibling_head(self.root, self.participant_hex, TEAM, self.fetch_own_core())
+
+    def invitations(self):
+        return sorted(i["invitee_label"] for i in self.sync("list_invitations", TEAM))
+
+
+def _two_devices(workspace, minio):
+    """Alice on devices A and B, both joined to TEAM, whose Core is on MinIO and published."""
+    root_a, root_b = workspace / "install-a", workspace / "install-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    alice = provisioning.create_new_participant(root_a, "Alice")
+    a = Device(root_a, alice)
+    account = provisioning.add_cloud_storage(
+        root_a, alice, protocol="s3", url=minio["endpoint"],
+        access_key=minio["access_key"], secret_key=minio["secret_key"],
+    )
+    nts_berth = provisioning._resolve_berth_id_for_allocation(
+        root_a, alice, "NoteToSelf", "SmallSeaCollectiveCore")
+    provisioning.add_berth_cloud_allocation_by_berth_id(root_a, alice, nts_berth, account)
+    a.run("push_note_to_self")
+
+    join_request = create_identity_join_request(root_b)
+    welcome = a.run("authorize_identity_join",
+                    join_request["join_request_artifact"], join_request["auth_string"])
+    bootstrap_on_own_hub(root_b, welcome["welcome_bundle"])
+    b = Device(root_b, alice)
+    b.sync("connect_cloud_storage_credentials", account,
+           access_key=minio["access_key"], secret_key=minio["secret_key"])
+
+    a.sync("create_team", TEAM)
+    assert a.run("reconcile_team_route", TEAM)["route"] == "ready"
+    a.run("push_note_to_self")
+    b.run("refresh_note_to_self")
+    prepared = b.sync("prepare_linked_device_team_join", TEAM)
+    created = a.sync("create_linked_device_bootstrap", TEAM, prepared["join_request_bundle"])
+    b.sync("finalize_linked_device_bootstrap", TEAM, created["bootstrap_bundle"])
+    # B got A's sender key in the bootstrap. A gets B's by hand here; in a
+    # running Hub, the watcher's sender-key distribution does this.
+    redistribution = provisioning.redistribute_sender_key(root_b, alice, TEAM)
+    provisioning.receive_sender_key_distribution(
+        root_a, alice, TEAM, redistribution["artifacts"][0]["distribution_payload"],
+        expected_teammate_id=provisioning._team_row(root_a, alice, TEAM)[1],
+    )
+    a.run("push_team", TEAM)
+    return a, b
+
+
+def _diverged(refused, sibling):
+    """The refused device holds both heads, and they share a base that is neither.
+
+    Asks the refused device's repository: its push fetched the sibling's head.
+    """
+    repo = refused.main()
+    mine, theirs = repo.head(), sibling.main().head()
+    assert repo.has_commit(mine) and repo.has_commit(theirs)
+    base = repo.merge_base(mine, theirs)
+    return base is not None and base not in (mine, theirs)
+
+
+def test_two_devices_that_change_core_before_syncing(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    # A linked device's route starts pending; announcing it is its first Core commit.
+    assert provisioning.derive_team_join_state(b.root, b.participant_hex, TEAM)["route"] == "pending"
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+
+    # Each device invites someone before hearing from the other.
+    a.sync("create_invitation", TEAM, "Bob")
+    b.sync("create_invitation", TEAM, "Carol")
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+
+    # B's push parked A's head. Integrating it copies Constitution events,
+    # announcements and prekey bundles, which A didn't change; A's invitation
+    # isn't among them, and B's main still doesn't contain A's head.
+    [source] = b.sync("list_core_source_heads", TEAM)
+    assert source.source_kind == "self_publication"
+    assert [r["outcome"] for r in b.sync("integrate_core_sources", TEAM)] == ["no_change"]
+    assert [i["invitee_label"] for i in b.sync("list_invitations", TEAM)] == ["Carol"]
+    assert b.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    assert _diverged(b, a)
+
+
+def test_two_devices_that_take_turns(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    # B announces its route and publishes while A is idle.
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+
+    # A changes Core afterwards. Nothing moved A's main to B's head, so A's
+    # change diverges from it, and integrating B's head doesn't join them.
+    a.sync("create_invitation", TEAM, "Bob")
+    assert a.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    assert [r["outcome"] for r in a.sync("integrate_core_sources", TEAM)] == ["integrated"]
+    assert a.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    assert _diverged(a, b)
+
+
+# ---- With the research merge in sibling_merge.py ----
+
+def test_a_device_that_fetches_first_fast_forwards(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+
+    # A fetches B's publication before changing Core, so it has nothing to merge.
+    assert a.sync_core() == "fast_forward"
+    a.sync("create_invitation", TEAM, "Bob")
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.sync_core() == "fast_forward"
+    assert b.invitations() == ["Bob"]
+    assert b.outcome("push_team", TEAM) in ("published", "already_present")
+
+
+def test_two_devices_that_change_core_before_syncing_merge_and_publish(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+
+    # Round 1: A publishes first; B merges.
+    a.sync("create_invitation", TEAM, "Bob")
+    b.sync("create_invitation", TEAM, "Carol")
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    head_a, head_b = a.main().head(), b.main().head()
+    assert b.sync_core() == "merged"
+    merged = b.main().head()
+    assert b.main().is_ancestor(head_a, merged) and b.main().is_ancestor(head_b, merged)
+    assert b.invitations() == ["Bob", "Carol"]
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    assert a.invitations() == ["Bob", "Carol"]
+
+    # Round 2, the other way: B publishes first; A merges.
+    a.sync("create_invitation", TEAM, "Dana")
+    b.sync("create_invitation", TEAM, "Erin")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    assert a.sync_core() == "merged"
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.sync_core() == "fast_forward"
+    for device in (a, b):
+        assert device.invitations() == ["Bob", "Carol", "Dana", "Erin"]
+
+
+# ---- Hazards that need decisions; these record today's behavior ----
+
+def _refusal(device):
+    try:
+        return device.sync_core()
+    except SiblingMergeRefused as exn:
+        return exn.code
+
+
+def _core_db(device):
+    return device.root / "Participants" / device.participant_hex / TEAM / "Sync" / "core.db"
+
+
+def _diverge(a, b, change_a, change_b):
+    """Both devices change Core before syncing; A publishes and B is refused."""
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    change_a()
+    change_b()
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+
+
+def test_two_devices_that_activate_one_app_end_with_two(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    _diverge(a, b, lambda: a.sync("activate_app_for_team", TEAM, "Files"),
+             lambda: b.sync("activate_app_for_team", TEAM, "Files"))
+    # Each activation made its own random IDs, so the rows don't collide and
+    # the merge keeps both: two Files apps, each with its own berth.
+    assert b.sync_core() == "merged"
+    with sqlite3.connect(_core_db(b)) as conn:
+        assert conn.execute("SELECT count(*) FROM app WHERE name = 'Files'").fetchone() == (2,)
+        assert conn.execute(
+            "SELECT count(*) FROM team_app_berth JOIN app ON app.id = team_app_berth.app_id "
+            "WHERE app.name = 'Files'").fetchone() == (2,)
+
+
+def test_two_devices_that_change_one_setting_differently_conflict(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+
+    def expiry(device, seconds):
+        return lambda: provisioning.set_team_admission_policy(
+            device.root, device.participant_hex, TEAM, proposal_expiry_seconds=seconds)
+
+    _diverge(a, b, expiry(a, 3600), expiry(b, 7200))
+    assert _refusal(b) == "conflict"
+    # Nothing moved: B keeps its own value and its own main.
+    with sqlite3.connect(_core_db(b)) as conn:
+        assert conn.execute(
+            "SELECT value FROM team_setting WHERE key = 'proposal_expiry_seconds'").fetchone() == ("7200",)
+
+
+def _make_bucket_public(minio, bucket):
+    boto3.client(
+        "s3", endpoint_url=minio["endpoint"], aws_access_key_id=minio["access_key"],
+        aws_secret_access_key=minio["secret_key"], config=BotoConfig(signature_version="s3v4"),
+        region_name="us-east-1",
+    ).put_bucket_policy(Bucket=bucket, Policy=json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Principal": "*", "Action": ["s3:GetObject"],
+                       "Resource": [f"arn:aws:s3:::{bucket}/*"]}],
+    }))
+
+
+def _bob_accepts(a, minio):
+    """Bob, a new participant on A's installation and Hub, accepts an invitation from A.
+
+    Returns (Bob's device, the proposal ID, the acceptance token).
+    """
+    bob_hex = provisioning.create_new_participant(a.root, "Bob")
+    provisioning.add_cloud_storage(
+        a.root, bob_hex, protocol="s3", url=minio["endpoint"],
+        access_key=minio["access_key"], secret_key=minio["secret_key"],
+    )
+    bob = Device(a.root, bob_hex, backend=a.backend)
+    berth = provisioning._resolve_berth_id_for_allocation(
+        a.root, a.participant_hex, TEAM, "SmallSeaCollectiveCore")
+    allocation = provisioning.get_berth_cloud_allocation_for_berth(a.root, a.participant_hex, berth.hex())
+    _make_bucket_public(minio, allocation["location"])
+    token = a.sync("create_invitation", TEAM, "Bob")
+    assert a.outcome("push_team", TEAM) in ("published", "already_present")
+    app.state.backend = a.backend
+    acceptance = accept_and_export(bob.manager, token)
+    [proposal] = [i["id"] for i in a.sync("list_invitations", TEAM) if i["invitee_label"] == "Bob"]
+    return bob, proposal, acceptance
+
+
+def _b_catches_up(a, b):
+    """B takes A's head, announces its own route, and publishes; A takes that."""
+    assert a.outcome("push_team", TEAM) in ("published", "already_present")
+    # The linked bootstrap left B's own prekey bundle uncommitted in its live
+    # core.db. That counts as local work, so B merges rather than fast-forwarding.
+    assert b.sync_core() == "merged"
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+
+
+def test_an_invitee_cannot_read_a_chain_that_a_sibling_published_to(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
+    assert b.outcome("push_team", TEAM) == "published"
+    assert a.sync_core() == "fast_forward"
+    # The invitation carries A's sender key only, and B published a link in
+    # the chain Bob must read, so Bob can't decrypt it.
+    with pytest.raises(InvalidSignature):
+        _bob_accepts(a, minio)
+
+
+def test_both_devices_completing_one_acceptance_collide(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    _bob, _proposal, acceptance = _bob_accepts(a, minio)
+    _b_catches_up(a, b)
+
+    # Alice pastes Bob's acceptance into both devices. Each endorses it.
+    assert a.sync("complete_invitation_acceptance", TEAM, acceptance)["admission"] == "finalized"
+    assert b.sync("complete_invitation_acceptance", TEAM, acceptance)["admission"] == "finalized"
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    # One member may hold one endorsement per proposal, so B can't take A's.
+    with pytest.raises(SiblingMergeRefused) as refused:
+        b.sync_core()
+    assert refused.value.code == "constraint"
+    assert "endorsement" in refused.value.detail
+
+
+def test_one_device_revokes_while_its_sibling_finalizes(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    _bob, proposal, acceptance = _bob_accepts(a, minio)
+    _b_catches_up(a, b)
+
+    assert a.sync("complete_invitation_acceptance", TEAM, acceptance)["admission"] == "finalized"
+    b.sync("revoke_invitation", TEAM, proposal)
+    assert [i["status"] for i in b.sync("list_invitations", TEAM)] == ["invalidated"]
+    assert a.outcome("push_team", TEAM) == "published"
+    assert b.outcome("push_team", TEAM) == "PublicationIntegrationRequiredError"
+    # The merge holds both rows; the status calculation ranks finalization first.
+    assert b.sync_core() == "merged"
+    assert [i["status"] for i in b.sync("list_invitations", TEAM)] == ["finalized"]
+
+
+def test_a_sibling_history_with_another_members_commit_is_refused(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob, _proposal, acceptance = _bob_accepts(a, minio)
+    assert a.sync("complete_invitation_acceptance", TEAM, acceptance)["admission"] == "finalized"
+    _b_catches_up(a, b)
+
+    # B publishes a change committed under Bob's team device key: an unsigned
+    # setting that would otherwise be adopted as Alice's decision.
+    provisioning.set_team_admission_policy(b.root, b.participant_hex, TEAM, proposal_expiry_seconds=60)
+    sync = _core_db(b).parent
+    bobs_repo = core_signed_repo(a.root, bob.participant_hex, TEAM, Repo(sync / ".git", sync))
+    bobs_repo.stage(["core.db"])
+    bobs_repo.commit("Change expiry, signed by Bob")
+    assert b.outcome("push_team", TEAM) == "published"
+
+    # The Hub accepts the publication (B's device published it), and the
+    # fetch-time verifier accepts the history (Bob is a trusted team device).
+    # Only the member check refuses it.
+    head = a.fetch_own_core()
+    assert head == b.main().head()
+    with pytest.raises(SiblingMergeRefused) as refused:
+        merge_sibling_head(a.root, a.participant_hex, TEAM, head)
+    assert refused.value.code == "not_this_members_device"
