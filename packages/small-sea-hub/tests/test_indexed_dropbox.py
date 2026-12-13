@@ -367,12 +367,13 @@ def test_an_older_index_that_arrives_late_does_not_hide_newer_entries():
         assert bob.download("latest-link.yaml")[1] == b"head"
 
 
-@pytest.mark.parametrize("url", ["https://[bad", "https://www.dropbox.com:notaport/x"],
-                         ids=["bad-host", "bad-port"])
+@pytest.mark.parametrize("url", ["https://[bad", "https://www.dropbox.com:notaport/x",
+                                 "https://www.dropbox.com/x\\uD800"],
+                         ids=["bad-host", "bad-port", "lone-surrogate"])
 def test_a_malformed_url_in_the_index_is_a_provider_failure(url):
     with respx.mock(assert_all_called=False) as router:
         router.get("https://www.dropbox.com/i").mock(return_value=httpx.Response(
-            200, content=f"version: 1\nobjects:\n  x: {{url: '{url}', file: 'id:1'}}\n".encode()))
+            200, content=f'version: 1\nobjects:\n  x: {{url: "{url}", file: "id:1"}}\n'.encode()))
         ok, _, failure = reader("https://www.dropbox.com/i").download("x")
     assert not ok and not failure.absent and "malformed" in str(failure)
 

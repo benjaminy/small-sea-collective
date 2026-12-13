@@ -296,7 +296,7 @@ class IndexReader:
             self._check_host(url)
             try:
                 resp = httpx.get(url, timeout=30, follow_redirects=False)
-            except httpx.InvalidURL as exn:
+            except (httpx.InvalidURL, UnicodeError) as exn:
                 raise IndexProviderError(f"{name}: malformed URL: {exn}") from exn
             except httpx.HTTPError as exn:
                 raise IndexTransportError(f"{name}: {type(exn).__name__}") from exn
@@ -306,7 +306,7 @@ class IndexReader:
                 raise IndexProviderError(f"{name}: HTTP {resp.status_code} without a usable Location")
             try:
                 url = resp.next_request.url
-            except (httpx.InvalidURL, ValueError) as exn:
+            except (httpx.InvalidURL, ValueError) as exn:  # UnicodeError is a ValueError
                 raise IndexProviderError(f"{name}: malformed redirect: {exn}") from exn
         else:
             raise IndexProviderError(f"{name}: more than {MAX_REDIRECTS} redirects")
