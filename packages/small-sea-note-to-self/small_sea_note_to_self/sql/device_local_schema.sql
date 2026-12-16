@@ -118,6 +118,9 @@ CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (
 
 -- A delivery counts as done only while the target still publishes the signed
 -- prekey it was made for; after the target rotates, the key is sent again.
+-- A resend overwrites the earlier artifact, so it also carries the message
+-- keys from first_iteration on, where the first distribution to this target
+-- on this chain started. NULL: recorded before schema 22, so unknown.
 CREATE TABLE IF NOT EXISTS redistribution_delivery (
     team_id BLOB NOT NULL,
     sender_device_key_id BLOB NOT NULL,
@@ -125,6 +128,7 @@ CREATE TABLE IF NOT EXISTS redistribution_delivery (
     target_device_key_id BLOB NOT NULL,
     target_signed_prekey_id BLOB NOT NULL,
     delivered_at TEXT NOT NULL,
+    first_iteration INTEGER,
     PRIMARY KEY (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
 );
 

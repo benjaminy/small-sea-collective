@@ -187,3 +187,54 @@ def test_failed_schema_13_upgrade_rolls_back_the_table_rename(tmp_path):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("SELECT * FROM peer_sender_key").fetchall() == [("preserve me",)]
     assert _table_names(db_path) == {"peer_sender_key"}
+
+
+def test_schema_20_upgrade_keeps_a_pending_join_and_the_epoch_key(tmp_path):
+    db_path = tmp_path / "device_local.db"
+    initialize_device_local_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pending_identity_bootstrap (id, attempt_secret_hash, remote_protocol, "
+            "remote_url, note_to_self_team_id, note_to_self_berth_id, expires_at) "
+            "VALUES (1, ?, 's3', 'http://example', ?, ?, '2999-01-01T00:00:00Z')",
+            (b"hash", b"team", b"berth"),
+        )
+        conn.execute(
+            "INSERT INTO note_to_self_epoch_key (key_id, key, created_at) VALUES (?, ?, 'now')",
+            (b"epoch", b"key"),
+        )
+        conn.execute("PRAGMA user_version = 20")
+
+    initialize_device_local_db(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == LOCAL_SCHEMA_VERSION
+        assert conn.execute("SELECT attempt_secret_hash FROM pending_identity_bootstrap").fetchall() == [(b"hash",)]
+        assert conn.execute("SELECT key FROM note_to_self_epoch_key").fetchall() == [(b"key",)]
+
+
+def test_schema_21_upgrade_keeps_delivery_records_with_an_unknown_first_iteration(tmp_path):
+    db_path = tmp_path / "device_local.db"
+    initialize_device_local_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE redistribution_delivery")
+        conn.execute(
+            "CREATE TABLE redistribution_delivery (team_id BLOB NOT NULL, "
+            "sender_device_key_id BLOB NOT NULL, sender_chain_id BLOB NOT NULL, "
+            "target_device_key_id BLOB NOT NULL, target_signed_prekey_id BLOB NOT NULL, "
+            "delivered_at TEXT NOT NULL, PRIMARY KEY (team_id, sender_device_key_id, "
+            "sender_chain_id, target_device_key_id))"
+        )
+        conn.execute(
+            "INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then')",
+            (b"team", b"sender", b"chain", b"target", b"prekey"),
+        )
+        conn.execute("PRAGMA user_version = 21")
+
+    initialize_device_local_db(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == LOCAL_SCHEMA_VERSION
+        assert conn.execute(
+            "SELECT target_signed_prekey_id, first_iteration FROM redistribution_delivery"
+        ).fetchall() == [(b"prekey", None)]

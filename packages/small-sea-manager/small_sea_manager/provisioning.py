@@ -4477,18 +4477,26 @@ def mark_redistribution_delivery(
     sender_chain_id: bytes,
     target_device_key_id: bytes,
     target_signed_prekey_id: bytes,
+    first_iteration: int,
 ) -> None:
+    """Record an uploaded distribution. A resend keeps the first one's first_iteration."""
     with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
         conn.execute(
             """
-            INSERT OR REPLACE INTO redistribution_delivery (
+            INSERT INTO redistribution_delivery (
                 team_id,
                 sender_device_key_id,
                 sender_chain_id,
                 target_device_key_id,
                 target_signed_prekey_id,
-                delivered_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                delivered_at,
+                first_iteration
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
+            DO UPDATE SET
+                target_signed_prekey_id = excluded.target_signed_prekey_id,
+                delivered_at = excluded.delivered_at,
+                first_iteration = COALESCE(first_iteration, excluded.first_iteration)
             """,
             (
                 team_id,
@@ -4497,9 +4505,27 @@ def mark_redistribution_delivery(
                 target_device_key_id,
                 target_signed_prekey_id,
                 _now_iso(),
+                first_iteration,
             ),
         )
         conn.commit()
+
+
+def _first_delivered_iteration(
+    root_dir, participant_hex: str, *, team_id: bytes, sender_device_key_id: bytes,
+    sender_chain_id: bytes, target_device_key_id: bytes,
+) -> int | None:
+    """Where the first distribution of this chain to the target started, if known."""
+    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
+        row = conn.execute(
+            """
+            SELECT first_iteration FROM redistribution_delivery
+            WHERE team_id = ? AND sender_device_key_id = ?
+              AND sender_chain_id = ? AND target_device_key_id = ?
+            """,
+            (team_id, sender_device_key_id, sender_chain_id, target_device_key_id),
+        ).fetchone()
+    return None if row is None else row[0]
 
 
 def _receipt_exists(
@@ -4634,15 +4660,33 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
             # Every Constitution event this device holds travels with the
             # sender key, so a recipient who has not yet learned of this device
             # can check the events that link it (a device introduction).
-            plaintext = _json_bytes({
-                "distribution": serialize_distribution_message(sender_distribution),
-                "constitution_events": [
-                    row[0].hex() for row in conn.execute(
-                        text("SELECT encoded FROM constitution_event ORDER BY event_id")
-                    )
-                ],
-            })
+            constitution_events = [
+                row[0].hex() for row in conn.execute(
+                    text("SELECT encoded FROM constitution_event ORDER BY event_id")
+                )
+            ]
             for device_key_id, public_key in sorted(candidate_public_keys.items()):
+                # A resend overwrites the earlier distribution, which the target
+                # may not have collected yet. So it carries the message keys the
+                # sender kept from where that one started, and the target can
+                # still read what was published in between.
+                first_iteration = _first_delivered_iteration(
+                    root_dir, participant_hex, team_id=team_id,
+                    sender_device_key_id=sender_device_key_id,
+                    sender_chain_id=sender_record.chain_id,
+                    target_device_key_id=device_key_id,
+                )
+                if first_iteration is None:
+                    first_iteration = sender_record.iteration
+                plaintext = _json_bytes({
+                    "distribution": serialize_distribution_message(sender_distribution),
+                    "message_keys": {
+                        str(iteration): key.hex()
+                        for iteration, key in sorted(sender_record.skipped_message_keys.items())
+                        if first_iteration <= iteration < sender_record.iteration
+                    },
+                    "constitution_events": constitution_events,
+                })
                 bundle = _load_device_prekey_bundle(
                     conn, device_key_id, team_id=team_id, trusted_public_key=public_key,
                 )
@@ -4694,6 +4738,7 @@ def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_
                     {
                         "target_device_key_id_hex": device_key_id.hex(),
                         "target_signed_prekey_id_hex": bundle.signed_prekey.prekey_id.hex(),
+                        "first_iteration": first_iteration,
                         "sender_device_key_id_hex": sender_device_key_id.hex(),
                         "sender_chain_id_hex": sender_distribution.sender_chain_id.hex(),
                         "artifact_path": runtime_redistribution_artifact_path(
@@ -4833,7 +4878,17 @@ def receive_sender_key_distribution(
         # An earlier introduction may have stored its events but failed to
         # record them in Git; record them before installing the key.
         _record_uncommitted_core_database(root_dir, participant_hex, team_name)
-    receiver_record = receiver_record_from_distribution(distribution)
+    # A resend carries the keys for what was published since the distribution
+    # it replaces; distributions written before schema 22 carry none.
+    message_keys = {}
+    for iteration, key_hex in contents.get("message_keys", {}).items():
+        iteration, key = int(iteration), bytes.fromhex(key_hex)
+        if not 0 <= iteration < distribution.iteration or len(key) != 32:
+            raise ValueError("Distribution payload carries a message key outside its chain's past")
+        message_keys[iteration] = key
+    receiver_record = replace(
+        receiver_record_from_distribution(distribution), skipped_message_keys=message_keys,
+    )
     db_path = device_local_db_path(root_dir, participant_hex)
     conn = sqlite3.connect(db_path)
     try:

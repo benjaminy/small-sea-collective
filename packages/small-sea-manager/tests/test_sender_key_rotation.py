@@ -2,11 +2,12 @@ import json
 import pathlib
 import shutil
 import sqlite3
+from dataclasses import replace
 
 import pytest
 from cryptography.exceptions import InvalidSignature
 
-from cuttlefish.group import group_decrypt, group_encrypt
+from cuttlefish.group import _derive_message_key, group_decrypt, group_encrypt
 
 # These tests exercise sender-key distribution and rotation, not the publication
 # context; one fixed context stands in for whatever object is being published.
@@ -29,6 +30,7 @@ from small_sea_note_to_self.sender_keys import (
     load_team_sender_key,
     receiver_record_from_distribution,
     install_peer_sender_key,
+    save_team_sender_key,
 )
 from sqlalchemy import create_engine, text
 from wrasse_trust.identity import issue_membership_cert
@@ -477,6 +479,7 @@ def test_reconcile_runtime_state_does_not_repeat_delivered_current_sender_key(pl
             sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
             target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
             target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
+            first_iteration=artifact["first_iteration"],
         )
 
     second = provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")
@@ -506,6 +509,7 @@ def test_reconcile_runtime_state_sends_again_after_the_target_rotates_its_signed
         sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
         target_device_key_id=linked_device_key_id,
         target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
+        first_iteration=artifact["first_iteration"],
     )
     assert provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")["redistribution_artifacts"] == []
 
@@ -517,6 +521,64 @@ def test_reconcile_runtime_state_sends_again_after_the_target_rotates_its_signed
     assert again["target_device_key_id_hex"] == linked_device_key_id.hex()
     assert again["sender_chain_id_hex"] == artifact["sender_chain_id_hex"]
     assert again["target_signed_prekey_id_hex"] != artifact["target_signed_prekey_id_hex"]
+
+
+def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_dir):
+    """Bob hasn't collected Alice's key when she publishes and he rotates his signed prekey.
+
+    Her resend overwrites the first distribution, so it must still let him read
+    what she published in between.
+    """
+    state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
+    alice_root, alice_hex, bob_root, bob_hex = (
+        state["alice_root"], state["alice_hex"], state["bob_root"], state["bob_hex"])
+    team_id, bob_device_key_id = state["team_id"], state["bob_device_key_id"]
+    # The setup gave Bob Alice's chain; here he has yet to collect it.
+    with sqlite3.connect(device_local_db_path(bob_root, bob_hex)) as conn:
+        conn.execute("DELETE FROM peer_sender_key WHERE sender_device_key_id = ?",
+                     (state["alice_sender"].sender_device_key_id,))
+
+    def deliver():
+        """What Alice's Hub watcher does; returns the artifact for Bob."""
+        result = provisioning.reconcile_runtime_state(alice_root, alice_hex, "ProjectX")
+        [artifact] = [a for a in result["redistribution_artifacts"]
+                      if a["target_device_key_id_hex"] == bob_device_key_id.hex()]
+        provisioning.mark_redistribution_delivery(
+            alice_root, alice_hex, team_id=team_id,
+            sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
+            sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
+            target_device_key_id=bob_device_key_id,
+            target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
+            first_iteration=artifact["first_iteration"],
+        )
+        return artifact
+
+    first = deliver()
+
+    # Alice publishes; as in the Hub's prepare_encrypted_upload, she keeps the message key.
+    alice_db = device_local_db_path(alice_root, alice_hex)
+    sender = load_team_sender_key(alice_db, team_id)
+    next_sender, message = group_encrypt(team_id, sender, b"published in between", CONTEXT)
+    kept = {**next_sender.skipped_message_keys, message.iteration: _derive_message_key(sender.chain_key)}
+    save_team_sender_key(alice_db, team_id, replace(next_sender, skipped_message_keys=kept))
+
+    # Bob rotates his signed prekey, and Alice's Core learns of it.
+    _publish_local_device_prekey_bundle(bob_root, bob_hex, "ProjectX", refresh=True)
+    _copy_device_prekey_bundle_row(
+        _team_db(bob_root, bob_hex, "ProjectX"), state["alice_team_db"], bob_device_key_id)
+    resent = deliver()
+    assert resent["artifact_path"] == first["artifact_path"]
+    assert resent["first_iteration"] == first["first_iteration"]
+
+    provisioning.receive_sender_key_distribution(
+        bob_root, bob_hex, "ProjectX", resent["distribution_payload"],
+        expected_teammate_id=state["alice_teammate_id"],
+    )
+    record = load_peer_sender_key(
+        device_local_db_path(bob_root, bob_hex), team_id,
+        message.sender_device_key_id, message.sender_chain_id)
+    _record, plaintext = group_decrypt(message, record, CONTEXT)
+    assert plaintext == b"published in between"
 
 
 def test_reconcile_runtime_state_retries_after_bundle_publication(playground_dir):
