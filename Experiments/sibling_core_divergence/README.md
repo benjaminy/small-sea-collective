@@ -413,6 +413,7 @@ Both affect only research workspaces that already existed; message keys (`recove
 The receiver checked the carried message keys after accepting a device introduction, which writes Constitution events to Core, and assumed the keys arrived as an object; a list raised `AttributeError`, which the Manager's receive path doesn't catch.
 Everything decrypted is now checked before the introduction: the contents, the carried keys (an object, digit-string iterations below the distribution's own, 32-byte keys), and the Constitution events (a list of strings).
 Micro tests send Alice a correctly signed introduction with each kind of malformed contents; each is refused with Alice's Core unchanged, and each fails against the eighth round's code.
+The distribution's own fields still went unchecked; see the tenth round.
 
 **Two answers to one reader overwrote each other.**
 A recovery artifact's path named only the reader and the sender, so a second answer replaced a first the reader hadn't collected.
@@ -425,6 +426,31 @@ Bob's fetch of Alice's chain needed B's old chain and failed (`PeerSenderKeyUnav
 Message keys can't help: there is no chain to add them to.
 So this case needs the old chain itself: a distribution of it, from the receiver record B keeps, or a resume snapshot.
 
+## Tenth round: checking the distribution, and overlapping writers (December 16, 2026)
+
+A reviewer found one more way for malformed contents to change Core, and two orders in which overlapping work loses something.
+
+**The distribution's own fields weren't checked.**
+Correctly signed introductions whose distribution had iteration -1, 1.5 or 2⁶³, a one-byte signing public key, or an empty chain key all changed Alice's Core.
+The iteration 2⁶³ then failed when SQLite stored the receiver record; the others installed a record that couldn't decrypt anything, and a later valid distribution of the same chain leaves an installed record alone.
+NoteToSelf's `deserialize_distribution_message` now refuses a distribution unless its iteration is an integer from 0 to 2⁶³ − 1 and its chain ID, chain key and signing public key are 32 bytes each.
+It serves all three places that read a distribution from another device: device introductions, the authorizer's distribution, and an invitation token's inviter key.
+The reviewer's five cases are in the malformed-introduction micro tests; each fails without the check.
+
+**An overlapping reconciliation could record a later start.**
+The Manager read the sender's position, then recorded it as the start only if no start was recorded yet.
+If a second reconciliation read the position after Alice published, and recorded its start first, the first one's distribution started earlier than the recorded start, and a resend dropped the keys in between.
+The Manager now keeps the earlier of the two.
+The resend micro test gained a third case that records the later start first; without the fix it fails with `No skipped key for iteration 0 (current iteration: 1)`.
+Like the reviewer, the test forces this order; neither of us has seen today's single Hub watcher produce it.
+
+**Two collections could lose a key.**
+Collecting recovery keys read the receiver record, added keys, and saved the whole record.
+A collection that ran start to finish between another's read and its save was overwritten, though both reported success.
+Collection now reads, merges and saves in one write transaction.
+A new test starts the second collection when the first is about to save; without the transaction Bob ends with one of the two keys.
+The Hub's ordinary read (`decrypt_group_payload`) still loads, advances and saves the record in separate steps, so a read can still overwrite a collection, and a collection can overwrite a read's progress.
+
 ## Open questions
 
 - Deterministic app and berth IDs, and keeping both endorsements, are the reviewer's decisions; both are Manager schema changes this round did not make.
@@ -435,6 +461,8 @@ So this case needs the old chain itself: a distribution of it, from the receiver
 - How does a reader ask for message keys, and from which device, when the device that published the link it can't read is offline?
 - Should a device send keys for iterations it can't tie to a published object?
 - How does a reader get a sender's earlier chain once a newer chain's distribution has replaced it?
+  A reviewer suggests giving each chain its own distribution path, so a newer chain no longer replaces an older one.
+- Should the Hub's read and a collection of recovery keys share one write transaction?
 - A Hub endpoint for prekey bundles, and whether they should also stay in Core.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 

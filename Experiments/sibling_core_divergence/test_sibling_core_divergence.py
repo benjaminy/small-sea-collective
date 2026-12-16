@@ -12,6 +12,7 @@ import contextlib
 import pathlib
 import shutil
 import tempfile
+import threading
 import uuid
 
 import json
@@ -1237,6 +1238,45 @@ def test_two_recovery_requests_answered_before_either_is_collected_both_arrive(p
     assert _send_recovery_keys(b, bob, kept.chain_id, [other], "0b") == 1
     assert _take_recovery_keys(bob, a, b, "0a") == 1
     assert _take_recovery_keys(bob, a, b, "0b") == 1
+    held = load_peer_sender_key(bob_db, team_id, _device_key_id(b), kept.chain_id)
+    assert {needed, other} <= set(held.skipped_message_keys)
+
+
+def test_a_collection_that_starts_while_another_is_saving_keeps_both_keys(
+        playground_dir, minio_server_gen, monkeypatch):
+    """The second collection runs to completion while the first is about to save."""
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+    needed = _missing_iteration(failed.value)
+    team_id, _ = provisioning._team_row(b.root, b.participant_hex, TEAM)
+    kept = load_team_sender_key(provisioning.device_local_db_path(b.root, b.participant_hex), team_id)
+    bob_db = provisioning.device_local_db_path(bob.root, bob.participant_hex)
+    held = load_peer_sender_key(bob_db, team_id, _device_key_id(b), kept.chain_id)
+    other = next(i for i in sorted(kept.skipped_message_keys)
+                 if i != needed and i < held.iteration and i not in held.skipped_message_keys)
+    assert _send_recovery_keys(b, bob, kept.chain_id, [needed], "0a") == 1
+    assert _send_recovery_keys(b, bob, kept.chain_id, [other], "0b") == 1
+
+    second = {}
+    def collect_second():
+        second["added"] = _take_recovery_keys(bob, a, b, "0b")
+    thread = threading.Thread(target=collect_second)
+    save = recovery_keys.save_peer_sender_key
+    def first_save_waits_for_the_second(*args, **kwargs):
+        monkeypatch.setattr(recovery_keys, "save_peer_sender_key", save)
+        thread.start()
+        # Without a write transaction around the first collection, the second
+        # finishes here; with one, it waits for the first to commit.
+        thread.join(timeout=1)
+        save(*args, **kwargs)
+    monkeypatch.setattr(recovery_keys, "save_peer_sender_key", first_save_waits_for_the_second)
+
+    assert _take_recovery_keys(bob, a, b, "0a") == 1
+    thread.join(timeout=10)
+    assert second == {"added": 1}
     held = load_peer_sender_key(bob_db, team_id, _device_key_id(b), kept.chain_id)
     assert {needed, other} <= set(held.skipped_message_keys)
 

@@ -23,6 +23,7 @@ The request travels as a function argument; there is no channel for it yet.
 """
 
 import json
+import sqlite3
 from dataclasses import replace
 
 import anyio
@@ -202,15 +203,25 @@ def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_ke
     contents = json.loads(plaintext)
 
     db = provisioning.device_local_db_path(root, participant)
-    record = load_peer_sender_key(db, team_id, sender_device_key_id, bytes.fromhex(contents["sender_chain_id"]))
-    if record is None:
-        raise ValueError("this device doesn't hold the sender's chain yet")
-    skipped = dict(record.skipped_message_keys)
-    added = 0
-    for iteration, key_hex in contents["message_keys"].items():
-        iteration = int(iteration)
-        if iteration < record.iteration and iteration not in skipped:
-            skipped[iteration] = bytes.fromhex(key_hex)
-            added += 1
-    save_peer_sender_key(db, team_id, replace(record, skipped_message_keys=skipped))
+    # Read, merge and save in one write transaction, so another collection
+    # can't save between this one's read and its save.
+    conn = sqlite3.connect(db, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        record = load_peer_sender_key(db, team_id, sender_device_key_id, bytes.fromhex(contents["sender_chain_id"]))
+        if record is None:
+            raise ValueError("this device doesn't hold the sender's chain yet")
+        skipped = dict(record.skipped_message_keys)
+        added = 0
+        for iteration, key_hex in contents["message_keys"].items():
+            iteration = int(iteration)
+            if iteration < record.iteration and iteration not in skipped:
+                skipped[iteration] = bytes.fromhex(key_hex)
+                added += 1
+        save_peer_sender_key(db, team_id, replace(record, skipped_message_keys=skipped), connection=conn)
+        conn.execute("COMMIT")
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        conn.close()
     return added
