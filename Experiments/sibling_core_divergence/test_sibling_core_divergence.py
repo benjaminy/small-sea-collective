@@ -14,6 +14,7 @@ import shutil
 import tempfile
 
 import json
+import re
 import sqlite3
 
 import anyio
@@ -30,7 +31,7 @@ from small_sea_hub.server import app
 from small_sea_manager.git_signing import core_signed_repo
 from small_sea_manager.git_verification import core_history_verifier
 from small_sea_manager.note_to_self_sync import live_differs_from_head
-from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys
+from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys, load_team_sender_key
 from small_sea_manager.manager import (
     AsyncSmallSeaStore,
     CoreFetchRemoteError,
@@ -51,6 +52,7 @@ from invitation_snapshot import (
     resume_from_snapshot,
 )
 import prekey_artifacts
+import recovery_keys
 from refresh_publication import observe_latest, refresh_latest, rewrite_latest_link_only
 from sibling_merge import SiblingMergeRefused, merge_sibling_head
 
@@ -504,9 +506,14 @@ def _device_key_id(device):
 
 
 def _deliver_sender_keys(device):
-    """What a device's Hub watcher does: leave its sender key for each teammate device it knows."""
-    artifacts = provisioning.reconcile_runtime_state(
-        device.root, device.participant_hex, TEAM)["redistribution_artifacts"]
+    """What a device's Hub watcher does: leave its sender key for each teammate device that lacks it.
+
+    As in the Hub (server.py), each upload is recorded, so a later pass sends
+    only what is new: a new sender chain, a new device, or a new signed prekey.
+    Returns how many were sent.
+    """
+    result = provisioning.reconcile_runtime_state(device.root, device.participant_hex, TEAM)
+    artifacts = result["redistribution_artifacts"]
 
     async def upload():
         async with device.manager._hub_http() as http:
@@ -515,6 +522,15 @@ def _deliver_sender_keys(device):
             ok, _etag, msg = device.backend.upload_runtime_artifact(
                 session.token, artifact["artifact_path"], artifact["distribution_payload"].encode())
             assert ok, msg
+            provisioning.mark_redistribution_delivery(
+                device.root, device.participant_hex,
+                team_id=bytes.fromhex(result["team_id_hex"]),
+                sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
+                sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
+                target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
+                target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
+                first_iteration=artifact["first_iteration"],
+            )
 
     app.state.backend = device.backend
     anyio.run(upload)
@@ -763,7 +779,7 @@ def test_after_a_starts_it_b_and_bob_recover_each_others_chains(playground_dir, 
     bob.run("fetch_teammate_core", TEAM, alice)
     assert [r["outcome"] for r in bob.sync("integrate_core_sources", TEAM)] == ["integrated"]
     # Alice's Core gave Bob B's prekey bundle, so now his key reaches B too.
-    assert _deliver_sender_keys(bob) == 2
+    assert _deliver_sender_keys(bob) == 1  # B; A already has it
 
     # B still can't read Bob's chain: Bob published before B had his key.
     with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
@@ -774,7 +790,7 @@ def test_after_a_starts_it_b_and_bob_recover_each_others_chains(playground_dir, 
     _resume(bob, b, bob_hex, bob.main().head())
     b.run("fetch_teammate_core", TEAM, bob_hex)
     assert [r["outcome"] for r in b.sync("integrate_core_sources", TEAM)] == ["integrated"]
-    assert _deliver_sender_keys(b) == 2  # A and Bob
+    assert _deliver_sender_keys(b) == 1  # Bob; A already has it
 
     # Ordinary publications now go both ways.
     b.sync("create_invitation", TEAM, "Dana")
@@ -787,9 +803,25 @@ def test_after_a_starts_it_b_and_bob_recover_each_others_chains(playground_dir, 
 
 
 
-def _publish_prekeys(device):
+def _publish_prekeys(device, **kwargs):
     app.state.backend = device.backend
-    prekey_artifacts.publish_own_prekeys(device.manager, device.backend, TEAM)
+    return prekey_artifacts.publish_own_prekeys(device.manager, device.backend, TEAM, **kwargs)
+
+
+def test_a_late_write_of_an_older_prekey_bundle_does_not_replace_a_newer_one(playground_dir, minio_server_gen):
+    a, b = _two_devices(playground_dir, minio_server_gen())
+    app.state.backend = b.backend
+    # A slow writer reads the path, holding generation 1, and stalls.
+    stalled = prekey_artifacts.observe_own_prekeys(b.manager, b.backend, TEAM)
+    generation_1 = prekey_artifacts._own(b.manager, TEAM)[3]
+    # Meanwhile B rotates and leaves generation 2.
+    provisioning._publish_local_device_prekey_bundle(b.root, b.participant_hex, TEAM, refresh=True)
+    assert _publish_prekeys(b) == "written"
+    # The stalled write loses its condition; a fresh attempt sees the newer generation.
+    assert _publish_prekeys(b, bundle_json=generation_1, observed=stalled) == "lost"
+    assert _publish_prekeys(b, bundle_json=generation_1) == "kept"
+    app.state.backend = b.backend
+    assert prekey_artifacts.observe_own_prekeys(b.manager, b.backend, TEAM)[0] == 2
 
 
 def _take_prekeys(reader, member, device):
@@ -810,8 +842,8 @@ def test_with_prekeys_outside_core_b_and_bob_recover_without_a(playground_dir, m
     _publish_prekeys(bob)
     assert _take_prekeys(bob, a, b)
     assert _take_prekeys(b, bob, bob)
-    assert _deliver_sender_keys(bob) == 2  # A and B
-    assert _deliver_sender_keys(b) == 2  # A and Bob
+    assert _deliver_sender_keys(bob) == 1  # B; A already has it
+    assert _deliver_sender_keys(b) == 1  # Bob; A already has it
 
     # Each now holds the other's current key, but not for what was published before.
     with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
@@ -874,7 +906,7 @@ def test_an_idle_publisher_refreshes_its_head_so_a_resumed_reader_can_read_it(pl
     _publish_prekeys(bob)
     assert _take_prekeys(bob, a, b)
     assert _take_prekeys(b, bob, bob)
-    assert _deliver_sender_keys(bob) == 2  # A and B
+    assert _deliver_sender_keys(bob) == 1  # B; A already has it
 
     # B's fetch fails on Bob's earlier publication, and picks up Bob's key on the way.
     with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
@@ -901,6 +933,22 @@ def test_an_idle_publisher_refreshes_its_head_so_a_resumed_reader_can_read_it(pl
     bob.sync("create_invitation", TEAM, "Erin")
     assert bob.outcome("push_team", TEAM) == "published"
     assert b.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob.main().head()
+
+
+def test_a_refresh_under_one_devices_key_strands_a_reader_who_lacks_it(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    alice = _teammate_hex(a)
+    # A's snapshot gets Bob reading Alice's head, under A's key.
+    head = a.fetch_own_core()
+    _resume(a, bob, alice, head)
+    assert bob.run("fetch_teammate_core", TEAM, alice).current_head_sha == head
+    assert _device_key_id(b) not in _peer_sender_devices(bob)
+
+    # B refreshes that same head, for some other reader, under B's key.
+    assert _on(b, refresh_latest, b.manager, TEAM, _on(b, observe_latest, b.manager, TEAM)) == "refreshed"
+    assert bob.outcome("fetch_teammate_core", TEAM, alice) == "PeerSenderKeyUnavailableError"
 
 
 def _both_publishing(playground_dir, minio_server_gen):
@@ -1008,7 +1056,7 @@ def test_a_stale_prekey_bundle_still_works_while_b_keeps_the_retired_key(playgro
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _bob_meets_bs_old_bundle(a, b, minio)
-    assert _deliver_sender_keys(bob) == 2
+    assert _deliver_sender_keys(bob) == 1  # B; A already has it
     # B's fetch of Bob's Core receives Bob's key, sent to B's retired signed prekey.
     b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob))
     assert _device_key_id(bob) in _peer_sender_devices(b)
@@ -1021,7 +1069,7 @@ def test_a_stale_prekey_bundle_fails_once_b_has_pruned_the_retired_key(playgroun
     # Past the grace period, B deletes the retired signed prekey on its next lookup.
     with sqlite3.connect(provisioning.device_local_db_path(b.root, b.participant_hex)) as conn:
         conn.execute("UPDATE redistribution_retired_signed_prekey SET retired_at = '2000-01-01T00:00:00+00:00'")
-    assert _deliver_sender_keys(bob) == 2
+    assert _deliver_sender_keys(bob) == 1  # B; A already has it
     assert b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob)) == "PeerSenderKeyUnavailableError"
     assert _device_key_id(bob) not in _peer_sender_devices(b)
 
@@ -1029,6 +1077,140 @@ def test_a_stale_prekey_bundle_fails_once_b_has_pruned_the_retired_key(playgroun
     _publish_prekeys(b)
     assert _take_prekeys(bob, a, b)
     assert _stored_generation(bob, b) == 2
-    assert _deliver_sender_keys(bob) == 2
+    assert _deliver_sender_keys(bob) == 1  # B again, for its new signed prekey
     b.outcome("fetch_teammate_core", TEAM, _teammate_hex(bob))
     assert _device_key_id(bob) in _peer_sender_devices(b)
+
+
+
+# ---- Message keys for one reader, instead of a snapshot or a refresh (recovery_keys.py) ----
+
+def _sender_chain(device):
+    team_id, _ = provisioning._team_row(device.root, device.participant_hex, TEAM)
+    return load_team_sender_key(provisioning.device_local_db_path(device.root, device.participant_hex), team_id).chain_id
+
+
+def _send_recovery_keys(publisher, reader, chain_id, iterations):
+    app.state.backend = publisher.backend
+    return recovery_keys.publish_recovery_keys(
+        publisher.manager, publisher.backend, TEAM, _device_key_id(reader), chain_id, iterations)
+
+
+def _take_recovery_keys(reader, member, publisher):
+    app.state.backend = reader.backend
+    return recovery_keys.take_recovery_keys(
+        reader.manager, reader.backend, TEAM, _teammate_hex(member), _device_key_id(publisher))
+
+
+def _missing_iteration(error):
+    return int(re.search(r"No skipped key for iteration (\d+)", str(error)).group(1))
+
+
+def _recover(reader, member, publisher, chain_id):
+    """Fetch member's chain, asking publisher for each key a read lacks. Returns (fetch result, keys sent).
+
+    The reader would take the chain ID from the envelope it failed to read;
+    the Hub's error names only the iteration, so the test supplies the chain.
+    """
+    sent = 0
+    for _ in range(10):
+        try:
+            return reader.run("fetch_teammate_core", TEAM, _teammate_hex(member)), sent
+        except CoreFetchRemoteError as error:
+            sent += _send_recovery_keys(publisher, reader, chain_id, [_missing_iteration(error)])
+            assert _take_recovery_keys(reader, member, publisher) >= 1
+    raise AssertionError("still missing keys after ten requests")
+
+
+def test_recovery_keys_let_a_reader_past_a_siblings_earlier_link_without_republishing(
+        playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    alice = _teammate_hex(a)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, alice)
+    latest = _on(b, observe_latest, b.manager, TEAM).link
+
+    # Bob's ordinary fetch now reads Carol's link; no snapshot, and nothing shared changed.
+    result, sent = _recover(bob, a, b, _sender_chain(b))
+    assert sent >= 1
+    assert result.current_head_sha == latest.head
+    assert _on(b, observe_latest, b.manager, TEAM).link == latest
+
+    b.sync("create_invitation", TEAM, "Dana")
+    assert b.outcome("push_team", TEAM) == "published"
+    assert bob.run("fetch_teammate_core", TEAM, alice).observed_head_sha == b.main().head()
+
+
+def test_recovery_keys_unblock_a_reader_of_an_idle_publisher_without_a_refresh(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _b_and_bob_cannot_trade_keys(a, b, minio)
+    bob_hex = _teammate_hex(bob)
+    _publish_prekeys(b)
+    _publish_prekeys(bob)
+    assert _take_prekeys(bob, a, b)
+    assert _take_prekeys(b, bob, bob)
+    assert _deliver_sender_keys(bob) == 1  # B; A already has it
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        b.run("fetch_teammate_core", TEAM, bob_hex)
+    bob_latest = _on(bob, observe_latest, bob.manager, TEAM).link
+
+    # Bob publishes nothing; he only gives B the keys for what he already published.
+    result, sent = _recover(b, bob, bob, _sender_chain(bob))
+    assert sent >= 1
+    assert result.current_head_sha == bob_latest.head
+    assert _on(bob, observe_latest, bob.manager, TEAM).link == bob_latest
+    # A, who could read Bob's chain all along, still can.
+    assert a.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob_latest.head
+
+
+def test_an_altered_recovery_artifact_is_refused(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+    assert _send_recovery_keys(b, bob, _sender_chain(b), [_missing_iteration(failed.value)]) == 1
+    # Someone who can write to the berth swaps in another device's name.
+    token = recovery_keys._session_token(b.manager, TEAM)
+    path = recovery_keys._path(_device_key_id(bob), _device_key_id(b))
+    ok, data, _etag = b.backend.download_runtime_artifact_from_cloud(token, path)
+    assert ok
+    altered = provisioning._untokenize(data.decode())
+    altered["target_device_key_id"] = _device_key_id(a).hex()
+    assert b.backend.upload_runtime_artifact(token, path, provisioning._tokenize(altered).encode())[0]
+    with pytest.raises(ValueError, match="not from a device of this member"):
+        _take_recovery_keys(bob, a, b)
+
+
+def test_recovery_keys_reach_a_chain_the_device_has_rotated_away_from(playground_dir, minio_server_gen):
+    """After a rotation the sender record holds only the new chain; the old chain's receiver record remains."""
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    alice = _teammate_hex(a)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+        bob.run("fetch_teammate_core", TEAM, alice)
+    latest = _on(b, observe_latest, b.manager, TEAM).link
+    old_chain = _sender_chain(b)
+
+    provisioning.rotate_team_sender_key(b.root, b.participant_hex, TEAM)
+    assert _sender_chain(b) != old_chain
+    result, sent = _recover(bob, a, b, old_chain)
+    assert sent >= 1
+    assert result.current_head_sha == latest.head
+
+
+def test_recovery_keys_are_only_those_asked_for_and_none_past_the_current_position(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+    needed = _missing_iteration(failed.value)
+    team_id, _ = provisioning._team_row(b.root, b.participant_hex, TEAM)
+    position = load_team_sender_key(provisioning.device_local_db_path(b.root, b.participant_hex), team_id).iteration
+    # One key asked for, one sent; the position B hasn't encrypted at yet is refused.
+    assert _send_recovery_keys(b, bob, _sender_chain(b), [needed, position, position + 5]) == 1

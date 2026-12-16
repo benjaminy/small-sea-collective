@@ -22,6 +22,16 @@ A reviewer agreed with most of this and changed four things; I agree with all fo
 
 Identical berth IDs don't make storage allocations or roles identical; those keep their own conflict rules.
 
+## Decisions, December 13, 2026
+
+Later experiment rounds (see the experiment's README) raised four more questions; the owner accepted a reviewer's answers:
+
+- A reader's request, not handing out a sender key, triggers any republication of a shared head.
+- Public, signed prekey bundles are acceptable during R&D, served through the Hub; cross-berth correlation through the team ID is a known limitation, to review with the whole protocol's metadata before production.
+- Prekey bundles are written conditionally and compared by generation.
+- A newcomer receives the team's retained shared history, including Core's (`architecture.md`: "Joining grants access to whatever the team currently shares").
+- A resend of a sender key carries the message keys from where the first distribution to that target started, so the target loses nothing the overwritten one gave it and gains nothing more.
+
 ## The problem
 
 Each member has one Core berth per team, and every one of the member's devices publishes to it.

@@ -228,6 +228,16 @@ As in an ordinary publication, it writes the bundle and the archived link first 
 After Bob refreshed, B's ordinary fetch pinned Bob's head, which hadn't changed, and B read Bob's next ordinary publication.
 The tests trigger the refresh by hand, when a reader needs it; nothing triggers it when a key is given out, which would have every device republish whenever someone is admitted.
 
+**A refresh for one reader can strand another (found in review, now a test).**
+A's snapshot got Bob reading Alice's head, under A's key; Bob didn't hold B's key.
+B then refreshed that same head under B's key, and Bob's next fetch failed with `PeerSenderKeyUnavailableError`.
+So losing a refresh race isn't harmless because the winner used "a current key": current for whom depends on the reader.
+The seventh round tries recovery that leaves shared objects alone.
+
+**A refresh skips checks an ordinary publication makes.**
+`observe_latest` decodes the latest link and keeps its etag, but doesn't compare it with the archived copy, validate the bundle, fetch missing history, check signatures, or guard against an older Cod Sync version.
+A reviewer had a sibling that hadn't fetched the latest head refresh it; it failed with `RepoError` while building the bundle.
+
 **Races: no refresh rolls back a publication.**
 - *A refresh overtaken by a real publication:* B read the latest link, A published a new head, and B's refresh lost its conditional write; the berth kept A's head.
 - *Two refreshes of one head:* both read the same link; B's refresh won and A's lost.
@@ -268,11 +278,117 @@ Which of this Small Sea means to expose, and to whom (the provider; anyone who c
 B rotated its prekeys to generation 2 and left the new bundle; a late write then put generation 1 back at the path, and Bob, meeting B for the first time, stored generation 1.
 - While B still kept the retired signed prekey (30 days after rotation, today), B received the key Bob sent against it.
 - Once B had pruned it, B could not open Bob's key, and the fetch stayed `PeerSenderKeyUnavailableError`.
-  Bob recovered only after B left generation 2 again and Bob took it; his stored generation then rose to 2, and his next key reached B.
 
-So a late write can leave a pruned bundle where every new contact will find it, until B next rotates or republishes.
-`publish_own_prekeys` writes unconditionally; a write conditional on what it last saw would stop the late write.
-I didn't build that, following the reviewer's advice to establish the consequences first.
+I first reported that Bob recovered once he took generation 2.
+That came from a shortcut in the tests' stand-in for the Hub watcher: it uploaded distributions without recording them, as the real Hub does.
+A reviewer ran the Hub's own steps: Bob's first delivery was recorded, so after he took generation 2 his next pass sent nothing, and B stayed unable to read him.
+The seventh round fixes both the stand-in and the Hub.
+
+## Seventh round: deliveries that track prekeys, and keys for one reader (December 13, 2026)
+
+**The tests' watcher now records deliveries as the Hub does.**
+After each upload it records the delivery (`mark_redistribution_delivery`, called from the Hub's `server.py`), so a later pass sends only what is new.
+
+**The Manager now resends a sender key after the target rotates its signed prekey.**
+A delivery record named the sender, its chain, and the target device, but not the target's signed prekey the delivery was encrypted to.
+So once the target rotated and pruned that prekey, nothing would send again.
+The record now names that signed prekey too, and `reconcile_runtime_state` counts a delivery as done only while the target's current verified bundle still publishes it.
+The device-local schema moved from version 20 to 21; the migration drops and recreates the delivery table, which only means each current key is sent once more.
+A Manager micro test covers a target that rotates; the experiment's pruned-prekey test, run against the Manager without the fix, fails as the reviewer saw (no second delivery), and passes with it.
+
+**Prekey bundles are now written conditionally.**
+`publish_own_prekeys` reads the bundle at its path first, keeps it if it holds the same or a newer generation (checked against the device's own key, so a forged high generation counts as none), and otherwise writes conditional on the etag it read.
+A write that stalled after reading, while B rotated and wrote generation 2, lost its condition; trying again found generation 2 and kept it.
+Making the write unconditional fails that test.
+The earlier stale-prekey tests still make their late write by hand, unconditionally, to show what it would cost.
+
+**What a device keeps of its own past keys.**
+The sender-key ratchet throws a chain key away as it moves on, so a device can't hand out its chain from an earlier position.
+But when a device's Hub encrypts an upload, it also keeps that iteration's message key in the device's own sender-key record (`prepare_encrypted_upload` in the Hub's `crypto.py`), so readers can be given them later.
+So a device still holds the message key of every link it published on its current chain; keys from its earlier chains are not in that record.
+(The eighth round found them in another record.)
+
+**Message keys for one reader (`recovery_keys.py`).**
+The device sends one reader every message key it keeps, in an artifact addressed to that reader alone: encrypted over X3DH to the reader's current signed prekey, as a sender-key distribution is, and signed with the device's team key.
+The reader checks that a device of the member it expects signed it, decrypts it, and adds the keys it lacks to its record of that chain.
+Sending every key, not just the ones asked for, follows `architecture.md`: "Joining grants access to whatever the team currently shares, including history retained as part of an application's data model."
+- *The reviewer's order:* B published while Bob was invited, and Bob's fetch failed (`No skipped key`).
+  B sent Bob its keys; Bob's ordinary fetch then read Carol's link and pinned the berth's head, with no snapshot, and the berth's latest link was the same link as before.
+  B's next publication read as usual.
+- *An idle publisher:* B, holding Bob's key only from after Bob's last publication, couldn't read him.
+  Bob published nothing and sent B his keys; B's ordinary fetch then pinned Bob's head, Bob's latest link was unchanged, and A still read Bob's chain.
+- *An altered artifact* naming a different target is refused.
+
+| Recovery | Changes what others read | Needs the reader to hold | Strands a reader without the helper's key |
+|---|---|---|---|
+| Resume snapshot | no, but the reader still has to read the latest link | a commit it shares with the helper | no |
+| Refresh | yes: the berth's latest link and bundle | the refresher's key | yes (tested) |
+| Message keys for one reader | no | the sender's current chain, and a current signed prekey | no: nothing shared changes |
+
+In these runs, message keys did what a snapshot plus a refresh did, without touching the berth.
+They don't help a reader that lacks the sender's current chain altogether, or links from the sender's earlier chains (but see the eighth round).
+
+**Decisions (December 13, 2026).**
+The owner accepted four of the reviewer's recommendations:
+- A reader's request, not handing out a key, triggers any republication of a shared head.
+- Public, signed prekey bundles are acceptable during R&D, served through the Hub; correlation across berths through the team ID and the membership graph are known limitations, and the metadata of the whole publication and redistribution protocol gets reviewed before production.
+- Prekey bundles are written conditionally and compared by generation.
+- A newcomer receives the team's retained shared history, including Core's, per `architecture.md`; admission sets no cutoff.
+
+## Eighth round: resends that keep earlier access, and keys asked for (December 13, 2026)
+
+A reviewer found two regressions in the seventh round's Manager fix, and a record the experiment had missed.
+
+**A resend could make readable links unreadable.**
+A resend is built from the sender's current position and overwrites the earlier distribution at the same path.
+If the target hadn't collected the earlier one yet, it lost the links published in between: `No skipped key for iteration 2 (current iteration: 3)` in the reviewer's run.
+The delivery record now also stores `first_iteration`, where the first distribution of that chain to that target started, and a resend carries the message keys the sender kept from there on.
+The target gets exactly what the overwritten distribution gave it, no more.
+A Manager micro test takes the reviewer's order (deliver, publish, the target rotates, resend, the target collects only the resend); without the carried keys it fails with `No skipped key for iteration 0`.
+Device-local schema 22 adds the column; records from schema 21 are kept with `first_iteration` unknown, and a resend for them carries no earlier keys.
+
+**The upgrade to schema 21 dropped pending identity joins.**
+It reused an older step that drops the pending-join table on every upgrade.
+That table last changed in version 20, so only older versions drop it now; a micro test upgrades a version 20 database with a pending join and keeps it.
+
+**A device's own receiver record outlives a rotation.**
+Whenever a device starts a chain, it also installs a receiver record for it, so it can read its own publications; a rotation leaves that record in place.
+Whether it still holds the chain's start depends on what the device has read since.
+After A published three times through the Hub, its receiver record had moved along with its sender record (both at iteration 12, with keys kept for 0–11), because the device reads its own uploads.
+After B rotated in the test below, its old chain's receiver record was behind the iteration Bob needed, so B derived that key from the record's chain key.
+Either way, the record can supply every iteration of that chain, unless something removes kept keys; this round tested only the derived case.
+
+**Message keys, asked for (`recovery_keys.py`).**
+The reader now names the chain and the iterations its failed read lacked, and the device sends only those.
+On its current chain the device sends nothing at or past its sender position, since nothing was encrypted there.
+On an earlier chain it uses that chain's receiver record and derives at most 1000 iterations past it, since it no longer knows where the chain ended.
+- *The two earlier cases* (the reviewer's order, and an idle publisher) recover as before, one requested key at a time.
+- *A rotated chain:* B published while Bob was invited, then rotated its sender key; Bob asked B for the old chain's keys and read Alice's chain.
+  Answering from the sender record alone sends nothing and fails.
+- *One key asked for, one sent*, alongside a request for B's current position and beyond, which are refused.
+
+The chain ID comes from the test: the Hub's error names only the iteration, though the reader would find the chain in the envelope it failed to read.
+There is still no channel for the request.
+
+**What the kept keys cover.**
+The device keeps a key for every upload its Hub encrypted, and each publication encrypts several objects (A's chain moved 12 iterations over setup and three publications).
+Some of those uploads never become part of the published history: a bundle and link whose latest-link write lost its race, for instance.
+The device has no record of which iteration went to which object, so it can't tell those apart.
+Asking for keys limits what a reader gets to what its reads needed, but nothing stops a reader from asking for an abandoned upload's iteration.
+This round did not measure how many such iterations a chain accumulates.
+
+**Errors the prekey experiment lumps together.**
+`prekey_artifacts.py` treats every failed download as "nothing there" and every failed upload as a lost race.
+That shows the intended behavior under concurrency, but not a provider outage, a failed authentication, or an upload whose outcome is unknown.
+A Hub version has to tell those apart.
+
+| Missing | Recovery |
+|---|---|
+| Joining the team | Invitation snapshot |
+| Earlier iterations of a chain the reader holds, current or rotated | Message keys, asked for |
+| The sender's chain altogether | An authenticated distribution first |
+| History objects, or the publisher is gone while a sibling holds the Git history | Resume snapshot |
+| The latest link or bundle, with no device able to give its keys | Explicit repair of the publication (refresh is a research fallback) |
 
 ## Open questions
 
@@ -280,17 +396,17 @@ I didn't build that, following the reviewer's advice to establish the consequenc
 - Should a revocation and a finalization made concurrently by one member's devices end `finalized`, or go to the person?
 - How does a reader ask for a resume snapshot, and how does it learn one is waiting?
   The tests pass the offered commits and call the publisher directly.
-- What triggers a refresh, and who asks for it? The tests call it by hand.
-- Should prekey bundles live outside Core for good, and should the Hub serve them?
-- Which metadata should berths expose, and to whom? Both the sender-key artifacts and a public prekey bundle carry the team ID.
-- Should prekey bundles be written conditionally, so that a late write can't restore an older generation?
-- Does joining a team entitle a newcomer to Core's history?
-  The first snapshot is a full Git history, including versions of records no longer in the current database; a resume snapshot carries only commits after a base the reader already holds.
+- Is a refresh still needed once readers can be sent message keys, and if so, how does a reader ask for it?
+- How does a reader ask for message keys, and from which device, when the device that published the link it can't read is offline?
+- Should a device send keys for iterations it can't tie to a published object?
+- A Hub endpoint for prekey bundles, and whether they should also stay in Core.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
 ## Not tested
 
-- A running Hub's watcher delivering sender keys between the devices or to Bob; the tests do its work by hand.
+- A running Hub's watcher delivering sender keys between the devices or to Bob; the tests do its work by hand, now recording deliveries as the Hub does.
+- Message keys for a rotated chain whose receiver record the device had already read past.
+- A resend for a target whose first distribution was uploaded but never recorded (the Hub stopped in between); it starts at the current position.
 - Whether a teammate who isn't Alice or Bob hits the same unreadable link in their own chain.
 - A resume snapshot containing a commit signed by a team device of someone other than Alice.
   The verifier accepts any team device, as it does for every teammate chain; nothing checks that the commits are Alice's.

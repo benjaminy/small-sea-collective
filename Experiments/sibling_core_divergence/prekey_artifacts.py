@@ -31,8 +31,9 @@ def _session_token(manager, team_name):
     return anyio.run(open_session)
 
 
-def publish_own_prekeys(manager, backend, team_name):
-    """Leave this device's signed prekey bundle, as its Core holds it, in its member's berth."""
+def _own(manager, team_name):
+    """(team ID, this device's key ID, its public key, its current bundle JSON)."""
+    team_id, _ = provisioning._team_row(manager.root_dir, manager.participant_hex, team_name)
     _private, public = provisioning.get_current_team_device_key(
         manager.root_dir, manager.participant_hex, team_name)
     device_key_id = key_id_from_public(public)
@@ -45,9 +46,47 @@ def publish_own_prekeys(manager, backend, team_name):
                 (device_key_id,)).fetchone()
     finally:
         engine.dispose()
-    ok, _etag, msg = backend.upload_runtime_artifact(
-        _session_token(manager, team_name), _path(device_key_id), bundle_json.encode())
-    assert ok, msg
+    return team_id, device_key_id, public, bundle_json
+
+
+def observe_own_prekeys(manager, backend, team_name):
+    """(generation, etag) of the bundle at this device's path; (0, "*") if there is none.
+
+    A bundle that doesn't verify against this device's key counts as generation
+    0, so a forged high generation can't stop the device from writing.
+    """
+    team_id, device_key_id, public, _bundle_json = _own(manager, team_name)
+    ok, data, etag = backend.download_runtime_artifact_from_cloud(
+        _session_token(manager, team_name), _path(device_key_id))
+    if not ok:
+        return 0, "*"
+    try:
+        _bundle, generation = provisioning._verified_device_prekey_bundle(
+            data.decode(), device_key_id, team_id=team_id, trusted_public_key=public)
+    except (UnicodeDecodeError, ValueError):
+        generation = 0
+    return generation, etag
+
+
+def publish_own_prekeys(manager, backend, team_name, *, bundle_json=None, observed=None):
+    """Leave this device's signed prekey bundle in its member's berth, unless a newer one is there.
+
+    Returns "written", "kept" (the path already holds this generation or a
+    newer one), or "lost" (the path changed since it was observed). bundle_json
+    defaults to the bundle in this device's Core; observed defaults to a fresh
+    observe_own_prekeys. The tests pass both to stage a late write.
+    """
+    team_id, device_key_id, public, current_json = _own(manager, team_name)
+    bundle_json = bundle_json or current_json
+    _bundle, generation = provisioning._verified_device_prekey_bundle(
+        bundle_json, device_key_id, team_id=team_id, trusted_public_key=public)
+    stored_generation, etag = observed or observe_own_prekeys(manager, backend, team_name)
+    if stored_generation >= generation:
+        return "kept"
+    ok, _etag, _msg = backend.upload_runtime_artifact(
+        _session_token(manager, team_name), _path(device_key_id), bundle_json.encode(),
+        expected_etag=etag)
+    return "written" if ok else "lost"
 
 
 def take_teammate_prekeys(manager, backend, team_name, teammate_id_hex, device_key_id) -> bool:
