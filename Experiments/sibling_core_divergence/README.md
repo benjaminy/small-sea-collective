@@ -346,6 +346,7 @@ The delivery record now also stores `first_iteration`, where the first distribut
 The target gets exactly what the overwritten distribution gave it, no more.
 A Manager micro test takes the reviewer's order (deliver, publish, the target rotates, resend, the target collects only the resend); without the carried keys it fails with `No skipped key for iteration 0`.
 Device-local schema 22 adds the column; records from schema 21 are kept with `first_iteration` unknown, and a resend for them carries no earlier keys.
+(The ninth round moves the start out of the delivery record.)
 
 **The upgrade to schema 21 dropped pending identity joins.**
 It reused an older step that drops the pending-join table on every upgrade.
@@ -356,7 +357,8 @@ Whenever a device starts a chain, it also installs a receiver record for it, so 
 Whether it still holds the chain's start depends on what the device has read since.
 After A published three times through the Hub, its receiver record had moved along with its sender record (both at iteration 12, with keys kept for 0–11), because the device reads its own uploads.
 After B rotated in the test below, its old chain's receiver record was behind the iteration Bob needed, so B derived that key from the record's chain key.
-Either way, the record can supply every iteration of that chain, unless something removes kept keys; this round tested only the derived case.
+Either way, the record can supply the chain's earlier iterations, unless something removes kept keys; this round tested only the derived case.
+Deriving is capped (see below), so a long unread stretch of a rotated chain is out of reach.
 
 **Message keys, asked for (`recovery_keys.py`).**
 The reader now names the chain and the iterations its failed read lacked, and the device sends only those.
@@ -390,6 +392,39 @@ A Hub version has to tell those apart.
 | History objects, or the publisher is gone while a sibling holds the Git history | Resume snapshot |
 | The latest link or bundle, with no device able to give its keys | Explicit repair of the publication (refresh is a research fallback) |
 
+## Ninth round: a start that outlives a lost record, and checks before Core changes (December 16, 2026)
+
+A reviewer found that the eighth round's fix still failed in three orders, all with `No skipped key for iteration 0 (current iteration: 1)`.
+
+**A resend lost earlier access if the first delivery was never recorded.**
+The Hub uploads a distribution and only then records the delivery, so a Hub that stops in between, or an upload reported as failed that did reach storage, leaves a distribution in the berth and no record of where it started.
+The start now has a table of its own (`redistribution_start`), written by the Manager when it builds the first distribution to a target, before anything is uploaded; a retry or a resend reads it back.
+The delivery record again means only that an upload succeeded.
+The resend micro test now runs twice: once as before, and once with the first delivery never recorded; recording no start makes both fail.
+Device-local schema 23 moves schema 22's known starts into the new table and drops the column.
+
+Two orders still fail, and stay that way:
+- *A database upgraded from schema 20:* its delivery records are dropped, so each sender key is sent again from the chain's current position.
+- *A database upgraded from schema 21, whose target then rotates:* its records are kept, but where they started is unknown.
+
+Both affect only research workspaces that already existed; message keys (`recovery_keys.py`) can recover a reader by hand.
+
+**A malformed distribution could change Core and then be refused.**
+The receiver checked the carried message keys after accepting a device introduction, which writes Constitution events to Core, and assumed the keys arrived as an object; a list raised `AttributeError`, which the Manager's receive path doesn't catch.
+Everything decrypted is now checked before the introduction: the contents, the carried keys (an object, digit-string iterations below the distribution's own, 32-byte keys), and the Constitution events (a list of strings).
+Micro tests send Alice a correctly signed introduction with each kind of malformed contents; each is refused with Alice's Core unchanged, and each fails against the eighth round's code.
+
+**Two answers to one reader overwrote each other.**
+A recovery artifact's path named only the reader and the sender, so a second answer replaced a first the reader hadn't collected.
+Each request now carries an ID the reader chooses, and the path, the signed body and the associated data include it.
+B answered two of Bob's requests before Bob collected either, and Bob got both keys; with the ID left out of the path, collecting the first finds the second and is refused.
+
+**A sender that rotates before the reader collects strands the old chain.**
+B delivered its sender key to Bob, then rotated and delivered the new chain to the same path before Bob collected the first.
+Bob's fetch of Alice's chain needed B's old chain and failed (`PeerSenderKeyUnavailableError`); Bob held neither chain, because the Manager takes a waiting distribution only if it is for the chain the read needs.
+Message keys can't help: there is no chain to add them to.
+So this case needs the old chain itself: a distribution of it, from the receiver record B keeps, or a resume snapshot.
+
 ## Open questions
 
 - Deterministic app and berth IDs, and keeping both endorsements, are the reviewer's decisions; both are Manager schema changes this round did not make.
@@ -399,6 +434,7 @@ A Hub version has to tell those apart.
 - Is a refresh still needed once readers can be sent message keys, and if so, how does a reader ask for it?
 - How does a reader ask for message keys, and from which device, when the device that published the link it can't read is offline?
 - Should a device send keys for iterations it can't tie to a published object?
+- How does a reader get a sender's earlier chain once a newer chain's distribution has replaced it?
 - A Hub endpoint for prekey bundles, and whether they should also stay in Core.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
@@ -406,7 +442,6 @@ A Hub version has to tell those apart.
 
 - A running Hub's watcher delivering sender keys between the devices or to Bob; the tests do its work by hand, now recording deliveries as the Hub does.
 - Message keys for a rotated chain whose receiver record the device had already read past.
-- A resend for a target whose first distribution was uploaded but never recorded (the Hub stopped in between); it starts at the current position.
 - Whether a teammate who isn't Alice or Bob hits the same unreadable link in their own chain.
 - A resume snapshot containing a commit signed by a team device of someone other than Alice.
   The verifier accepts any team device, as it does for every teammate chain; nothing checks that the commits are Alice's.

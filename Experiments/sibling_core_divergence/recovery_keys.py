@@ -17,6 +17,8 @@ signed prekey, as a sender-key distribution is, and signed by the device's
 team key. The reader adds them to its record of that chain. Nothing shared is
 republished, so no other reader is affected.
 
+Each request has an ID the reader chooses, and each answer its own artifact,
+so a device can answer several requests before the reader collects any.
 The request travels as a function argument; there is no channel for it yet.
 """
 
@@ -35,8 +37,9 @@ from small_sea_note_to_self.sender_keys import (
 from wrasse_trust.keys import key_id_from_public
 
 
-def _path(target_device_key_id, sender_device_key_id):
-    return f"recovery-{target_device_key_id.hex()}-{sender_device_key_id.hex()}.json"
+def _path(target_device_key_id, sender_device_key_id, request_id):
+    """One artifact per request, so answering a second request doesn't overwrite the first."""
+    return f"recovery-{target_device_key_id.hex()}-{sender_device_key_id.hex()}-{request_id}.json"
 
 
 def _session_token(manager, team_name):
@@ -46,9 +49,10 @@ def _session_token(manager, team_name):
     return anyio.run(open_session)
 
 
-def _associated_data(team_id, sender_device_key_id, target_device_key_id):
+def _associated_data(team_id, sender_device_key_id, target_device_key_id, request_id):
     return provisioning._json_bytes({
         "purpose": "recovery-message-keys",
+        "request_id": request_id,
         "team_id": team_id.hex(),
         "sender_device_key_id": sender_device_key_id.hex(),
         "target_device_key_id": target_device_key_id.hex(),
@@ -88,8 +92,14 @@ def _own_message_keys(db, team_id, sender_device_key_id, chain_id, iterations):
     return keys
 
 
-def publish_recovery_keys(manager, backend, team_name, target_device_key_id, chain_id, iterations) -> int:
-    """Leave the target device the requested keys of one of this device's chains. Returns how many."""
+def publish_recovery_keys(
+        manager, backend, team_name, target_device_key_id, chain_id, iterations, request_id) -> int:
+    """Leave the target device the requested keys of one of this device's chains. Returns how many.
+
+    request_id is the reader's name for its request; it becomes part of a path, so only hex digits.
+    """
+    if not request_id or set(request_id) - set("0123456789abcdef"):
+        raise ValueError("request ID must be lowercase hex")
     root, participant = manager.root_dir, manager.participant_hex
     team_id, _ = provisioning._team_row(root, participant, team_name)
     private_key, public_key = provisioning.get_current_team_device_key(root, participant, team_name)
@@ -121,24 +131,25 @@ def publish_recovery_keys(manager, backend, team_name, target_device_key_id, cha
     ratchet = provisioning.initialize_as_sender(x3dh.shared_secret, x3dh.signed_prekey_public)
     _ratchet, message = provisioning.ratchet_encrypt(
         ratchet, plaintext,
-        associated_data=_associated_data(team_id, sender_device_key_id, target_device_key_id))
+        associated_data=_associated_data(team_id, sender_device_key_id, target_device_key_id, request_id))
     body = {
         "team_id": team_id.hex(),
         "sender_device_key_id": sender_device_key_id.hex(),
         "target_device_key_id": target_device_key_id.hex(),
+        "request_id": request_id,
         "signed_prekey_id": bundle.signed_prekey.prekey_id.hex(),
         "x3dh_initial_message": provisioning._serialize_x3dh_initial_message(x3dh.initial_message),
         "ratchet_message": provisioning._serialize_encrypted_message(message),
     }
     signed = {**body, "signature": provisioning._sign_bytes(private_key, provisioning._json_bytes(body)).hex()}
     ok, _etag, msg = backend.upload_runtime_artifact(
-        _session_token(manager, team_name), _path(target_device_key_id, sender_device_key_id),
+        _session_token(manager, team_name), _path(target_device_key_id, sender_device_key_id, request_id),
         provisioning._tokenize(signed).encode())
     assert ok, msg
     return len(message_keys)
 
 
-def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_key_id) -> int:
+def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_key_id, request_id) -> int:
     """Read the keys a device of member_hex left for this device. Returns how many were added.
 
     The sender must be a device of that member in this device's anchored view,
@@ -149,7 +160,7 @@ def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_ke
     _private, own_public = provisioning.get_current_team_device_key(root, participant, team_name)
     own_device_key_id = key_id_from_public(own_public)
     ok, data, _etag = backend.download_runtime_artifact_from_peer(
-        _session_token(manager, team_name), member_hex, _path(own_device_key_id, sender_device_key_id))
+        _session_token(manager, team_name), member_hex, _path(own_device_key_id, sender_device_key_id, request_id))
     if not ok:
         return 0
     signed = provisioning._untokenize(data.decode())
@@ -166,6 +177,7 @@ def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_ke
             or body["team_id"] != team_id.hex()
             or body["sender_device_key_id"] != sender_device_key_id.hex()
             or body["target_device_key_id"] != own_device_key_id.hex()
+            or body["request_id"] != request_id
             or not provisioning._verify_signature(
                 sender_public, provisioning._json_bytes(body), bytes.fromhex(signed["signature"]))):
         raise ValueError("recovery artifact is not from a device of this member, for this device")
@@ -186,7 +198,7 @@ def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_ke
     _ratchet, plaintext = provisioning.ratchet_decrypt(
         provisioning.initialize_as_receiver(shared, pair),
         provisioning._deserialize_encrypted_message(body["ratchet_message"]),
-        associated_data=_associated_data(team_id, sender_device_key_id, own_device_key_id))
+        associated_data=_associated_data(team_id, sender_device_key_id, own_device_key_id, request_id))
     contents = json.loads(plaintext)
 
     db = provisioning.device_local_db_path(root, participant)

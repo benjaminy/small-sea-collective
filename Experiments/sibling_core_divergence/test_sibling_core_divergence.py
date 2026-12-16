@@ -12,6 +12,7 @@ import contextlib
 import pathlib
 import shutil
 import tempfile
+import uuid
 
 import json
 import re
@@ -31,10 +32,11 @@ from small_sea_hub.server import app
 from small_sea_manager.git_signing import core_signed_repo
 from small_sea_manager.git_verification import core_history_verifier
 from small_sea_manager.note_to_self_sync import live_differs_from_head
-from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys, load_team_sender_key
+from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys, load_peer_sender_key, load_team_sender_key
 from small_sea_manager.manager import (
     AsyncSmallSeaStore,
     CoreFetchRemoteError,
+    PeerSenderKeyUnavailableError,
     TeamManager,
     _AsyncCodSync,
     _AsyncRepo,
@@ -529,7 +531,6 @@ def _deliver_sender_keys(device):
                 sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
                 target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
                 target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
-                first_iteration=artifact["first_iteration"],
             )
 
     app.state.backend = device.backend
@@ -1090,16 +1091,16 @@ def _sender_chain(device):
     return load_team_sender_key(provisioning.device_local_db_path(device.root, device.participant_hex), team_id).chain_id
 
 
-def _send_recovery_keys(publisher, reader, chain_id, iterations):
+def _send_recovery_keys(publisher, reader, chain_id, iterations, request_id="01"):
     app.state.backend = publisher.backend
     return recovery_keys.publish_recovery_keys(
-        publisher.manager, publisher.backend, TEAM, _device_key_id(reader), chain_id, iterations)
+        publisher.manager, publisher.backend, TEAM, _device_key_id(reader), chain_id, iterations, request_id)
 
 
-def _take_recovery_keys(reader, member, publisher):
+def _take_recovery_keys(reader, member, publisher, request_id="01"):
     app.state.backend = reader.backend
     return recovery_keys.take_recovery_keys(
-        reader.manager, reader.backend, TEAM, _teammate_hex(member), _device_key_id(publisher))
+        reader.manager, reader.backend, TEAM, _teammate_hex(member), _device_key_id(publisher), request_id)
 
 
 def _missing_iteration(error):
@@ -1117,8 +1118,9 @@ def _recover(reader, member, publisher, chain_id):
         try:
             return reader.run("fetch_teammate_core", TEAM, _teammate_hex(member)), sent
         except CoreFetchRemoteError as error:
-            sent += _send_recovery_keys(publisher, reader, chain_id, [_missing_iteration(error)])
-            assert _take_recovery_keys(reader, member, publisher) >= 1
+            request_id = uuid.uuid4().hex
+            sent += _send_recovery_keys(publisher, reader, chain_id, [_missing_iteration(error)], request_id)
+            assert _take_recovery_keys(reader, member, publisher, request_id) >= 1
     raise AssertionError("still missing keys after ten requests")
 
 
@@ -1175,7 +1177,7 @@ def test_an_altered_recovery_artifact_is_refused(playground_dir, minio_server_ge
     assert _send_recovery_keys(b, bob, _sender_chain(b), [_missing_iteration(failed.value)]) == 1
     # Someone who can write to the berth swaps in another device's name.
     token = recovery_keys._session_token(b.manager, TEAM)
-    path = recovery_keys._path(_device_key_id(bob), _device_key_id(b))
+    path = recovery_keys._path(_device_key_id(bob), _device_key_id(b), "01")
     ok, data, _etag = b.backend.download_runtime_artifact_from_cloud(token, path)
     assert ok
     altered = provisioning._untokenize(data.decode())
@@ -1214,3 +1216,48 @@ def test_recovery_keys_are_only_those_asked_for_and_none_past_the_current_positi
     position = load_team_sender_key(provisioning.device_local_db_path(b.root, b.participant_hex), team_id).iteration
     # One key asked for, one sent; the position B hasn't encrypted at yet is refused.
     assert _send_recovery_keys(b, bob, _sender_chain(b), [needed, position, position + 5]) == 1
+
+
+def test_two_recovery_requests_answered_before_either_is_collected_both_arrive(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+    needed = _missing_iteration(failed.value)
+    team_id, _ = provisioning._team_row(b.root, b.participant_hex, TEAM)
+    kept = load_team_sender_key(provisioning.device_local_db_path(b.root, b.participant_hex), team_id)
+    bob_db = provisioning.device_local_db_path(bob.root, bob.participant_hex)
+    held = load_peer_sender_key(bob_db, team_id, _device_key_id(b), kept.chain_id)
+    # Another iteration B kept and Bob lacks, standing in for a second unreadable object.
+    other = next(i for i in sorted(kept.skipped_message_keys)
+                 if i != needed and i < held.iteration and i not in held.skipped_message_keys)
+
+    assert _send_recovery_keys(b, bob, kept.chain_id, [needed], "0a") == 1
+    assert _send_recovery_keys(b, bob, kept.chain_id, [other], "0b") == 1
+    assert _take_recovery_keys(bob, a, b, "0a") == 1
+    assert _take_recovery_keys(bob, a, b, "0b") == 1
+    held = load_peer_sender_key(bob_db, team_id, _device_key_id(b), kept.chain_id)
+    assert {needed, other} <= set(held.skipped_message_keys)
+
+
+def test_a_sender_that_rotates_before_the_reader_collects_strands_the_old_chain(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    old_chain = _sender_chain(b)
+    # Bob hasn't collected B's distribution when B rotates; the new chain's
+    # distribution goes to the same path.
+    provisioning.rotate_team_sender_key(b.root, b.participant_hex, TEAM)
+    assert _deliver_sender_keys(b) == 2
+    with pytest.raises(PeerSenderKeyUnavailableError, match=old_chain.hex()):
+        bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
+    # The new chain's distribution is waiting, but the fetch asked for the old one.
+    team_id, _ = provisioning._team_row(bob.root, bob.participant_hex, TEAM)
+    bob_db = provisioning.device_local_db_path(bob.root, bob.participant_hex)
+    assert load_peer_sender_key(bob_db, team_id, _device_key_id(b), old_chain) is None
+    assert load_peer_sender_key(bob_db, team_id, _device_key_id(b), _sender_chain(b)) is None
+    # Message keys need a chain to add to.
+    assert _send_recovery_keys(b, bob, old_chain, [0]) == 1
+    with pytest.raises(ValueError, match="doesn't hold the sender's chain"):
+        _take_recovery_keys(bob, a, b)
