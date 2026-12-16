@@ -245,3 +245,37 @@ def test_a_failed_read_without_a_hint_fetches_nothing(playground_dir, monkeypatc
 
     assert anyio.run(manager._receive_hinted_distribution, "ProjectX", bob.hex(), _hint(None, None)) is False
     assert hub.requests == []
+
+
+_MALFORMED = {
+    "message keys in a list": lambda c: {**c, "message_keys": []},
+    "a short message key": lambda c: {**c, "message_keys": {"0": "ab"}},
+    "a key at the distribution's own iteration": lambda c: {
+        **c, "message_keys": {str(c["distribution"]["iteration"]): "00" * 32}},
+    "a negative iteration": lambda c: {**c, "message_keys": {"-1": "00" * 32}},
+    "events that are not a list": lambda c: {**c, "constitution_events": "events"},
+}
+
+
+@pytest.mark.usefixtures("note_to_self_passthrough")
+@pytest.mark.parametrize("change", _MALFORMED.values(), ids=_MALFORMED.keys())
+def test_a_signed_introduction_with_malformed_contents_is_refused_before_core_changes(
+        playground_dir, monkeypatch, change):
+    root = pathlib.Path(playground_dir)
+    alice, bob_hex, first, _laptop = _bob_links_a_laptop_and_both_distribute(root)
+    bob = _sender_teammate_id(root, alice, first)
+    _private, alice_public = provisioning.get_current_team_device_key(root, alice, "ProjectX")
+    # The laptop signs and encrypts contents changed before encryption.
+    real = provisioning._json_bytes
+    monkeypatch.setattr(provisioning, "_json_bytes", lambda obj: real(
+        change(obj) if isinstance(obj, dict) and "distribution" in obj else obj))
+    [laptop] = provisioning.redistribute_sender_key(
+        root / "bob-laptop", bob_hex, "ProjectX", [provisioning.key_id_from_public(alice_public)],
+    )["artifacts"]
+    monkeypatch.undo()
+    head_before = _alice_core_head(root, alice)
+
+    with pytest.raises(ValueError, match="Distribution payload"):
+        _introduce(root, alice, laptop, bob)
+
+    _assert_nothing_stored(root, alice, laptop, head_before)

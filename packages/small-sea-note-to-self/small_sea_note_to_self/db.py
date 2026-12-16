@@ -6,7 +6,7 @@ from pathlib import Path
 SHARED_DB_FILENAME = "core.db"
 LOCAL_DB_FILENAME = "device_local.db"
 SHARED_SCHEMA_VERSION = 61
-LOCAL_SCHEMA_VERSION = 22
+LOCAL_SCHEMA_VERSION = 23
 
 
 class FutureNoteToSelfDatabaseVersionError(Exception):
@@ -103,7 +103,7 @@ def initialize_device_local_db(local_db_path: str | Path) -> None:
 
 def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> None:
     """Preserve local keys and credentials while upgrading the device's tables."""
-    if current_version not in (13, 14, 15, 16, 17, 18, 19, 20, 21):
+    if current_version not in (13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
         raise NotImplementedError(
             "Pre-alpha NoteToSelf device-local DB migrations are not supported "
             f"from schema {current_version} to {LOCAL_SCHEMA_VERSION}. "
@@ -143,10 +143,16 @@ def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> 
         conn.execute("DROP TABLE IF EXISTS redistribution_delivery")
         start = schema.index("CREATE TABLE IF NOT EXISTS redistribution_delivery (")
         conn.execute(schema[start:schema.index(";", start) + 1])
-    else:
-        # Kept, so a target's pending distribution isn't replaced; where it
-        # started is unknown.
-        conn.execute("ALTER TABLE redistribution_delivery ADD COLUMN first_iteration INTEGER")
+    start = schema.index("CREATE TABLE IF NOT EXISTS redistribution_start (")
+    conn.execute(schema[start:schema.index(";", start) + 1])
+    if current_version == 22:
+        # Schema 22 kept the start in the delivery record.
+        conn.execute(
+            "INSERT INTO redistribution_start SELECT team_id, sender_device_key_id, "
+            "sender_chain_id, target_device_key_id, first_iteration "
+            "FROM redistribution_delivery WHERE first_iteration IS NOT NULL"
+        )
+        conn.execute("ALTER TABLE redistribution_delivery DROP COLUMN first_iteration")
 
 
 def initialize_bootstrap_local_state(root_dir: str | Path, participant_hex: str) -> Path:

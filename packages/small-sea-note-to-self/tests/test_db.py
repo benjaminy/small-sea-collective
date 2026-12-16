@@ -213,11 +213,14 @@ def test_schema_20_upgrade_keeps_a_pending_join_and_the_epoch_key(tmp_path):
         assert conn.execute("SELECT key FROM note_to_self_epoch_key").fetchall() == [(b"key",)]
 
 
-def test_schema_21_upgrade_keeps_delivery_records_with_an_unknown_first_iteration(tmp_path):
+@pytest.mark.parametrize("version", [21, 22])
+def test_schema_21_and_22_upgrades_keep_delivery_records_and_any_known_start(tmp_path, version):
+    """Schema 22 kept a distribution's start in the delivery record; schema 21 didn't know it."""
     db_path = tmp_path / "device_local.db"
     initialize_device_local_db(db_path)
     with sqlite3.connect(db_path) as conn:
         conn.execute("DROP TABLE redistribution_delivery")
+        conn.execute("DROP TABLE redistribution_start")
         conn.execute(
             "CREATE TABLE redistribution_delivery (team_id BLOB NOT NULL, "
             "sender_device_key_id BLOB NOT NULL, sender_chain_id BLOB NOT NULL, "
@@ -225,16 +228,20 @@ def test_schema_21_upgrade_keeps_delivery_records_with_an_unknown_first_iteratio
             "delivered_at TEXT NOT NULL, PRIMARY KEY (team_id, sender_device_key_id, "
             "sender_chain_id, target_device_key_id))"
         )
-        conn.execute(
-            "INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then')",
-            (b"team", b"sender", b"chain", b"target", b"prekey"),
-        )
-        conn.execute("PRAGMA user_version = 21")
+        row = (b"team", b"sender", b"chain", b"target", b"prekey")
+        if version == 22:
+            conn.execute("ALTER TABLE redistribution_delivery ADD COLUMN first_iteration INTEGER")
+            conn.execute("INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then', 3)", row)
+        else:
+            conn.execute("INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then')", row)
+        conn.execute(f"PRAGMA user_version = {version}")
 
     initialize_device_local_db(db_path)
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == LOCAL_SCHEMA_VERSION
         assert conn.execute(
-            "SELECT target_signed_prekey_id, first_iteration FROM redistribution_delivery"
-        ).fetchall() == [(b"prekey", None)]
+            "SELECT target_signed_prekey_id FROM redistribution_delivery").fetchall() == [(b"prekey",)]
+        assert conn.execute("SELECT * FROM redistribution_start").fetchall() == (
+            [(b"team", b"sender", b"chain", b"target", 3)] if version == 22 else [])
+    assert "first_iteration" not in _columns(db_path, "redistribution_delivery")

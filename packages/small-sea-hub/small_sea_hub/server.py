@@ -277,7 +277,6 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
                     sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
                     target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
                     target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
-                    first_iteration=artifact["first_iteration"],
                 )
             else:
                 app.state.logger.warning(

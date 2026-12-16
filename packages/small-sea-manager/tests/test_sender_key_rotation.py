@@ -479,7 +479,6 @@ def test_reconcile_runtime_state_does_not_repeat_delivered_current_sender_key(pl
             sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
             target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
             target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
-            first_iteration=artifact["first_iteration"],
         )
 
     second = provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")
@@ -509,7 +508,6 @@ def test_reconcile_runtime_state_sends_again_after_the_target_rotates_its_signed
         sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
         target_device_key_id=linked_device_key_id,
         target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
-        first_iteration=artifact["first_iteration"],
     )
     assert provisioning.reconcile_runtime_state(root, alice_hex, "ProjectX")["redistribution_artifacts"] == []
 
@@ -523,11 +521,13 @@ def test_reconcile_runtime_state_sends_again_after_the_target_rotates_its_signed
     assert again["target_signed_prekey_id_hex"] != artifact["target_signed_prekey_id_hex"]
 
 
-def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_dir):
+@pytest.mark.parametrize("first_delivery_recorded", [True, False])
+def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_dir, first_delivery_recorded):
     """Bob hasn't collected Alice's key when she publishes and he rotates his signed prekey.
 
     Her resend overwrites the first distribution, so it must still let him read
-    what she published in between.
+    what she published in between. That holds even if her Hub stopped after
+    uploading the first one and before recording its delivery.
     """
     state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
     alice_root, alice_hex, bob_root, bob_hex = (
@@ -538,22 +538,22 @@ def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_
         conn.execute("DELETE FROM peer_sender_key WHERE sender_device_key_id = ?",
                      (state["alice_sender"].sender_device_key_id,))
 
-    def deliver():
+    def deliver(record=True):
         """What Alice's Hub watcher does; returns the artifact for Bob."""
         result = provisioning.reconcile_runtime_state(alice_root, alice_hex, "ProjectX")
         [artifact] = [a for a in result["redistribution_artifacts"]
                       if a["target_device_key_id_hex"] == bob_device_key_id.hex()]
-        provisioning.mark_redistribution_delivery(
-            alice_root, alice_hex, team_id=team_id,
-            sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
-            sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
-            target_device_key_id=bob_device_key_id,
-            target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
-            first_iteration=artifact["first_iteration"],
-        )
+        if record:
+            provisioning.mark_redistribution_delivery(
+                alice_root, alice_hex, team_id=team_id,
+                sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
+                sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
+                target_device_key_id=bob_device_key_id,
+                target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
+            )
         return artifact
 
-    first = deliver()
+    first = deliver(record=first_delivery_recorded)
 
     # Alice publishes; as in the Hub's prepare_encrypted_upload, she keeps the message key.
     alice_db = device_local_db_path(alice_root, alice_hex)
@@ -568,7 +568,6 @@ def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_
         _team_db(bob_root, bob_hex, "ProjectX"), state["alice_team_db"], bob_device_key_id)
     resent = deliver()
     assert resent["artifact_path"] == first["artifact_path"]
-    assert resent["first_iteration"] == first["first_iteration"]
 
     provisioning.receive_sender_key_distribution(
         bob_root, bob_hex, "ProjectX", resent["distribution_payload"],
