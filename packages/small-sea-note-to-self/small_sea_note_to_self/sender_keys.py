@@ -47,14 +47,34 @@ def serialize_sender_key_record(record: SenderKeyRecord) -> dict:
 
 
 def deserialize_distribution_message(data: dict) -> SenderKeyDistributionMessage:
+    """Read a distribution that came from another device, refusing malformed fields."""
+    if not isinstance(data, dict):
+        raise ValueError("Distribution is not an object")
+    iteration = data.get("iteration")
+    # SQLite stores the iteration as a signed 64-bit integer.
+    if type(iteration) is not int or not 0 <= iteration < 2**63:
+        raise ValueError("Distribution iteration is not a non-negative 64-bit integer")
     return SenderKeyDistributionMessage(
-        group_id=bytes.fromhex(data["group_id"]),
-        sender_device_key_id=bytes.fromhex(data["sender_device_key_id"]),
-        sender_chain_id=bytes.fromhex(data["sender_chain_id"]),
-        iteration=int(data["iteration"]),
-        chain_key=bytes.fromhex(data["chain_key"]),
-        signing_public_key=bytes.fromhex(data["signing_public_key"]),
+        group_id=_distribution_bytes(data, "group_id"),
+        sender_device_key_id=_distribution_bytes(data, "sender_device_key_id"),
+        sender_chain_id=_distribution_bytes(data, "sender_chain_id", length=32),
+        iteration=iteration,
+        chain_key=_distribution_bytes(data, "chain_key", length=32),
+        signing_public_key=_distribution_bytes(data, "signing_public_key", length=32),
     )
+
+
+def _distribution_bytes(data: dict, field: str, *, length: int | None = None) -> bytes:
+    value = data.get(field)
+    if not isinstance(value, str):
+        raise ValueError(f"Distribution {field} is not a hex string")
+    try:
+        raw = bytes.fromhex(value)
+    except ValueError:
+        raise ValueError(f"Distribution {field} is not a hex string") from None
+    if not raw or (length is not None and len(raw) != length):
+        raise ValueError(f"Distribution {field} has the wrong length")
+    return raw
 
 
 def deserialize_sender_key_record(data: dict) -> SenderKeyRecord:

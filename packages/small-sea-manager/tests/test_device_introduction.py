@@ -254,7 +254,16 @@ _MALFORMED = {
         **c, "message_keys": {str(c["distribution"]["iteration"]): "00" * 32}},
     "a negative iteration": lambda c: {**c, "message_keys": {"-1": "00" * 32}},
     "events that are not a list": lambda c: {**c, "constitution_events": "events"},
+    "a negative distribution iteration": lambda c: _distribution(c, iteration=-1),
+    "a distribution iteration too large to store": lambda c: _distribution(c, iteration=2**63),
+    "a fractional distribution iteration": lambda c: _distribution(c, iteration=1.5),
+    "a one-byte signing public key": lambda c: _distribution(c, signing_public_key="ab"),
+    "an empty chain key": lambda c: _distribution(c, chain_key=""),
 }
+
+
+def _distribution(contents, **fields):
+    return {**contents, "distribution": {**contents["distribution"], **fields}}
 
 
 @pytest.mark.usefixtures("note_to_self_passthrough")
@@ -275,7 +284,7 @@ def test_a_signed_introduction_with_malformed_contents_is_refused_before_core_ch
     monkeypatch.undo()
     head_before = _alice_core_head(root, alice)
 
-    with pytest.raises(ValueError, match="Distribution payload"):
+    with pytest.raises(ValueError, match="^Distribution"):
         _introduce(root, alice, laptop, bob)
 
     _assert_nothing_stored(root, alice, laptop, head_before)

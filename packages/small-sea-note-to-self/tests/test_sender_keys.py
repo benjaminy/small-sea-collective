@@ -6,11 +6,13 @@ import pytest
 from cuttlefish.group import create_sender_key
 from small_sea_note_to_self.db import initialize_device_local_db
 from small_sea_note_to_self.sender_keys import (
+    deserialize_distribution_message,
     install_peer_sender_key,
     load_all_peer_sender_keys,
     load_peer_sender_key,
     receiver_record_from_distribution,
     save_peer_sender_key,
+    serialize_distribution_message,
 )
 
 
@@ -50,3 +52,26 @@ def test_repeated_distribution_does_not_advance_or_rewind_receiver(tmp_path):
     for repeated in (record, replace(record, iteration=10)):
         install_peer_sender_key(db, b"team", repeated)
         assert load_peer_sender_key(db, b"team", b"device", record.chain_id) == retained
+
+
+_MALFORMED_FIELDS = {
+    "a negative iteration": {"iteration": -1},
+    "an iteration too large to store": {"iteration": 2**63},
+    "a fractional iteration": {"iteration": 1.5},
+    "an iteration in a string": {"iteration": "1"},
+    "a boolean iteration": {"iteration": True},
+    "a one-byte signing public key": {"signing_public_key": "ab"},
+    "an empty chain key": {"chain_key": ""},
+    "a short chain ID": {"sender_chain_id": "00" * 16},
+    "a group ID that is not hex": {"group_id": "team"},
+    "a missing sender": {"sender_device_key_id": None},
+}
+
+
+@pytest.mark.parametrize("fields", _MALFORMED_FIELDS.values(), ids=_MALFORMED_FIELDS.keys())
+def test_a_malformed_distribution_is_refused(fields):
+    distribution = create_sender_key(b"team", b"device")[1]
+    data = serialize_distribution_message(distribution)
+    assert deserialize_distribution_message(data) == distribution
+    with pytest.raises(ValueError, match="^Distribution"):
+        deserialize_distribution_message({**data, **fields})

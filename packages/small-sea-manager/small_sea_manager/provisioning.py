@@ -4508,17 +4508,20 @@ def _distribution_start(
 ) -> int:
     """Where the first distribution of this chain to the target started.
 
-    The first call records current_iteration, before anything is uploaded, so
-    the start survives an upload whose delivery record is lost.
+    Each call records current_iteration, before anything is uploaded, so the
+    start survives an upload whose delivery record is lost. The earliest one
+    wins: an overlapping call that read the sender later may record first.
     """
     key = (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
     with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
         conn.execute(
             """
-            INSERT OR IGNORE INTO redistribution_start (
+            INSERT INTO redistribution_start (
                 team_id, sender_device_key_id, sender_chain_id, target_device_key_id,
                 first_iteration
             ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT DO UPDATE
+            SET first_iteration = MIN(first_iteration, excluded.first_iteration)
             """,
             (*key, current_iteration),
         )

@@ -521,13 +521,15 @@ def test_reconcile_runtime_state_sends_again_after_the_target_rotates_its_signed
     assert again["target_signed_prekey_id_hex"] != artifact["target_signed_prekey_id_hex"]
 
 
-@pytest.mark.parametrize("first_delivery_recorded", [True, False])
-def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_dir, first_delivery_recorded):
+@pytest.mark.parametrize("first_delivery", ["recorded", "not recorded", "overtaken"])
+def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_dir, first_delivery):
     """Bob hasn't collected Alice's key when she publishes and he rotates his signed prekey.
 
     Her resend overwrites the first distribution, so it must still let him read
     what she published in between. That holds even if her Hub stopped after
-    uploading the first one and before recording its delivery.
+    uploading the first one and before recording its delivery, and even if an
+    overlapping reconciliation that read her later position recorded its start
+    first.
     """
     state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
     alice_root, alice_hex, bob_root, bob_hex = (
@@ -553,11 +555,16 @@ def test_a_resend_keeps_what_the_distribution_it_replaces_could_read(playground_
             )
         return artifact
 
-    first = deliver(record=first_delivery_recorded)
-
-    # Alice publishes; as in the Hub's prepare_encrypted_upload, she keeps the message key.
     alice_db = device_local_db_path(alice_root, alice_hex)
     sender = load_team_sender_key(alice_db, team_id)
+    if first_delivery == "overtaken":
+        provisioning._distribution_start(
+            alice_root, alice_hex, team_id=team_id,
+            sender_device_key_id=sender.sender_device_key_id, sender_chain_id=sender.chain_id,
+            target_device_key_id=bob_device_key_id, current_iteration=sender.iteration + 1)
+    first = deliver(record=first_delivery != "not recorded")
+
+    # Alice publishes; as in the Hub's prepare_encrypted_upload, she keeps the message key.
     next_sender, message = group_encrypt(team_id, sender, b"published in between", CONTEXT)
     kept = {**next_sender.skipped_message_keys, message.iteration: _derive_message_key(sender.chain_key)}
     save_team_sender_key(alice_db, team_id, replace(next_sender, skipped_message_keys=kept))
