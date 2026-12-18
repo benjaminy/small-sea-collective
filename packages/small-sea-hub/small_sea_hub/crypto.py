@@ -11,10 +11,9 @@ from small_sea_note_to_self.db import device_local_db_path
 from small_sea_note_to_self.epoch_keys import (EPOCH_KEY_ID_BYTES, load_current_epoch_key,
                                                load_epoch_key)
 from small_sea_note_to_self.sender_keys import (
-    load_peer_sender_key,
     load_team_sender_key,
-    save_peer_sender_key,
     save_team_sender_key,
+    update_peer_sender_key,
 )
 
 
@@ -370,41 +369,46 @@ def decrypt_group_payload(
         ss_session.participant_path.parent.parent, ss_session.participant_id.hex()
     )
     message = deserialize_group_message(payload)
-    sender_key = load_peer_sender_key(
-        user_db_path, ss_session.team_id, message.sender_device_key_id, message.sender_chain_id
-    )
-    if sender_key is None:
-        raise SenderKeyUnavailableExn(
-            f"Missing sender key for device key {message.sender_device_key_id.hex()} "
-            f"and chain {message.sender_chain_id.hex()}",
-            sender_device_key_id=message.sender_device_key_id,
-            sender_chain_id=message.sender_chain_id,
+
+    def read(sender_key):
+        if sender_key is None:
+            raise SenderKeyUnavailableExn(
+                f"Missing sender key for device key {message.sender_device_key_id.hex()} "
+                f"and chain {message.sender_chain_id.hex()}",
+                sender_device_key_id=message.sender_device_key_id,
+                sender_chain_id=message.sender_chain_id,
+            )
+        try:
+            next_sender_key, plaintext = group_decrypt(message, sender_key, expected_context)
+        except InvalidIteration as exn:
+            raise PublicationNotAuthenticExn("invalid_iteration", str(exn)) from exn
+        except InvalidSignature as exn:
+            raise PublicationNotAuthenticExn(
+                "invalid_signature", "Publication signature does not verify"
+            ) from exn
+        except SenderHeaderMismatch as exn:
+            raise PublicationNotAuthenticExn("header_mismatch", str(exn)) from exn
+        except ContextMismatch as exn:
+            raise PublicationNotAuthenticExn("context_mismatch", str(exn)) from exn
+        except InvalidTag as exn:
+            raise PublicationNotAuthenticExn(
+                "ciphertext_invalid", "Publication ciphertext failed authenticated decryption"
+            ) from exn
+        # Ownership comes after authentication, so a pending ownership outcome only
+        # ever describes bytes that are otherwise valid. group_decrypt has confirmed
+        # the header names this record's device; nothing is committed yet.
+        _require_expected_publisher(
+            message.sender_device_key_id, expected_publisher, device_ownership
         )
-    try:
-        next_sender_key, plaintext = group_decrypt(message, sender_key, expected_context)
-    except InvalidIteration as exn:
-        raise PublicationNotAuthenticExn("invalid_iteration", str(exn)) from exn
-    except InvalidSignature as exn:
-        raise PublicationNotAuthenticExn(
-            "invalid_signature", "Publication signature does not verify"
-        ) from exn
-    except SenderHeaderMismatch as exn:
-        raise PublicationNotAuthenticExn("header_mismatch", str(exn)) from exn
-    except ContextMismatch as exn:
-        raise PublicationNotAuthenticExn("context_mismatch", str(exn)) from exn
-    except InvalidTag as exn:
-        raise PublicationNotAuthenticExn(
-            "ciphertext_invalid", "Publication ciphertext failed authenticated decryption"
-        ) from exn
-    # Ownership comes after authentication, so a pending ownership outcome only
-    # ever describes bytes that are otherwise valid. group_decrypt has confirmed
-    # the header names this record's device; nothing is committed yet.
-    _require_expected_publisher(
-        message.sender_device_key_id, expected_publisher, device_ownership
+        replay_message_key = _message_key_for(message, sender_key)
+        replayable_keys = dict(next_sender_key.skipped_message_keys)
+        replayable_keys[message.iteration] = replay_message_key
+        next_sender_key = replace(next_sender_key, skipped_message_keys=replayable_keys)
+        return next_sender_key, plaintext
+
+    # The read loads, advances and saves the receiver chain in one transaction,
+    # so it can't overwrite keys recovered or another read made meanwhile.
+    return update_peer_sender_key(
+        user_db_path, ss_session.team_id, message.sender_device_key_id,
+        message.sender_chain_id, read,
     )
-    replay_message_key = _message_key_for(message, sender_key)
-    replayable_keys = dict(next_sender_key.skipped_message_keys)
-    replayable_keys[message.iteration] = replay_message_key
-    next_sender_key = replace(next_sender_key, skipped_message_keys=replayable_keys)
-    save_peer_sender_key(user_db_path, ss_session.team_id, next_sender_key)
-    return plaintext

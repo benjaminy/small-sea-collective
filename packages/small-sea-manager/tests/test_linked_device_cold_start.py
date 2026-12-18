@@ -241,3 +241,35 @@ def test_baseline_from_untrusted_signer_is_rejected_without_a_clone(
     with pytest.raises(ValueError, match="not trusted"):
         manager_b.finalize_linked_device_bootstrap(TEAM, forged)
     assert not _team_sync_dir(root_b, alice_hex).exists()
+
+
+def test_a_malformed_receiver_record_is_refused_before_the_bootstrap_writes(
+    playground_dir, minio_server_gen, monkeypatch
+):
+    root_a, root_b, participant, manager_a, manager_b = _discovered_team_on_device_b(
+        pathlib.Path(playground_dir), minio_server_gen()
+    )
+    team_id, _ = Provisioning._team_row(root_a, participant, TEAM)
+
+    # A signs the response normally, but adds a receiver record for its own
+    # chain with a one-byte kept key. B would prefer it to the distribution.
+    encrypt = Provisioning.ratchet_encrypt
+    def encrypt_with_bad_record(state, plaintext, *, associated_data):
+        payload = json.loads(plaintext)
+        if "peer_sender_records" in payload:
+            distribution = payload["own_sender_distribution"]
+            payload["peer_sender_records"].append(
+                {**distribution, "iteration": 1, "skipped_message_keys": {"0": "ab"}})
+        return encrypt(state, Provisioning._json_bytes(payload), associated_data=associated_data)
+
+    request = manager_b.prepare_linked_device_team_join(TEAM)
+    monkeypatch.setattr(Provisioning, "ratchet_encrypt", encrypt_with_bad_record)
+    response = manager_a.create_linked_device_bootstrap(TEAM, request["join_request_bundle"])
+    with pytest.raises(ValueError, match="^Receiver record"):
+        manager_b.finalize_linked_device_bootstrap(TEAM, response["bootstrap_bundle"])
+    assert not _team_sync_dir(root_b, participant).exists()
+    assert Provisioning._team_spine_origin(root_b, participant, team_id) is None
+    assert Provisioning.get_authority_anchor(root_b, participant, team_id) is None
+    distribution = load_team_sender_key(device_local_db_path(root_a, participant), team_id)
+    assert load_peer_sender_key(device_local_db_path(root_b, participant), team_id,
+                                distribution.sender_device_key_id, distribution.chain_id) is None

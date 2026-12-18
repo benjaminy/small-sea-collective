@@ -8,12 +8,14 @@ publication.
 """
 
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from cuttlefish.group import create_sender_key, group_encrypt
+from cuttlefish.group import _derive_message_key, create_sender_key, group_encrypt
+from small_sea_hub import crypto
 from small_sea_hub.crypto import (
     DeviceOwnershipAmbiguousExn,
     DeviceOwnershipUnavailableExn,
@@ -35,12 +37,14 @@ from small_sea_manager.provisioning import (
 )
 from small_sea_note_to_self.db import device_local_db_path
 from small_sea_note_to_self.sender_keys import (
+    distribution_message_from_record,
     load_peer_sender_key,
     load_team_sender_key,
     receiver_record_from_distribution,
     save_peer_sender_key,
     install_peer_sender_key,
     load_all_peer_sender_keys,
+    update_peer_sender_key,
 )
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 
@@ -434,3 +438,33 @@ def test_delayed_distribution_preserves_both_chains_and_retained_keys(reader):
     assert load_all_peer_sender_keys(env.local_db, env.team_id) == before
     assert accept(env, old_payload) == b"old"
     assert accept(env, new_payload) == b"new"
+
+
+def test_a_read_saving_meanwhile_keeps_a_key_recovered_during_it(reader, monkeypatch):
+    """Bob's record starts after message 0; a recovery adds its key while he reads message 1."""
+    env = reader
+    message_0_key = _derive_message_key(env.devices["alice_d"].chain_key)
+    first = publish(env, "alice_d", b"message 0")
+    sender = env.devices["alice_d"]
+    save_peer_sender_key(env.local_db, env.team_id, receiver_record_from_distribution(
+        distribution_message_from_record(sender)))
+    second = publish(env, "alice_d", b"message 1")
+
+    def recover():
+        update_peer_sender_key(
+            env.local_db, env.team_id, sender.sender_device_key_id, sender.chain_id,
+            lambda record: (replace(record, skipped_message_keys={
+                **record.skipped_message_keys, 0: message_0_key}), None))
+    collection = threading.Thread(target=recover)
+    check_publisher = crypto._require_expected_publisher
+    def recovery_arrives_mid_read(*args):
+        collection.start()
+        # Unless the read holds a write transaction, the recovery saves here.
+        collection.join(timeout=1)
+        return check_publisher(*args)
+    monkeypatch.setattr(crypto, "_require_expected_publisher", recovery_arrives_mid_read)
+
+    assert accept(env, second) == b"message 1"
+    collection.join(timeout=10)
+    monkeypatch.undo()
+    assert accept(env, first) == b"message 0"

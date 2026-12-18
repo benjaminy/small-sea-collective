@@ -11,8 +11,10 @@ from small_sea_note_to_self.sender_keys import (
     load_all_peer_sender_keys,
     load_peer_sender_key,
     receiver_record_from_distribution,
+    deserialize_sender_key_record,
     save_peer_sender_key,
     serialize_distribution_message,
+    serialize_sender_key_record,
 )
 
 
@@ -75,3 +77,26 @@ def test_a_malformed_distribution_is_refused(fields):
     assert deserialize_distribution_message(data) == distribution
     with pytest.raises(ValueError, match="^Distribution"):
         deserialize_distribution_message({**data, **fields})
+
+
+_MALFORMED_RECORD_FIELDS = {
+    "a fractional iteration": {"iteration": 1.5},
+    "a one-byte signing public key": {"signing_public_key": "ab"},
+    "an empty chain key": {"chain_key": ""},
+    "kept keys in a list": {"skipped_message_keys": []},
+    "a short kept key": {"skipped_message_keys": {"0": "ab"}},
+    "a kept key at the record's own iteration": {"skipped_message_keys": {"2": "00" * 32}},
+    "a negative kept iteration": {"skipped_message_keys": {"-1": "00" * 32}},
+}
+
+
+@pytest.mark.parametrize(
+    "fields", _MALFORMED_RECORD_FIELDS.values(), ids=_MALFORMED_RECORD_FIELDS.keys())
+def test_a_malformed_receiver_record_is_refused(fields):
+    record = replace(receiver_record_from_distribution(create_sender_key(b"team", b"device")[1]),
+                     iteration=2, skipped_message_keys={1: bytes(32)})
+    data = serialize_sender_key_record(record)
+    assert deserialize_sender_key_record(data) == record
+    with pytest.raises(ValueError, match="^Receiver record"):
+        deserialize_sender_key_record({**data, **fields})
+

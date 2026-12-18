@@ -3200,6 +3200,17 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
         associated_data=associated_data,
     )
     decrypted_payload = json.loads(plaintext.decode("utf-8"))
+    # Check the sender keys before the bootstrap writes anything: an imported
+    # receiver record takes precedence over the distribution of the same chain.
+    authorizer_distribution = deserialize_distribution_message(
+        decrypted_payload["own_sender_distribution"]
+    )
+    if not isinstance(decrypted_payload["peer_sender_records"], list):
+        raise ValueError("Bootstrap peer sender records are not a list")
+    peer_records = [
+        deserialize_sender_key_record(record_data)
+        for record_data in decrypted_payload["peer_sender_records"]
+    ]
 
     held = spine_bootstrap.check_bundle(
         bytes.fromhex(decrypted_payload["spine_bundle"]), origin, teammate_id.hex(),
@@ -3255,11 +3266,7 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
             except OSError:
                 pass
         raise
-    authorizer_distribution = deserialize_distribution_message(
-        decrypted_payload["own_sender_distribution"]
-    )
-    for record_data in decrypted_payload["peer_sender_records"]:
-        peer_record = deserialize_sender_key_record(record_data)
+    for peer_record in peer_records:
         install_peer_sender_key(
             device_local_db_path(root_dir, participant_hex),
             team_id,
