@@ -2,7 +2,7 @@
 
 **Status (December 12):** second draft, after a teammate's review.
 Five questions are decided (below), including Drive's setup (2b).
-Dropbox (step 3) is built and committed, and passed one run against the real Dropbox; Drive (step 4) is built against a fake of Drive and hasn't run against the real one; see "Built so far".
+Dropbox (step 3) is built and committed, and passed one run against the real Dropbox; Drive (step 4) is built, and its adapter passed one run against the real Drive on December 18; see "Built so far".
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
 
 ## Decisions so far
@@ -176,8 +176,16 @@ The two-device experiment ([Experiments/drive_two_devices](../../Experiments/dri
 Two devices that allocate before syncing end with two folders and a pause, which each device resolves; a shared allocation gives one folder.
 It also found that a device whose folder lost can't publish to the chosen one afterwards, for reasons that aren't about Drive: its Core chain diverges from its sibling's and nothing joins them.
 
+- Opt-in: `test_hub_indexed_gdrive`, in the same file, passed against the real Drive on December 18 (one run, one test account, 38 seconds), with folder and index IDs from `generate_ids`:
+  - setup twice gave one URL and one index file, so sharing the folder a second time is harmless;
+  - creates, compare-and-swap and overwrite behaved, and two overwrites left one file;
+  - Bob caught up on a path his cached index lacked;
+  - after Alice overwrote a head Bob had read, his next anonymous download (0.4 seconds later) returned the new bytes, so this run saw no stale cache;
+  - a create that stopped after its file and before its index entry read as absent to the owner and to Bob, the next create succeeded, and the stopped create's file remained in the folder;
+  - of two devices creating one path at once, one won, the other got "another device created it first", and its file was deleted.
+
 Not covered yet:
-- Drive against the real service, including whether sharing the folder twice is harmless and whether unused generated IDs expire;
+- Drive: whether unused generated IDs expire, and the Hub's Drive path end to end (the run above drives the adapter and reader directly, not through the Hub's routes or the Manager's allocation);
 - micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
 - identity bootstrap on Dropbox and Drive (step 5);
 - the cost of three-step creates;

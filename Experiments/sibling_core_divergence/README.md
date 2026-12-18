@@ -2,6 +2,11 @@
 
 Can two of a participant's devices both keep changing a team's Core when they share one berth?
 
+**Paused (December 18, 2026).**
+Work on sender-key recovery and sibling Core integration stopped after the eleventh round, so work could return to Dropbox and Drive.
+The tests and findings stay as they are, and the open questions below are where to pick up.
+The reviewer's next steps were a run with three installations and real Hub watchers (delayed delivery, a recipient that rotates its prekey, a sender that rotates before collection, overlapping reads), and then a distribution path for each chain.
+
 The [Drive two-device experiment](../drive_two_devices/README.md) found that after a storage dispute is resolved, the device whose folder lost can't publish again.
 Its Core chain had diverged from its sibling's, and nothing joined them.
 This experiment asks whether that needs a storage dispute at all.
@@ -489,6 +494,10 @@ No safeguard was built.
 - How does a reader get a sender's earlier chain once a newer chain's distribution has replaced it?
   A reviewer suggests giving each chain its own distribution path, so a newer chain no longer replaces an older one.
 - Can two Hubs run on one installation? If so, two watchers can build distributions for one target at once, and the less useful one can arrive last.
+- What should a linked device's bootstrap do when an imported receiver record and the authorizer's distribution describe the same chain differently?
+  It installs the record and ignores the distribution without comparing them, so a record with another chain key, signing key or later iteration wins silently.
+  The same holds for two imported records of one chain, and for a record of a chain the device already holds: the first installed is kept.
+  Both are now checked for well-formed fields, but nothing checks that they agree.
 - A Hub endpoint for prekey bundles, and whether they should also stay in Core.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
