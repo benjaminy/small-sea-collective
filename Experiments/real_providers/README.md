@@ -78,6 +78,8 @@ This rules out presigned URLs, which are per object and expire.
   - So one publication (a bundle, a link and the head) costs roughly 16 seconds on Dropbox and 7 on Drive in provider calls alone.
   - Anonymous reads through an index took about 0.7 seconds for a link or a bundle.
   This run's report labels a create of a link or bundle `upload_if_match`, because the Hub passes `"*"` to it; later runs label it `create`.
+  Its per-step figures also count some calls twice: a call logged in the second one step ends and the next begins went to both steps (1,671 calls and 1,310 seconds across steps, against the summary's 1,532 and 1,220).
+  The numbers above come from the summary, which counted each call once; later reports give each call to one step.
 
 ## ntfy
 
@@ -127,7 +129,9 @@ This rules out presigned URLs, which are per object and expire.
   In all, it read Alice's signals 822 times and its own 708 times.
   On MinIO each read takes milliseconds, so the run took 36 seconds of steps; on Drive or Dropbox each read is at least one HTTP request to the provider, and the passes run one at a time under the watcher lock.
   This is the Hub's watcher, not a provider; it is recorded here because a provider makes it expensive.
-  Not yet known: why one pass reads the same file several times (one read per watched session is a guess), and how much of a real-provider run it accounts for.
+  Not yet known: why one pass reads the same file several times (one read per watched session is a guess).
+  On the real Drive and Dropbox, `signals.yaml` reads took about half of all provider time (see "Where a Drive and Dropbox run's time goes").
+  Fixing this is its own workstream ([notes](../../.IN_PROGRESS/watcher-efficiency/notes.md)).
 
 ## Deferred
 

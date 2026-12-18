@@ -130,7 +130,13 @@ def _provider(config, person):
     name = section["provider"]
     provider = {**config[name], "protocol": name, "endpoint": OAUTH_PROVIDER_URLS[name]}
     # The second device's section need give only what differs, such as its refresh token.
-    provider["second_device_credentials"] = {**config[name], **config.get(section.get("second_device"), {})}
+    second = {}
+    if "second_device" in section:
+        if section["second_device"] not in config:
+            raise ValueError(f"[{person}] names second_device = {section['second_device']!r}, "
+                             f"but the providers file has no such section")
+        second = config[section["second_device"]]
+    provider["second_device_credentials"] = {**config[name], **second}
     return provider
 
 
@@ -191,13 +197,20 @@ class Report:
         """Add each step's provider calls, and a summary per Hub, from the Hubs' logs.
 
         `hubs` maps a name to its installation root. A call belongs to the
-        step whose bounds hold its log time; calls between steps belong to none.
+        first step whose bounds hold its log time; calls between steps belong
+        to none. The log and the bounds have one-second resolution, so a call
+        logged in the second one step ends and the next begins goes to the
+        earlier step, which may be the wrong one, but it is counted once.
         """
         calls = [(name, *call) for name, root in hubs.items() for call in _provider_calls(root)]
+        by_step = {}
+        for call in calls:
+            entry = next((e for e in self.steps
+                          if "_started" in e and e["_started"] <= call[1] <= e["_ended"]), None)
+            if entry is not None:
+                by_step.setdefault(id(entry), []).append(call)
         for entry in self.steps:
-            if "_started" not in entry:
-                continue
-            mine = [c for c in calls if entry["_started"] <= c[1] <= entry["_ended"]]
+            mine = by_step.get(id(entry))
             if mine:
                 entry["provider_seconds"] = round(sum(c[4] for c in mine), 1)
                 entry["provider_calls"] = _summarize(mine)
