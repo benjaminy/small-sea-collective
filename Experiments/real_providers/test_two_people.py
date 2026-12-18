@@ -33,6 +33,24 @@ instead of the S3 key pair; the Hub derives the key pair from the token:
     [ntfy]            # optional
     url = "https://ntfy.sh"
 
+A section can instead name a Google Drive or Dropbox section, as the other
+tests in this directory describe them, which holds the OAuth credentials.
+To keep the [alice] and [bob] sections for another run, give the sections
+other names and name them in SMALL_SEA_PEOPLE (Alice's first):
+
+    [alice_drive]
+    provider = "gdrive"
+
+    [bob_dropbox]
+    provider = "dropbox"
+
+    SMALL_SEA_PEOPLE=alice_drive,bob_dropbox
+
+A Drive or Dropbox run has one device per person: it stops once each has
+read the other's change, since linking a second device needs identity
+bootstrap, which supports only S3 and R2. Only the bob-online run applies;
+bob-offline differs only in the second-device steps.
+
 Without an [ntfy] section, the Hubs use a local ntfy server in Docker.
 
 Keep that file outside the repository or under Scratch/, which Git ignores.
@@ -73,6 +91,7 @@ from test_support import (
 
 TEAM = "ProjectX"
 CONFIG_ENV = "SMALL_SEA_REAL_PROVIDERS"
+PEOPLE_ENV = "SMALL_SEA_PEOPLE"
 NTFY_PUSH_LINE = "ntfy push received"
 
 
@@ -85,7 +104,27 @@ def _providers(minio_server_gen, request):
         ntfy_url = request.getfixturevalue("ntfy_server")["url"]
     if not path:
         return minio_server_gen(), minio_server_gen(), ntfy_url
-    return config["alice"], config["bob"], ntfy_url
+    alice, bob = os.environ.get(PEOPLE_ENV, "alice,bob").split(",")
+    return _provider(config, alice), _provider(config, bob), ntfy_url
+
+
+#: The URL the Manager records for an OAuth account; the adapters don't use it.
+OAUTH_PROVIDER_URLS = {
+    "gdrive": "https://www.googleapis.com/drive/v3",
+    "dropbox": "https://api.dropboxapi.com/2",
+}
+
+
+def _provider(config, person):
+    section = config[person]
+    if "provider" not in section:
+        return section
+    name = section["provider"]
+    return {**config[name], "protocol": name, "endpoint": OAUTH_PROVIDER_URLS[name]}
+
+
+def _indexed(provider):
+    return provider.get("protocol") in OAUTH_PROVIDER_URLS
 
 
 class Report:
@@ -172,6 +211,17 @@ def _berth(client, token):
 
 
 def _setup_cloud(root, participant, provider):
+    if _indexed(provider):
+        return provisioning.add_cloud_storage(
+            root,
+            participant,
+            protocol=provider["protocol"],
+            url=provider["endpoint"],
+            client_id=provider.get("client_id"),
+            client_secret=provider.get("client_secret"),
+            refresh_token=provider.get("refresh_token"),
+            access_token=provider.get("access_token"),
+        )
     if provider.get("protocol") == "r2":
         return provisioning.add_cloud_storage(
             root,
@@ -200,12 +250,22 @@ def _cloud_setup(client, token, entry):
     assert status in ("materialized", "materialized_with_locator"), entry["response"]
 
 
-def _allocate_berth(root, participant, client, token, cloud, entry):
+def _allocate_berth(root, participant, nickname, client, token, cloud, entry):
     berth = _berth(client, token)
     provisioning.get_workhorse_signing_key(root, participant, berth)
     # Let the Manager pick the bucket name: team members share the berth ID,
     # and S3 bucket names can be global across accounts.
-    allocation = provisioning.add_berth_cloud_allocation_by_berth_id(root, participant, berth, cloud)
+    try:
+        allocation = provisioning.add_berth_cloud_allocation_by_berth_id(root, participant, berth, cloud)
+    except provisioning.DriveIdsRequired:
+        # As the Manager does: Drive generates the folder's and index's IDs,
+        # through the Hub, before the allocation is written.
+        manager_token = _session(client, nickname, TEAM, app_name=_CORE_APP)
+        response = client.post(f"/manager/cloud_storage/{cloud}/drive_ids",
+                               headers={"Authorization": f"Bearer {manager_token}"})
+        response.raise_for_status()
+        allocation = provisioning.add_berth_cloud_allocation_by_berth_id(
+            root, participant, berth, cloud, drive_ids={"cloud_storage_id": cloud, **response.json()})
     entry["location"] = allocation["location"]
     _cloud_setup(client, token, entry)
     return berth
@@ -276,6 +336,9 @@ def _device_local_rows(root, participant, sql, params=()):
 def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch, request, bob_offline):
     report = Report(tmp_path / "report.json")
     alice_provider, bob_provider, ntfy_url = _providers(minio_server_gen, request)
+    one_device = _indexed(alice_provider) or _indexed(bob_provider)
+    if one_device and bob_offline:
+        pytest.skip("Drive and Dropbox runs have one device per person; bob-offline differs only after that")
     alice_root = tmp_path / "alice-home"
     bob_root = tmp_path / "bob-home"
     alice_port, bob_port, alice2_port, bob2_port = reserve_ports([None, None, None, None])
@@ -306,7 +369,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             team = provisioning.create_team(alice_root, alice, TEAM)
             provisioning.activate_app_for_team(alice_root, alice, TEAM, sync.HUB_APP_NAME)
             alice_token = _session(alice_http, "Alice", TEAM)
-            alice_berth = _allocate_berth(alice_root, alice, alice_http, alice_token, alice_cloud, entry)
+            alice_berth = _allocate_berth(alice_root, alice, "Alice", alice_http, alice_token, alice_cloud, entry)
             alice_manager = TeamManager(alice_root, alice, _http_client=alice_http)
             alice_manager.publish_teammate_berth_storage_announcement(
                 TEAM,
@@ -335,7 +398,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
 
         with report.step("bob creates his bucket") as entry:
             bob_token = _session(bob_http, "Bob", TEAM)
-            bob_berth = _allocate_berth(bob_root, bob, bob_http, bob_token, bob_cloud, entry)
+            bob_berth = _allocate_berth(bob_root, bob, "Bob", bob_http, bob_token, bob_cloud, entry)
 
         with report.step("alice completes the admission and bob imports it"):
             completion = provisioning.complete_invitation_acceptance(alice_root, alice, TEAM, acceptance)
@@ -452,6 +515,9 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             verdicts = anyio.run(verify, git_dir, head)["commits"]
             entry["verdicts"] = {v["commit"][:12]: v["result"] for v in verdicts}
             assert verdicts and {v["result"] for v in verdicts} == {"authorized"}, verdicts
+
+        if one_device:
+            return
 
         # ---- Alice's second device ----
 

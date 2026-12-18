@@ -58,6 +58,13 @@ This rules out presigned URLs, which are per object and expire.
 - **Dropbox and Google Drive had no working peer read when this experiment started** (November).
   Dropbox peer reads used the reader's own token with the writer's folder prefix, which works only if both people share one account.
   The Google Drive adapter serves only a person's own storage.
+- **Alice on Google Drive and Bob on Dropbox collaborated, one device each** (December 18; one run, one test account per provider, 170 seconds).
+  The Hub's index adapters ([design notes](../../.IN_PROGRESS/dropbox-drive-hub-index/design.md)) replaced those reads.
+  Every step up to the second devices passed: Alice's Drive folder and index created with IDs the Hub got from Drive, Bob's acceptance of her invitation, Bob's Dropbox berth, each person's Files change read by the other through the other's index, ntfy pushes, and Bob's sender-key distribution reaching Alice after she came back online.
+  Alice's Hub authorized both of Bob's signed commits.
+  The run stops before linking second devices, because identity bootstrap supports only S3 and R2.
+  Each person's section named the provider's OAuth section (`provider = "gdrive"`), chosen with `SMALL_SEA_PEOPLE`; the test's docstring explains.
+  The run recorded no timing per step.
 
 ## ntfy
 

@@ -185,7 +185,7 @@ It also found that a device whose folder lost can't publish to the chosen one af
   - of two devices creating one path at once, one won, the other got "another device created it first", and its file was deleted.
 
 - The original two-person scenario passed on December 18 with Alice on the real Drive and Bob on the real Dropbox, one device each (`Experiments/real_providers/test_two_people.py`, one run, 170 seconds); see [its README](../../Experiments/real_providers/README.md#providers).
-  This ran the Hubs' routes and the Manager's allocation end to end, including Drive IDs through the Hub, an invitation read through Alice's index, and a sender-key distribution through Bob's.
+  This ran the Hubs' routes and the Manager's allocation end to end, including Drive IDs through the Hub, Bob's acceptance of Alice's invitation, and a sender-key distribution left in Bob's berth and read by Alice.
 
 Not covered yet:
 - Drive: whether unused generated IDs expire;
