@@ -52,7 +52,8 @@ token from a second sign-in to the same app:
 
     [alice_drive]
     provider = "gdrive"
-    second_device = "gdrive_laptop"   # a section with its own refresh_token
+    second_device = "gdrive_laptop"   # a section with its own refresh_token;
+                                      # other values come from [gdrive]
 
 Without an [ntfy] section, the Hubs use a local ntfy server in Docker.
 
@@ -124,7 +125,8 @@ def _provider(config, person):
         return section
     name = section["provider"]
     provider = {**config[name], "protocol": name, "endpoint": OAUTH_PROVIDER_URLS[name]}
-    provider["second_device_credentials"] = config[section.get("second_device", name)]
+    # The second device's section need give only what differs, such as its refresh token.
+    provider["second_device_credentials"] = {**config[name], **config.get(section.get("second_device"), {})}
     return provider
 
 

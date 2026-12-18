@@ -187,10 +187,15 @@ It also found that a device whose folder lost can't publish to the chosen one af
 - The original two-person scenario passed on December 18 with Alice on the real Drive and Bob on the real Dropbox, one device each (`Experiments/real_providers/test_two_people.py`, one run, 170 seconds); see [its README](../../Experiments/real_providers/README.md#providers).
   This ran the Hubs' routes and the Manager's allocation end to end, including Drive IDs through the Hub, Bob's acceptance of Alice's invitation, and a sender-key distribution left in Bob's berth and read by Alice.
 
+- Identity bootstrap (step 5): a joining device reads NoteToSelf through the berth's index, which the welcome bundle's descriptor names as its read URL; `/bootstrap/cloud_file` takes `expect_present`.
+  Micro tests in the Hub's `test_bootstrap_decryption.py` and the Manager's `test_identity_join_r2.py`.
+  The four-device two-person runs (bob-online and bob-offline) passed on the real Drive and Dropbox on December 18, 943 seconds together.
+
 Not covered yet:
 - Drive: whether unused generated IDs expire;
+- whether a second device's own OAuth sign-in sees the files the first device's sign-in created under `drive.file` (the run above may have reused one sign-in; to be confirmed);
+- invitations and linked-device bootstrap through Dropbox or Drive, other than as the four-device run exercised them;
 - micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
-- identity bootstrap on Dropbox and Drive (step 5);
 - the cost of three-step creates;
 - a Drive create whose index write fails leaves a file no index names; nothing cleans it up;
 - a failed OAuth refresh escapes as an HTTP 500 from every Hub route except the Drive IDs endpoint, which reports `cloud_materialization_failed`.
