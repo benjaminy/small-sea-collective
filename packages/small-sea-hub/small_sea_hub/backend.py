@@ -28,6 +28,7 @@ from small_sea_hub.adapters import (SmallSeaDropboxAdapter,
                                     SmallSeaNtfyAdapter, SmallSeaS3Adapter,
                                     SmallSeaStorageAdapter)
 from small_sea_hub.adapters.gdrive import generate_ids as generate_drive_ids
+from small_sea_hub.adapters.base import timed_provider_call
 from small_sea_hub.adapters.indexed import (INDEX_READ_HOSTS, IndexedStorageAdapter,
                                             IndexReader, read_route_kind)
 from small_sea_hub.adapters.oauth import (is_token_expired,
@@ -2137,6 +2138,11 @@ class SmallSeaBackend:
 
     def proxy_cloud_file(self, session_hex, protocol, url, bucket, path, read_url="",
                          expect_present=False):
+        return timed_provider_call(f"proxy {protocol}", "read", path, lambda: self._proxy_cloud_file(
+            session_hex, protocol, url, bucket, path, read_url, expect_present))
+
+    def _proxy_cloud_file(self, session_hex, protocol, url, bucket, path, read_url="",
+                          expect_present=False):
         """Download a file from an arbitrary cloud location, anonymously.
 
         Requires a NoteToSelf session. Used during invitation acceptance so Bob's
@@ -2182,6 +2188,10 @@ class SmallSeaBackend:
             )
 
     def bootstrap_cloud_file(self, token_hex: str, path: str, expect_present: bool = False):
+        return timed_provider_call("bootstrap", "read", path, lambda: self._bootstrap_cloud_file(
+            token_hex, path, expect_present))
+
+    def _bootstrap_cloud_file(self, token_hex: str, path: str, expect_present: bool = False):
         """Download a bootstrap file from a descriptor-scoped cloud location.
 
         `expect_present` means what it does for peer reads: a link or bundle
@@ -2254,6 +2264,10 @@ class SmallSeaBackend:
         )
 
     def _download_peer_file_for(self, ss_session, teammate_id_hex, path, expect_present=False):
+        return timed_provider_call("peer", "read", path, lambda: self._download_peer_file_untimed(
+            ss_session, teammate_id_hex, path, expect_present))
+
+    def _download_peer_file_untimed(self, ss_session, teammate_id_hex, path, expect_present=False):
         teammate_id = bytes.fromhex(teammate_id_hex)
         conn = sqlite3.connect(self._team_db_path_for_session(ss_session))
         try:

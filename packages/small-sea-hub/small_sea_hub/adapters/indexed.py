@@ -132,6 +132,9 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
     def materialize(self):
         return self.raw.materialize()
 
+    def _timing_name(self) -> str:
+        return f"indexed {self.raw._timing_name()}"
+
     def enable_public_reads(self) -> str:
         """Create the berth's index if it isn't there yet; return its anonymous URL.
 
@@ -161,7 +164,7 @@ class IndexedStorageAdapter(SmallSeaStorageAdapter):
             return self.raw.update(path, self._entry(path), data, etag)
         return self.raw.update(path, data, etag)
 
-    def download(self, path: str):
+    def _download(self, path: str):
         try:
             data, etag = self._read(path)
         except IndexAbsent:

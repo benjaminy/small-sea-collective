@@ -68,6 +68,7 @@ This rules out presigned URLs, which are per object and expire.
 - **With bootstrap on Drive and Dropbox, all four devices worked** (December 18; one run each of bob-online and bob-offline, 943 seconds together, against 424 seconds for R2 on December 1).
   Each second device joined its person's identity by reading NoteToSelf through the index, joined the team, delivered and received sender keys, and read a change published by the other person's second device.
   In bob-offline, Bob learned about Alice's second device from its sender-key distribution while her first device was offline.
+  Alice's second device signed in to Drive separately (its own refresh token, same app and account) and published into the folder her first device's sign-in created; Bob's second device reused his Dropbox token.
 
 ## ntfy
 
@@ -112,6 +113,12 @@ This rules out presigned URLs, which are per object and expire.
   To settle it, record the link paths Alice's fetch requests and the Git head where it stops, and compare them with the probe.
 - **Core integration now copies signed storage announcements** (#150), without checking signatures.
   Because rows arrive unchecked, an announcement row's primary key is its whole content, so a forged copy can't occupy the real row's ID; route selection skips rows that don't verify.
+- **A Hub reads signals far more often than its watcher interval suggests** (local MinIO, December 18; one bob-online run).
+  With the interval set to an hour, Bob's Hub ran 84 watcher passes in about 40 seconds, each started by an ntfy push, and each pass read between 16 and 42 `signals.yaml` files, often the same file several times.
+  In all, it read Alice's signals 822 times and its own 708 times.
+  On MinIO each read takes milliseconds, so the run took 36 seconds of steps; on Drive or Dropbox each read is at least one HTTP request to the provider, and the passes run one at a time under the watcher lock.
+  This is the Hub's watcher, not a provider; it is recorded here because a provider makes it expensive.
+  Not yet known: why one pass reads the same file several times (one read per watched session is a guess), and how much of a real-provider run it accounts for.
 
 ## Deferred
 

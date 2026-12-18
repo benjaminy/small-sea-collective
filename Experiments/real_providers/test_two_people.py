@@ -61,13 +61,16 @@ Keep that file outside the repository or under Scratch/, which Git ignores.
 Each run creates two new buckets and does not delete them.
 The test writes report.json, one entry per step, to its temporary directory
 and prints it, so a failing run shows which operation failed and what the
-provider said.
+provider said. Each step records its duration and the provider calls the
+Hubs logged during it ("provider call: ..." lines, timed by the Hub), and
+a summary totals the calls by Hub, operation and kind of object.
 """
 
 import functools
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import subprocess
 import sys
@@ -75,6 +78,7 @@ import time
 import tomllib
 import traceback
 from contextlib import contextmanager
+from datetime import datetime
 
 import anyio
 import pytest
@@ -159,6 +163,10 @@ class Report:
     def step(self, name):
         entry = {"step": name}
         self.steps.append(entry)
+        # Wall-clock bounds, at the Hub log's one-second resolution, so
+        # provider calls can be attributed to the step they happened in.
+        entry["_started"] = datetime.now().replace(microsecond=0)
+        started = time.monotonic()
         try:
             yield entry
         except BaseException as exn:
@@ -169,7 +177,75 @@ class Report:
         else:
             entry["ok"] = True
         finally:
-            self.path.write_text(json.dumps(self.steps, indent=2))
+            entry["seconds"] = round(time.monotonic() - started, 1)
+            entry["_ended"] = datetime.now().replace(microsecond=0)
+            self.write()
+
+    def write(self):
+        self.path.write_text(json.dumps(self.public_steps(), indent=2))
+
+    def public_steps(self):
+        return [{k: v for k, v in entry.items() if not k.startswith("_")} for entry in self.steps]
+
+    def attribute_provider_calls(self, hubs):
+        """Add each step's provider calls, and a summary per Hub, from the Hubs' logs.
+
+        `hubs` maps a name to its installation root. A call belongs to the
+        step whose bounds hold its log time; calls between steps belong to none.
+        """
+        calls = [(name, *call) for name, root in hubs.items() for call in _provider_calls(root)]
+        for entry in self.steps:
+            if "_started" not in entry:
+                continue
+            mine = [c for c in calls if entry["_started"] <= c[1] <= entry["_ended"]]
+            if mine:
+                entry["provider_seconds"] = round(sum(c[4] for c in mine), 1)
+                entry["provider_calls"] = _summarize(mine)
+        self.summary = {"provider_calls": _summarize(calls),
+                        "total_seconds": round(sum(e.get("seconds", 0) for e in self.steps), 1)}
+        self.path.write_text(json.dumps({"steps": self.public_steps(), "summary": self.summary}, indent=2))
+
+
+PROVIDER_CALL = re.compile(
+    r"^(?P<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[DEBUG\] small_sea_hub\.provider_timing: "
+    r"provider call: (?P<who>.+) (?P<op>\S+) (?P<path>\S+) (?P<s>\d+\.\d+) s (?P<outcome>ok|failed)$")
+
+
+def _provider_calls(root):
+    """(log time, "who op", path kind, seconds, ok) for each provider call in a Hub's log."""
+    log = pathlib.Path(root) / "Logging" / "small_sea_hub.log"
+    if not log.exists():
+        return []
+    calls = []
+    for line in log.read_text().splitlines():
+        m = PROVIDER_CALL.match(line)
+        if m:
+            calls.append((datetime.strptime(m["at"], "%Y-%m-%d %H:%M:%S"), f"{m['who']} {m['op']}",
+                          _path_kind(m["path"]), float(m["s"]), m["outcome"] == "ok"))
+    return calls
+
+
+def _path_kind(path):
+    """Group object names: every link is L-*.yaml and every bundle B-*.bundle."""
+    name = path.rsplit("/", 1)[-1]
+    if name.startswith("L-"):
+        return "link"
+    if name.startswith("B-"):
+        return "bundle"
+    return path.split("/", 1)[0] + "/*" if "/" in path else path
+
+
+def _summarize(calls):
+    """Count, total and slowest seconds for each (Hub, operation, path kind)."""
+    groups = {}
+    for hub, _at, op, kind, seconds, ok in calls:
+        g = groups.setdefault(f"{hub}: {op} {kind}", {"count": 0, "failed": 0, "seconds": 0.0, "slowest": 0.0})
+        g["count"] += 1
+        g["failed"] += 0 if ok else 1
+        g["seconds"] += seconds
+        g["slowest"] = max(g["slowest"], seconds)
+    return {k: {**g, "seconds": round(g["seconds"], 2), "slowest": round(g["slowest"], 2)}
+            for k, g in sorted(groups.items(), key=lambda kv: -kv[1]["seconds"])}
 
 
 def _ensure_dir(path):
@@ -845,7 +921,11 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 hub_port=bob2_port, _http_client=bob2_http))
             assert (bob2_checkout / "alice2.txt").read_text() == from_alice2
     finally:
-        print(json.dumps(report.steps, indent=2))
+        report.attribute_provider_calls({
+            name: root for name, root in (("alice", alice_root), ("bob", bob_root),
+                                          ("alice2", alice2_root), ("bob2", bob2_root))
+            if root.exists()})
+        print(json.dumps({"steps": report.public_steps(), "summary": report.summary}, indent=2))
         if bob2_process is not None:
             _stop(bob2_process, bob2_http)
         if alice2_process is not None:

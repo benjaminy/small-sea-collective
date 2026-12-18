@@ -80,7 +80,7 @@ class SmallSeaS3Adapter(SmallSeaStorageAdapter):
     #: Codes S3 uses for "this exact key is not there".
     ABSENT_CODES = ("NoSuchKey", "404", "NotFound")
 
-    def download(self, path: str):
+    def _download(self, path: str):
         try:
             response = self.s3.get_object(Bucket=self.bucket_name, Key=path)
             etag_header = response.get("ETag")
