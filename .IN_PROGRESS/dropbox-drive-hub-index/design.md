@@ -192,11 +192,14 @@ It also found that a device whose folder lost can't publish to the chosen one af
   The four-device two-person runs (bob-online and bob-offline) passed on the real Drive and Dropbox on December 18, 943 seconds together.
   Alice's second device used a refresh token from its own sign-in (same app, same Google account) and published into the folder and index her first device's sign-in had created, so under `drive.file` a second sign-in reaches the first one's files.
   Bob's second device reused his Dropbox refresh token.
+- Measured (step 6), December 18, one timed four-device run on the real Drive and Dropbox: a Dropbox create takes about 6.5 seconds against 1.1 for a compare-and-swap, so the three-step create costs about six times as much; a Drive create takes about 3 seconds against 1.
+  A publication (bundle, link, head) costs roughly 16 seconds on Dropbox and 7 on Drive in provider calls.
+  But half of all provider time went to the watcher reading `signals.yaml`, which isn't a provider problem; see the [experiment's README](../../Experiments/real_providers/README.md#providers).
+  Batching isn't decided.
 
 Not covered yet:
 - Drive: whether unused generated IDs expire;
 - invitations and linked-device bootstrap through Dropbox or Drive, other than as the four-device run exercised them;
 - micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
-- the cost of three-step creates;
 - a Drive create whose index write fails leaves a file no index names; nothing cleans it up;
 - a failed OAuth refresh escapes as an HTTP 500 from every Hub route except the Drive IDs endpoint, which reports `cloud_materialization_failed`.
