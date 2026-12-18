@@ -184,8 +184,11 @@ It also found that a device whose folder lost can't publish to the chosen one af
   - a create that stopped after its file and before its index entry read as absent to the owner and to Bob, the next create succeeded, and the stopped create's file remained in the folder;
   - of two devices creating one path at once, one won, the other got "another device created it first", and its file was deleted.
 
+- The original two-person scenario passed on December 18 with Alice on the real Drive and Bob on the real Dropbox, one device each (`Experiments/real_providers/test_two_people.py`, one run, 170 seconds); see [its README](../../Experiments/real_providers/README.md#providers).
+  This ran the Hubs' routes and the Manager's allocation end to end, including Drive IDs through the Hub, an invitation read through Alice's index, and a sender-key distribution through Bob's.
+
 Not covered yet:
-- Drive: whether unused generated IDs expire, and the Hub's Drive path end to end (the run above drives the adapter and reader directly, not through the Hub's routes or the Manager's allocation);
+- Drive: whether unused generated IDs expire;
 - micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
 - identity bootstrap on Dropbox and Drive (step 5);
 - the cost of three-step creates;
