@@ -1,8 +1,10 @@
 # Option A in the Hub: design notes
 
-**Status (December 12):** second draft, after a teammate's review.
-Five questions are decided (below), including Drive's setup (2b).
-Dropbox (step 3) is built and committed, and passed one run against the real Dropbox; Drive (step 4) is built, and its adapter passed one run against the real Drive on December 18; see "Built so far".
+**Status (December 18):** done for this branch.
+Every step in "Order of work" is built, and each has run against the real Dropbox and Drive (see "Built so far"):
+the Hub's indexed adapter on both, the two-person scenario with one device each and with two, identity bootstrap through the index, and a timed run.
+Batching and cheaper Dropbox creates are deferred (below), and the watcher's signal reads became [their own workstream](../watcher-efficiency/notes.md).
+The questions under "Not covered yet" remain open.
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
 
 ## Decisions so far
@@ -10,7 +12,7 @@ Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md)
 | Question | Decision |
 |---|---|
 | How the announcement says "use the index" | The protocol decides: `dropbox` and `gdrive` mean an index, `r2` a base URL. One function, shared by every Hub read path, makes that mapping. No `read_route_kind` field; we reconsider only with a concrete reason. |
-| Batching | Second build, after measuring the Hub. Measure Dropbox's three-step creates separately, so their cost isn't credited to batching later. |
+| Batching | Deferred (December 18), along with cheaper Dropbox creates (callers declaring names unique, section 3). The timed run measured both costs: Dropbox's three-step create is about six times a compare-and-swap, and a publication costs about 16 seconds on Dropbox and 7 on Drive. But the watcher's `signals.yaml` reads took half of all provider time, so we measure again after that is fixed and decide then. |
 | Drive's index file ID | Its own allocation column, `index_file_id`, written by the Manager. (Superseded: parsing it from the read URL stopped working once 2b made the ID exist before any read URL does.) |
 | Drive's setup race | 2b: the Manager allocates with IDs Drive generated, which it gets through the Hub. Setup checks what's there after a 409 and never regenerates IDs. Team creation and acceptance stay offline by leaving a Drive berth unallocated. |
 | Drive v2 and testing-mode sign-in | Both accepted for R&D, as separate risks. Keep the stale-etag probe (`probe_gdrive_cas.py`) as an opt-in regression check; find out whether the app can leave testing mode without a full verification, since `drive.file` is a non-sensitive scope. |
@@ -195,7 +197,7 @@ It also found that a device whose folder lost can't publish to the chosen one af
 - Measured (step 6), December 18, one timed four-device run on the real Drive and Dropbox: a Dropbox create takes about 6.5 seconds against 1.1 for a compare-and-swap, so the three-step create costs about six times as much; a Drive create takes about 3 seconds against 1.
   A publication (bundle, link, head) costs roughly 16 seconds on Dropbox and 7 on Drive in provider calls.
   But half of all provider time went to the watcher reading `signals.yaml`, which isn't a provider problem; see the [experiment's README](../../Experiments/real_providers/README.md#providers).
-  Batching isn't decided.
+  Batching and cheaper Dropbox creates are deferred until the watcher is fixed and the run is measured again (see "Decisions so far").
 
 Not covered yet:
 - Drive: whether unused generated IDs expire;
