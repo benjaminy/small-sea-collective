@@ -1244,7 +1244,7 @@ def test_two_recovery_requests_answered_before_either_is_collected_both_arrive(p
 
 def test_a_collection_that_starts_while_another_is_saving_keeps_both_keys(
         playground_dir, minio_server_gen, monkeypatch):
-    """The second collection runs to completion while the first is about to save."""
+    """The second collection starts once the first has merged its key, before it saves."""
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
@@ -1264,15 +1264,18 @@ def test_a_collection_that_starts_while_another_is_saving_keeps_both_keys(
     def collect_second():
         second["added"] = _take_recovery_keys(bob, a, b, "0b")
     thread = threading.Thread(target=collect_second)
-    save = recovery_keys.save_peer_sender_key
-    def first_save_waits_for_the_second(*args, **kwargs):
-        monkeypatch.setattr(recovery_keys, "save_peer_sender_key", save)
-        thread.start()
-        # Without a write transaction around the first collection, the second
-        # finishes here; with one, it waits for the first to commit.
-        thread.join(timeout=1)
-        save(*args, **kwargs)
-    monkeypatch.setattr(recovery_keys, "save_peer_sender_key", first_save_waits_for_the_second)
+    update = recovery_keys.update_peer_sender_key
+    def first_merge_waits_for_the_second(db, team_id, sender, chain, merge):
+        monkeypatch.setattr(recovery_keys, "update_peer_sender_key", update)
+        def merge_then_wait(record):
+            merged = merge(record)
+            thread.start()
+            # Without a write transaction around the first collection, the
+            # second finishes here; with one, it waits for the first to commit.
+            thread.join(timeout=1)
+            return merged
+        return update(db, team_id, sender, chain, merge_then_wait)
+    monkeypatch.setattr(recovery_keys, "update_peer_sender_key", first_merge_waits_for_the_second)
 
     assert _take_recovery_keys(bob, a, b, "0a") == 1
     thread.join(timeout=10)

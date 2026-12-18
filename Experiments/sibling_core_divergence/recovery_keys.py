@@ -23,7 +23,6 @@ The request travels as a function argument; there is no channel for it yet.
 """
 
 import json
-import sqlite3
 from dataclasses import replace
 
 import anyio
@@ -33,7 +32,7 @@ from small_sea_manager import provisioning
 from small_sea_note_to_self.sender_keys import (
     load_peer_sender_key,
     load_team_sender_key,
-    save_peer_sender_key,
+    update_peer_sender_key,
 )
 from wrasse_trust.keys import key_id_from_public
 
@@ -202,13 +201,7 @@ def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_ke
         associated_data=_associated_data(team_id, sender_device_key_id, own_device_key_id, request_id))
     contents = json.loads(plaintext)
 
-    db = provisioning.device_local_db_path(root, participant)
-    # Read, merge and save in one write transaction, so another collection
-    # can't save between this one's read and its save.
-    conn = sqlite3.connect(db, isolation_level=None)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        record = load_peer_sender_key(db, team_id, sender_device_key_id, bytes.fromhex(contents["sender_chain_id"]))
+    def merge(record):
         if record is None:
             raise ValueError("this device doesn't hold the sender's chain yet")
         skipped = dict(record.skipped_message_keys)
@@ -218,10 +211,10 @@ def take_recovery_keys(manager, backend, team_name, member_hex, sender_device_ke
             if iteration < record.iteration and iteration not in skipped:
                 skipped[iteration] = bytes.fromhex(key_hex)
                 added += 1
-        save_peer_sender_key(db, team_id, replace(record, skipped_message_keys=skipped), connection=conn)
-        conn.execute("COMMIT")
-    finally:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        conn.close()
-    return added
+        return replace(record, skipped_message_keys=skipped), added
+
+    # The shared update loads, merges and saves in one write transaction, as
+    # the Hub's reads do, so neither can overwrite the other's keys.
+    return update_peer_sender_key(
+        provisioning.device_local_db_path(root, participant), team_id, sender_device_key_id,
+        bytes.fromhex(contents["sender_chain_id"]), merge)

@@ -449,7 +449,33 @@ Collecting recovery keys read the receiver record, added keys, and saved the who
 A collection that ran start to finish between another's read and its save was overwritten, though both reported success.
 Collection now reads, merges and saves in one write transaction.
 A new test starts the second collection when the first is about to save; without the transaction Bob ends with one of the two keys.
-The Hub's ordinary read (`decrypt_group_payload`) still loads, advances and saves the record in separate steps, so a read can still overwrite a collection, and a collection can overwrite a read's progress.
+The Hub's ordinary read (`decrypt_group_payload`) still loaded, advanced and saved the record in separate steps, so a read that loaded before a collection could save over it; see the eleventh round.
+
+## Eleventh round: one transaction for every receiver update, and checked imports (December 16, 2026)
+
+A reviewer found the tenth round's remaining race in the running code, and a second path around the distribution checks.
+
+**A Hub read could discard a recovered key.**
+Against MinIO, with the Hub's own `decrypt_group_payload`, the reviewer had Bob collect a recovery answer while a read was between loading his receiver record and saving it; the read saved its earlier copy and the recovered key disappeared.
+NoteToSelf now has one way to change a stored receiver chain, `update_peer_sender_key`: it loads, changes and saves the record inside one `BEGIN IMMEDIATE` transaction, and saves nothing if the change raises.
+The Hub's read and the experiment's collection both use it, so neither can save over the other; the same should hold for two Hub reads of one chain, which no test covers.
+A Hub micro test has a recovery arrive in the middle of a read; afterwards Bob can still read the message whose key was recovered.
+Without the transaction that test fails with `No skipped key for iteration 0 (current iteration: 2)`, and the experiment's two-collection test loses a key again.
+
+**Imported receiver records weren't checked.**
+A linked device's bootstrap brings the authorizer's distribution and its receiver records, and installs a record in preference to the distribution of the same chain.
+The records went through the old, unchecked deserializer, so a malformed record defeated the distribution's checks; and both were read only after the bootstrap had written the Core clone and the authority anchor.
+`deserialize_sender_key_record` now applies the distribution's field checks, and checks the kept message keys: digit-string iterations below the record's own, and 32-byte keys.
+The bootstrap checks the distribution and every record before it writes anything.
+A micro test has A add a record for its own chain with a one-byte kept key; B refuses the bootstrap with no clone, origin, anchor or receiver record written.
+It fails both with the old order (the clone exists) and without the kept-key check (nothing is refused).
+
+**Overlapping distribution builders can't happen inside one Hub.**
+The reviewer forced an order in which two reconciliations each built a distribution and the less useful one was uploaded last.
+In the Hub, the watcher is the only thing that uploads distributions, and every watcher pass holds `watcher_lock`, so two passes never interleave.
+The Manager's other builders, teammate removal and `Manager.reconcile_runtime_state`, return artifacts that nothing uploads; the watcher builds and delivers them again on its next pass.
+The order needs two Hubs running on one installation, or a second uploader; nothing here checks whether two Hubs can run on one installation.
+No safeguard was built.
 
 ## Open questions
 
@@ -462,7 +488,7 @@ The Hub's ordinary read (`decrypt_group_payload`) still loads, advances and save
 - Should a device send keys for iterations it can't tie to a published object?
 - How does a reader get a sender's earlier chain once a newer chain's distribution has replaced it?
   A reviewer suggests giving each chain its own distribution path, so a newer chain no longer replaces an older one.
-- Should the Hub's read and a collection of recovery keys share one write transaction?
+- Can two Hubs run on one installation? If so, two watchers can build distributions for one target at once, and the less useful one can arrive last.
 - A Hub endpoint for prekey bundles, and whether they should also stay in Core.
 - Should the token, or something it carries, be signed, so the snapshot digest doesn't depend on the channel?
 
