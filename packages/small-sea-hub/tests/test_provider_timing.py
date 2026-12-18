@@ -34,9 +34,13 @@ def test_each_operation_logs_its_name_path_duration_and_outcome(caplog):
     adapter = _Adapter()
     adapter.download("latest-link.yaml")
     adapter.upload_fresh("L-1.yaml", b"x")
+    adapter.upload_if_match("B-1.bundle", b"x", "*")
+    adapter.upload_if_match("latest-link.yaml", b"x", "etag-1")
     assert [(l["who"], l["op"], l["path"], l["outcome"]) for l in _lines(caplog)] == [
         ("_Adapter", "download", "latest-link.yaml", "ok"),
-        ("_Adapter", "upload_fresh", "L-1.yaml", "failed"),
+        ("_Adapter", "create", "L-1.yaml", "failed"),
+        ("_Adapter", "create", "B-1.bundle", "failed"),
+        ("_Adapter", "upload_if_match", "latest-link.yaml", "failed"),
     ]
 
 

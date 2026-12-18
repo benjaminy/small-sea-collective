@@ -69,6 +69,15 @@ This rules out presigned URLs, which are per object and expire.
   Each second device joined its person's identity by reading NoteToSelf through the index, joined the team, delivered and received sender keys, and read a change published by the other person's second device.
   In bob-offline, Bob learned about Alice's second device from its sender-key distribution while her first device was offline.
   Alice's second device signed in to Drive separately (its own refresh token, same app and account) and published into the folder her first device's sign-in created; Bob's second device reused his Dropbox token.
+- **Where a Drive and Dropbox run's time goes** (December 18; one timed bob-online run, Alice on Drive, Bob on Dropbox; 455 seconds of steps, against 36 on MinIO).
+  The four Hubs made 1,532 provider calls taking 1,220 seconds in all (Hubs run at once, so this exceeds the run's length).
+  - Reading `signals.yaml` took 49% of that: 939 reads, 600 seconds, about 0.55 to 0.8 seconds each. Most come from the watcher passes described under "Other findings".
+  - Reading runtime artifacts (sender-key distributions, prekey bundles) took another 18%.
+  - A create on Dropbox took about 6.5 seconds (links, bundles, a first `signals.yaml`, a new runtime artifact), against 1.1 seconds for a compare-and-swap of an existing `signals.yaml`: the three-step create, with its index update, costs about six times as much.
+  - A create on Drive took about 2.8 to 3.4 seconds, against about 1 second for a compare-and-swap.
+  - So one publication (a bundle, a link and the head) costs roughly 16 seconds on Dropbox and 7 on Drive in provider calls alone.
+  - Anonymous reads through an index took about 0.7 seconds for a link or a bundle.
+  This run's report labels a create of a link or bundle `upload_if_match`, because the Hub passes `"*"` to it; later runs label it `create`.
 
 ## ntfy
 

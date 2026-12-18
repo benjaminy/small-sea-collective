@@ -43,7 +43,7 @@ class SmallSeaStorageAdapter:
     def upload_fresh(
         self, path: str, data: bytes, content_type: str = "application/octet-stream"
     ):
-        return timed_provider_call(self._timing_name(), "upload_fresh", path,
+        return timed_provider_call(self._timing_name(), "create", path,
                                    lambda: self._upload(path, data, "*", content_type))
 
     def upload_if_match(
@@ -53,7 +53,9 @@ class SmallSeaStorageAdapter:
         expected_etag: str,
         content_type: str = "application/octet-stream",
     ):
-        return timed_provider_call(self._timing_name(), "upload_if_match", path,
+        # The Hub's uploads pass "*" here for a create-only write.
+        op = "create" if expected_etag == "*" else "upload_if_match"
+        return timed_provider_call(self._timing_name(), op, path,
                                    lambda: self._upload(path, data, expected_etag, content_type))
 
     def materialize(self) -> MaterializationOutcome:
