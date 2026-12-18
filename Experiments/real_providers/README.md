@@ -62,9 +62,12 @@ This rules out presigned URLs, which are per object and expire.
   The Hub's index adapters ([design notes](../../.IN_PROGRESS/dropbox-drive-hub-index/design.md)) replaced those reads.
   Every step up to the second devices passed: Alice's Drive folder and index created with IDs the Hub got from Drive, Bob's acceptance of her invitation, Bob's Dropbox berth, each person's Files change read by the other through the other's index, ntfy pushes, and Bob's sender-key distribution reaching Alice after she came back online.
   Alice's Hub authorized both of Bob's signed commits.
-  The run stops before linking second devices, because identity bootstrap supports only S3 and R2.
+  That run stopped before linking second devices, because identity bootstrap then supported only S3 and R2.
   Each person's section named the provider's OAuth section (`provider = "gdrive"`), chosen with `SMALL_SEA_PEOPLE`; the test's docstring explains.
   The run recorded no timing per step.
+- **With bootstrap on Drive and Dropbox, all four devices worked** (December 18; one run each of bob-online and bob-offline, 943 seconds together, against 424 seconds for R2 on December 1).
+  Each second device joined its person's identity by reading NoteToSelf through the index, joined the team, delivered and received sender keys, and read a change published by the other person's second device.
+  In bob-offline, Bob learned about Alice's second device from its sender-key distribution while her first device was offline.
 
 ## ntfy
 

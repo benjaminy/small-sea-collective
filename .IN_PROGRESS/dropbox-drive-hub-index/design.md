@@ -190,10 +190,11 @@ It also found that a device whose folder lost can't publish to the chosen one af
 - Identity bootstrap (step 5): a joining device reads NoteToSelf through the berth's index, which the welcome bundle's descriptor names as its read URL; `/bootstrap/cloud_file` takes `expect_present`.
   Micro tests in the Hub's `test_bootstrap_decryption.py` and the Manager's `test_identity_join_r2.py`.
   The four-device two-person runs (bob-online and bob-offline) passed on the real Drive and Dropbox on December 18, 943 seconds together.
+  Alice's second device used a refresh token from its own sign-in (same app, same Google account) and published into the folder and index her first device's sign-in had created, so under `drive.file` a second sign-in reaches the first one's files.
+  Bob's second device reused his Dropbox refresh token.
 
 Not covered yet:
 - Drive: whether unused generated IDs expire;
-- whether a second device's own OAuth sign-in sees the files the first device's sign-in created under `drive.file` (the run above may have reused one sign-in; to be confirmed);
 - invitations and linked-device bootstrap through Dropbox or Drive, other than as the four-device run exercised them;
 - micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
 - the cost of three-step creates;
