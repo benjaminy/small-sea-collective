@@ -738,5 +738,7 @@ class ExplicitProxyStore(_HubStore):
 class BootstrapProxyStore(_HubStore):
     """Read-only view of the cloud location bound to a bootstrap token."""
 
+    _sends_expect_present = True
+
     def _download_endpoint(self, cloud_path: str):
         return "/bootstrap/cloud_file", {"path": cloud_path}

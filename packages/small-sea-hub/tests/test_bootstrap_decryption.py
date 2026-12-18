@@ -257,3 +257,55 @@ def test_an_r2_join_without_a_read_url_reads_nothing(env, r2_reads):
 
     with pytest.raises(SmallSeaBackendExn, match="read URL"):
         env.backend.bootstrap_cloud_file(_session(env), PATH)
+
+
+INDEXED_REMOTES = {
+    "gdrive": {"protocol": "gdrive", "url": "https://www.googleapis.com/drive/v3",
+               "bucket": "folder-id",
+               "read_url": "https://drive.google.com/uc?export=download&id=index-id"},
+    "dropbox": {"protocol": "dropbox", "url": "https://api.dropboxapi.com/2",
+                "bucket": "ss-alice", "read_url": "https://www.dropbox.com/s/index/link-index.yaml?dl=1"},
+}
+
+
+@pytest.fixture()
+def index_reads(env, monkeypatch):
+    """A dict standing in for a berth's index and the objects it names."""
+    reads = {}
+    asked = []
+
+    def download_through_index(protocol, index_url, path, label, expect_present=False):
+        asked.append((protocol, index_url, path, expect_present))
+        if (index_url, path) not in reads:
+            return False, None, SimpleNamespace(absent=True)
+        return True, reads[(index_url, path)], "etag"
+
+    monkeypatch.setattr(env.backend, "_download_through_index", download_through_index)
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: pytest.fail("an indexed read went to S3"))
+    return SimpleNamespace(objects=reads, asked=asked)
+
+
+@pytest.mark.parametrize("protocol", INDEXED_REMOTES)
+def test_a_drive_or_dropbox_join_reads_through_the_index_and_decrypts(env, index_reads, protocol):
+    remote = INDEXED_REMOTES[protocol]
+    _pend_r2(env, remote)
+    index_reads.objects[(remote["read_url"], PATH)] = encrypt_epoch_payload(
+        env.local_db, b"Alice's link", publication_context(TEAM_ID, BERTH_ID, PATH)
+    )
+
+    ok, data, _etag = env.backend.bootstrap_cloud_file(_session(env), PATH)
+    assert ok and data == b"Alice's link"
+    ok, _data, failure = env.backend.bootstrap_cloud_file(_session(env), "L-1.yaml", expect_present=True)
+    assert not ok and failure.absent
+    assert index_reads.asked == [
+        (protocol, remote["read_url"], PATH, False),
+        (protocol, remote["read_url"], "L-1.yaml", True),
+    ]
+
+
+@pytest.mark.parametrize("protocol", INDEXED_REMOTES)
+def test_a_drive_or_dropbox_join_without_a_read_url_reads_nothing(env, index_reads, protocol):
+    _pend_r2(env, {k: v for k, v in INDEXED_REMOTES[protocol].items() if k != "read_url"})
+
+    with pytest.raises(SmallSeaBackendExn, match="read URL"):
+        env.backend.bootstrap_cloud_file(_session(env), PATH)

@@ -46,10 +46,13 @@ other names and name them in SMALL_SEA_PEOPLE (Alice's first):
 
     SMALL_SEA_PEOPLE=alice_drive,bob_dropbox
 
-A Drive or Dropbox run has one device per person: it stops once each has
-read the other's change, since linking a second device needs identity
-bootstrap, which supports only S3 and R2. Only the bob-online run applies;
-bob-offline differs only in the second-device steps.
+A second device signs in with the same OAuth credentials unless the
+person's section names another provider section for it, holding a refresh
+token from a second sign-in to the same app:
+
+    [alice_drive]
+    provider = "gdrive"
+    second_device = "gdrive_laptop"   # a section with its own refresh_token
 
 Without an [ntfy] section, the Hubs use a local ntfy server in Docker.
 
@@ -120,7 +123,25 @@ def _provider(config, person):
     if "provider" not in section:
         return section
     name = section["provider"]
-    return {**config[name], "protocol": name, "endpoint": OAUTH_PROVIDER_URLS[name]}
+    provider = {**config[name], "protocol": name, "endpoint": OAUTH_PROVIDER_URLS[name]}
+    provider["second_device_credentials"] = config[section.get("second_device", name)]
+    return provider
+
+
+def _connect_second_device(manager, account_id, provider):
+    """Give a person's second device its own credentials for their account."""
+    if _indexed(provider):
+        # The account row, with its client ID, came over in NoteToSelf.
+        credentials = provider["second_device_credentials"]
+        manager.connect_cloud_storage_credentials(
+            account_id, client_secret=credentials.get("client_secret"),
+            refresh_token=credentials.get("refresh_token"),
+            access_token=credentials.get("access_token"))
+    elif provider.get("protocol") == "r2":
+        manager.connect_cloud_storage_credentials(account_id, access_token=provider["api_token"])
+    else:
+        manager.connect_cloud_storage_credentials(
+            account_id, access_key=provider["access_key"], secret_key=provider["secret_key"])
 
 
 def _indexed(provider):
@@ -336,9 +357,6 @@ def _device_local_rows(root, participant, sql, params=()):
 def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch, request, bob_offline):
     report = Report(tmp_path / "report.json")
     alice_provider, bob_provider, ntfy_url = _providers(minio_server_gen, request)
-    one_device = _indexed(alice_provider) or _indexed(bob_provider)
-    if one_device and bob_offline:
-        pytest.skip("Drive and Dropbox runs have one device per person; bob-offline differs only after that")
     alice_root = tmp_path / "alice-home"
     bob_root = tmp_path / "bob-home"
     alice_port, bob_port, alice2_port, bob2_port = reserve_ports([None, None, None, None])
@@ -516,9 +534,6 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             entry["verdicts"] = {v["commit"][:12]: v["result"] for v in verdicts}
             assert verdicts and {v["result"] for v in verdicts} == {"authorized"}, verdicts
 
-        if one_device:
-            return
-
         # ---- Alice's second device ----
 
         def bob_learns_about_second_device():
@@ -553,13 +568,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
         with report.step("alice's second device connects her storage credentials"):
             alice2_manager = TeamManager(alice2_root, alice, _http_client=alice2_http)
             [account] = alice2_manager.list_cloud_storage()
-            if alice_provider.get("protocol") == "r2":
-                alice2_manager.connect_cloud_storage_credentials(
-                    account["id"], access_token=alice_provider["api_token"])
-            else:
-                alice2_manager.connect_cloud_storage_credentials(
-                    account["id"], access_key=alice_provider["access_key"],
-                    secret_key=alice_provider["secret_key"])
+            _connect_second_device(alice2_manager, account["id"], alice_provider)
 
         with report.step("alice's second device joins the team") as entry:
             anyio.run(alice2_manager.refresh_note_to_self)
@@ -691,13 +700,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
         with report.step("bob's second device connects his storage credentials"):
             bob2_manager = TeamManager(bob2_root, bob, _http_client=bob2_http)
             [account] = bob2_manager.list_cloud_storage()
-            if bob_provider.get("protocol") == "r2":
-                bob2_manager.connect_cloud_storage_credentials(
-                    account["id"], access_token=bob_provider["api_token"])
-            else:
-                bob2_manager.connect_cloud_storage_credentials(
-                    account["id"], access_key=bob_provider["access_key"],
-                    secret_key=bob_provider["secret_key"])
+            _connect_second_device(bob2_manager, account["id"], bob_provider)
 
         with report.step("bob's second device joins the team"):
             anyio.run(bob2_manager.refresh_note_to_self)

@@ -1518,11 +1518,12 @@ async def proxy_cloud_file(
 @app.get("/bootstrap/cloud_file")
 async def bootstrap_cloud_file(
     path: str,
+    expect_present: bool = False,
     session_hex: str = Depends(_require_bootstrap_session),
 ):
     try:
         ok, data, etag = await _in_thread(
-            app.state.backend.bootstrap_cloud_file, session_hex, path
+            app.state.backend.bootstrap_cloud_file, session_hex, path, expect_present
         )
     except PublicationExn as exn:
         return _publication_failure_response(exn)

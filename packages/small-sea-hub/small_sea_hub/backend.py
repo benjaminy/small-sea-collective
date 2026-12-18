@@ -1233,7 +1233,7 @@ class SmallSeaBackend:
                 raise SmallSeaBackendExn("A decrypting bootstrap session needs the join attempt's secret")
             secret_hash = attempt_secret_hash(attempt_secret)
             pending = self._pending_identity_bootstrap(participant_hex, secret_hash)
-            if pending["remote_protocol"] not in ("s3", "r2"):
+            if pending["remote_protocol"] not in ("s3", "r2", *INDEX_READ_HOSTS):
                 raise SmallSeaBackendExn(
                     f"Unsupported bootstrap protocol: {pending['remote_protocol']}"
                 )
@@ -2181,8 +2181,12 @@ class SmallSeaBackend:
                 f"Unsupported proxy protocol without a read URL: {protocol}"
             )
 
-    def bootstrap_cloud_file(self, token_hex: str, path: str):
-        """Download a bootstrap file from a descriptor-scoped cloud location."""
+    def bootstrap_cloud_file(self, token_hex: str, path: str, expect_present: bool = False):
+        """Download a bootstrap file from a descriptor-scoped cloud location.
+
+        `expect_present` means what it does for peer reads: a link or bundle
+        that a head names, which an indexed berth's reader keeps looking for.
+        """
         bootstrap = self._lookup_bootstrap_session(token_hex)
         pending = None
         if bootstrap.participant_hex is not None:
@@ -2194,13 +2198,14 @@ class SmallSeaBackend:
             url, bucket = pending["remote_url"], pending["remote_bucket"]
         else:
             protocol, url, bucket = bootstrap.protocol, bootstrap.url, bootstrap.bucket
-        if protocol == "r2" and pending is not None:
-            # R2 refuses anonymous reads through its S3 API, so the joining
-            # device reads through the bucket's public read URL instead.
+        if pending is not None and protocol in ("r2", *INDEX_READ_HOSTS):
+            # R2 refuses anonymous reads through its S3 API, and Dropbox and
+            # Drive serve objects anonymously only through the berth's index,
+            # so the joining device reads through the recorded read URL.
             if not pending["remote_read_url"]:
-                raise SmallSeaBackendExn("An R2 bootstrap needs the bucket's read URL")
-            ok, data_bytes, etag = _download_from_read_url(
-                pending["remote_read_url"], path, "Bootstrap download"
+                raise SmallSeaBackendExn(f"A {protocol} bootstrap needs the berth's read URL")
+            ok, data_bytes, etag = self._download_from_route(
+                protocol, pending["remote_read_url"], path, "Bootstrap download", expect_present
             )
             if not ok:
                 return False, None, etag

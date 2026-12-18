@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from cod_sync.store import (
+    BootstrapProxyStore,
     CandidateInspectionStore,
     ExplicitProxyStore,
     LocalFolderStore,
@@ -231,7 +232,8 @@ async def test_peer_reads_go_to_the_peer_endpoint():
 @pytest.mark.parametrize("make_store", [
     lambda client: PeerSmallSeaStore("session", "aa" * 16, client),
     lambda client: ExplicitProxyStore("session", "dropbox", "", "", client, read_url="https://index"),
-], ids=["peer", "explicit-proxy"])
+    lambda client: BootstrapProxyStore("bootstrap-token", client),
+], ids=["peer", "explicit-proxy", "bootstrap"])
 async def test_reads_of_named_links_and_bundles_say_they_expect_the_object(make_store, tmp_path):
     client = hub(lambda r: httpx.Response(200, headers=OCTETS, content=b"x"))
     store = make_store(client)

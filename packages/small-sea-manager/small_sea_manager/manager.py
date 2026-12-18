@@ -56,6 +56,10 @@ from small_sea_manager import provisioning
 from small_sea_note_to_self.db import attached_note_to_self_connection
 
 _CORE_APP = "SmallSeaCollectiveCore"
+#: Providers a joining device can read NoteToSelf from; it has no credentials.
+_BOOTSTRAP_PROTOCOLS = ("s3", "r2", "dropbox", "gdrive")
+#: Of those, the ones it reads through the berth's recorded read URL.
+_READ_URL_BOOTSTRAP_PROTOCOLS = ("r2", "dropbox", "gdrive")
 
 #: The mode of every NoteToSelf Hub session the Manager opens (#270).
 #: "encrypted" makes the Hub encrypt NoteToSelf with the participant's shared
@@ -534,24 +538,33 @@ class TeamManager:
                 berth_id,
             )
             if allocation is None:
-                allocation = provisioning.add_berth_cloud_allocation_by_berth_id(
-                    self.root_dir,
-                    self.participant_hex,
-                    berth_id,
-                    cloud["id"],
-                )
+                try:
+                    allocation = provisioning.add_berth_cloud_allocation_by_berth_id(
+                        self.root_dir,
+                        self.participant_hex,
+                        berth_id,
+                        cloud["id"],
+                    )
+                except provisioning.DriveIdsRequired as exn:
+                    drive_ids = await nts_session.drive_ids(exn.cloud_storage_id_hex)
+                    allocation = provisioning.add_berth_cloud_allocation_by_berth_id(
+                        self.root_dir, self.participant_hex, berth_id, cloud["id"],
+                        drive_ids={"cloud_storage_id": exn.cloud_storage_id_hex, **drive_ids},
+                    )
             # The allocation, not the first registered account, says which
             # provider holds NoteToSelf; every descriptor field comes from it.
-            if allocation["protocol"] not in ("s3", "r2"):
+            if allocation["protocol"] not in _BOOTSTRAP_PROTOCOLS:
                 raise ValueError(
                     f"Unsupported identity bootstrap provider: {allocation['protocol']}"
                 )
-            if allocation["protocol"] == "r2":
-                # The joining device has no credentials yet, and R2 refuses
-                # anonymous reads through its S3 API. Storage setup turns on
-                # the bucket's public read URL and records it on the allocation.
-                # NoteToSelf objects are encrypted, so the URL exposes which
-                # objects exist and when they change, not their contents.
+            if allocation["protocol"] in _READ_URL_BOOTSTRAP_PROTOCOLS:
+                # The joining device has no credentials yet. R2 refuses
+                # anonymous reads through its S3 API, and Dropbox and Drive
+                # serve objects anonymously only through the berth's index.
+                # Storage setup records the read URL (R2's public domain, or
+                # the index's URL) on the allocation. NoteToSelf objects are
+                # encrypted, so the URL exposes which objects exist and when
+                # they change, not their contents.
                 await nts_session.ensure_cloud_ready()
                 allocation = provisioning.get_berth_cloud_allocation_for_berth(
                     self.root_dir, self.participant_hex, berth_id,
@@ -561,9 +574,9 @@ class TeamManager:
             "url": allocation["url"],
             "bucket": allocation["location"],
         }
-        if allocation["protocol"] == "r2":
+        if allocation["protocol"] in _READ_URL_BOOTSTRAP_PROTOCOLS:
             if not allocation.get("read_url"):
-                raise ValueError("Storage setup recorded no read URL for the NoteToSelf bucket")
+                raise ValueError("Storage setup recorded no read URL for the NoteToSelf berth")
             descriptor["read_url"] = allocation["read_url"]
         return descriptor
 
