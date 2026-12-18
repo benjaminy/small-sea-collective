@@ -1,9 +1,11 @@
-# Option A in the Hub: design notes
+# Indexed Dropbox and Google Drive storage in the Hub
 
-**Status (December 18):** done for this branch.
-Every step in "Order of work" is built, and each has run against the real Dropbox and Drive (see "Built so far"):
-the Hub's indexed adapter on both, the two-person scenario with one device each and with two, identity bootstrap through the index, and a timed run.
-Batching and cheaper Dropbox creates are deferred (below), and the watcher's signal reads became [their own workstream](../watcher-efficiency/notes.md).
+**Completed December 18, 2026.**
+Alice on Google Drive and Bob on Dropbox exchanged Files changes and linked second devices through the Hub.
+The four-device runs covered both Bob being online and Bob returning after Alice’s first device went offline.
+The separate allocation dispute experiment used a fake Drive.
+We deferred batching and cheaper Dropbox creates.
+[#318](https://github.com/benjaminy/small-sea-collective/issues/318) tracks [redundant signal reads](watcher.md).
 The questions under "Not covered yet" remain open.
 Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md) (why A, and the four experiment runs) and [the reads note](../../Documentation/dropbox-drive-reads.md) (what each provider does).
 
@@ -12,7 +14,7 @@ Background: [the design sketch](../../Documentation/dropbox-drive-hub-design.md)
 | Question | Decision |
 |---|---|
 | How the announcement says "use the index" | The protocol decides: `dropbox` and `gdrive` mean an index, `r2` a base URL. One function, shared by every Hub read path, makes that mapping. No `read_route_kind` field; we reconsider only with a concrete reason. |
-| Batching | Deferred (December 18), along with cheaper Dropbox creates (callers declaring names unique, section 3). The timed run measured both costs: Dropbox's three-step create is about six times a compare-and-swap, and a publication costs about 16 seconds on Dropbox and 7 on Drive. But the watcher's `signals.yaml` reads took half of all provider time, so we measure again after that is fixed and decide then. |
+| Batching | Deferred (December 18), along with cheaper Dropbox creates (callers declaring names unique, section 3). The timed run measured both costs: Dropbox's three-step create is about six times a compare-and-swap, and a publication costs about 16 seconds on Dropbox and 7 on Drive. Signal reads took about half the cumulative time in measured storage operations. Measure publication latency again after reducing redundant reads. |
 | Drive's index file ID | Its own allocation column, `index_file_id`, written by the Manager. (Superseded: parsing it from the read URL stopped working once 2b made the ID exist before any read URL does.) |
 | Drive's setup race | 2b: the Manager allocates with IDs Drive generated, which it gets through the Hub. Setup checks what's there after a 409 and never regenerates IDs. Team creation and acceptance stay offline by leaving a Drive berth unallocated. |
 | Drive v2 and testing-mode sign-in | Both accepted for R&D, as separate risks. Keep the stale-etag probe (`probe_gdrive_cas.py`) as an opt-in regression check; find out whether the app can leave testing mode without a full verification, since `drive.file` is a non-sensitive scope. |
@@ -132,7 +134,7 @@ The probe (December 12) found:
 So the reader uses the response's ETag if there is one (Dropbox) and otherwise a SHA-256 of the bytes (Drive), which detects change but can't be sent back to the provider; a reader never does.
 Dropbox serves these files as `application/binary`, not `application/octet-stream`; the reader refuses only HTML, so that is fine.
 
-**Invitations and bootstrap.** `proxy_cloud_file` and `bootstrap_cloud_file` need the same index branch; bootstrap supports only S3 and R2 today.
+**Invitations and bootstrap.** Both `proxy_cloud_file` and `bootstrap_cloud_file` read Dropbox and Drive objects through the index.
 
 **What goes.** The Dropbox branches in `_download_peer_file_for` and `proxy_cloud_file` read a teammate's folder with the reader's own token, which assumes everyone shares one Dropbox account.
 
@@ -196,7 +198,8 @@ It also found that a device whose folder lost can't publish to the chosen one af
   Bob's second device reused his Dropbox refresh token.
 - Measured (step 6), December 18, one timed four-device run on the real Drive and Dropbox: a Dropbox create takes about 6.5 seconds against 1.1 for a compare-and-swap, so the three-step create costs about six times as much; a Drive create takes about 3 seconds against 1.
   A publication (bundle, link, head) costs roughly 16 seconds on Dropbox and 7 on Drive in provider calls.
-  But half of all provider time went to the watcher reading `signals.yaml`, which isn't a provider problem; see the [experiment's README](../../Experiments/real_providers/README.md#providers).
+  The [experiment](../../Experiments/real_providers/README.md#providers) attributed about half the cumulative time in measured operations to `signals.yaml` reads.
+  The Hubs work concurrently, so this does not tell us how much faster the run would be without redundant reads.
   Batching and cheaper Dropbox creates are deferred until the watcher is fixed and the run is measured again (see "Decisions so far").
 
 Not covered yet:
@@ -204,4 +207,4 @@ Not covered yet:
 - invitations and linked-device bootstrap through Dropbox or Drive, other than as the four-device run exercised them;
 - micro tests of the NoteToSelf push and route-preparation paths fetching Drive IDs (reconciliation's is tested);
 - a Drive create whose index write fails leaves a file no index names; nothing cleans it up;
-- a failed OAuth refresh escapes as an HTTP 500 from every Hub route except the Drive IDs endpoint, which reports `cloud_materialization_failed`.
+- a failed OAuth refresh can return HTTP 500 outside the Drive IDs endpoint ([#321](https://github.com/benjaminy/small-sea-collective/issues/321)).

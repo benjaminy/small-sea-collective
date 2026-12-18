@@ -1,7 +1,7 @@
 """Research code: join a sibling device's published Core history with this device's.
 
 Not the Manager's integration path. It follows the design in
-.IN_PROGRESS/sibling-core-sync/design.md so the experiment can test that
+Experiments/sibling_core_divergence/design.md so the experiment can test that
 design before any of it moves into the Manager.
 
 The steps:

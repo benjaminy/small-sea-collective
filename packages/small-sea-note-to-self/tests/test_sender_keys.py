@@ -99,4 +99,3 @@ def test_a_malformed_receiver_record_is_refused(fields):
     assert deserialize_sender_key_record(data) == record
     with pytest.raises(ValueError, match="^Receiver record"):
         deserialize_sender_key_record({**data, **fields})
-

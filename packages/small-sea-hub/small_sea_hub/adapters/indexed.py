@@ -1,10 +1,10 @@
 """A per-berth path index for providers that serve objects only through per-object URLs.
 
-On Dropbox (and later Google Drive) a teammate can read an object anonymously
+On Dropbox and Google Drive a teammate can read an object anonymously
 only through a URL the provider assigned to that object, so the owner's Hub
 keeps link-index.yaml in the berth, mapping each path to its URL, and the
 storage announcement carries the index's own URL. A teammate's Hub looks
-paths up in the index. See .IN_PROGRESS/dropbox-drive-hub-index/design.md
+paths up in the index. See Archive/design-record-dropbox-drive-hub-index/design.md
 and Documentation/dropbox-drive-hub-design.md.
 
 IndexedStorageAdapter is the owner's side, over a raw provider adapter.

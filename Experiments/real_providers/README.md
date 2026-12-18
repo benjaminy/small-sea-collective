@@ -59,7 +59,7 @@ This rules out presigned URLs, which are per object and expire.
   Dropbox peer reads used the reader's own token with the writer's folder prefix, which works only if both people share one account.
   The Google Drive adapter serves only a person's own storage.
 - **Alice on Google Drive and Bob on Dropbox collaborated, one device each** (December 18; one run, one test account per provider, 170 seconds).
-  The Hub's index adapters ([design notes](../../.IN_PROGRESS/dropbox-drive-hub-index/design.md)) replaced those reads.
+  The Hub's index adapters ([design notes](../../Archive/design-record-dropbox-drive-hub-index/design.md)) replaced those reads.
   Every step up to the second devices passed: Alice's Drive folder and index created with IDs the Hub got from Drive, Bob's acceptance of her invitation, Bob's Dropbox berth, each person's Files change read by the other through the other's index, ntfy pushes, and Bob's sender-key distribution reaching Alice after she came back online.
   Alice's Hub authorized both of Bob's signed commits.
   That run stopped before linking second devices, because identity bootstrap then supported only S3 and R2.
@@ -72,7 +72,7 @@ This rules out presigned URLs, which are per object and expire.
 - **Where a Drive and Dropbox run's time goes** (December 18; one timed bob-online run, Alice on Drive, Bob on Dropbox; 455 seconds of steps, against 36 on MinIO).
   The four Hubs made 1,532 provider calls taking 1,220 seconds in all (Hubs run at once, so this exceeds the run's length).
   - Reading `signals.yaml` took 49% of that: 939 reads, 600 seconds, about 0.55 to 0.8 seconds each. Most come from the watcher passes described under "Other findings".
-  - Reading runtime artifacts (sender-key distributions, prekey bundles) took another 18%.
+  - Reading runtime artifacts took another 18%.
   - A create on Dropbox took about 6.5 seconds (links, bundles, a first `signals.yaml`, a new runtime artifact), against 1.1 seconds for a compare-and-swap of an existing `signals.yaml`: the three-step create, with its index update, costs about six times as much.
   - A create on Drive took about 2.8 to 3.4 seconds, against about 1 second for a compare-and-swap.
   - So one publication (a bundle, a link and the head) costs roughly 16 seconds on Dropbox and 7 on Drive in provider calls alone.
@@ -131,7 +131,7 @@ This rules out presigned URLs, which are per object and expire.
   This is the Hub's watcher, not a provider; it is recorded here because a provider makes it expensive.
   Not yet known: why one pass reads the same file several times (one read per watched session is a guess).
   On the real Drive and Dropbox, `signals.yaml` reads took about half of all provider time (see "Where a Drive and Dropbox run's time goes").
-  Fixing this is its own workstream ([notes](../../.IN_PROGRESS/watcher-efficiency/notes.md)).
+  [#318](https://github.com/benjaminy/small-sea-collective/issues/318) tracks the [watcher follow-up](../../Archive/design-record-dropbox-drive-hub-index/watcher.md).
 
 ## Deferred
 

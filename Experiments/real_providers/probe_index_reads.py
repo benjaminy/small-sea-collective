@@ -1,4 +1,4 @@
-"""Probe two unknowns in the Hub design for option A (.IN_PROGRESS/dropbox-drive-hub-index/design.md).
+"""Probe two unknowns in the Hub design for option A (Archive/design-record-dropbox-drive-hub-index/design.md).
 
 1. ETags on anonymous downloads. The Hub notices a teammate's changes by
    comparing etags, and its read-URL path refuses a response without one.

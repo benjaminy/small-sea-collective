@@ -4,7 +4,8 @@ Can two of a participant's devices both keep changing a team's Core when they sh
 
 **Paused (December 18, 2026).**
 Work on sender-key recovery and sibling Core integration stopped after the eleventh round, so work could return to Dropbox and Drive.
-The tests and findings stay as they are, and the open questions below are where to pick up.
+[#319](https://github.com/benjaminy/small-sea-collective/issues/319) tracks diverging Core histories and [#320](https://github.com/benjaminy/small-sea-collective/issues/320) tracks conflicting records during bootstrap.
+See also [#280](https://github.com/benjaminy/small-sea-collective/issues/280) for newcomer access to retained history and [#264](https://github.com/benjaminy/small-sea-collective/issues/264) for the sender-key design.
 The reviewer's next steps were a run with three installations and real Hub watchers (delayed delivery, a recipient that rotates its prekey, a sender that rotates before collection, overlapping reads), and then a distribution path for each chain.
 
 The [Drive two-device experiment](../drive_two_devices/README.md) found that after a storage dispute is resolved, the device whose folder lost can't publish again.
@@ -53,7 +54,7 @@ Core's integration copies some rows and records no merge.
 
 ## Second round: a research merge (December 12, 2026)
 
-`sibling_merge.py` tries the design in [`.IN_PROGRESS/sibling-core-sync/design.md`](../../.IN_PROGRESS/sibling-core-sync/design.md), outside the Manager's integration path.
+`sibling_merge.py` tries the design in [design notes](design.md), outside the Manager's integration path.
 A device fetches the head in its own Core berth and joins it with its main:
 
 1. It commits its live `core.db` if the rows differ from those at HEAD, so they count as local work.

@@ -1,6 +1,6 @@
 # The Hub's watcher reads signals too often
 
-**Status (December 18, 2026):** recorded, not started.
+**Observations from December 18, 2026.** Follow-up work is tracked in [#318](https://github.com/benjaminy/small-sea-collective/issues/318).
 Found during the Dropbox and Drive work (branch `mass-market-storage-providers`), which left it alone because it doesn't depend on the storage provider.
 
 ## What we saw

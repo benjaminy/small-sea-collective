@@ -77,7 +77,10 @@ These bootstrap tokens are intentionally **not** normal berth sessions:
   `/cloud_file`
 - they are limited to bootstrap transport only
 
-The current proof path is S3/MinIO only. OAuth bootstrap remains deferred.
+A descriptor-bound token supports S3 only.
+A token bound to a pending identity join also supports R2, Dropbox and Google Drive.
+For Dropbox and Drive the Hub uses the index URL in the pending join record to find each object without the owner's credentials.
+When a published head names a link or bundle, the caller sets `expect_present` so the Hub retries if the index has yet to show it.
 
 ### Restart resilience
 

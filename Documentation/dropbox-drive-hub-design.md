@@ -1,6 +1,7 @@
 # Dropbox and Drive berths in the Hub: a design sketch
 
-**Status (December 11):** a proposal; nothing is built in the Hub.
+This December 11 sketch compares the alternatives before implementation.
+The [completed design record](../Archive/design-record-dropbox-drive-hub-index/design.md) covers the Hub implementation and the December 18 runs.
 An experiment of option A beside option B passed all four checks on both services; with batched index updates, A costs the writer 1 to 2 more seconds per publication than B (see "Results").
 It builds on the probes and the direct-link experiment in [Teammate reads on Dropbox and Google Drive](dropbox-drive-reads.md), and on the read URL from [Public reads on Cloudflare R2](r2-public-reads.md).
 

@@ -5,7 +5,7 @@ Recommendations are mine and are not decisions.
 
 **Paused, December 18, 2026.**
 The owner stopped work on sibling Core integration and sender-key recovery to return to Dropbox and Drive.
-The experiment's [README](../../Experiments/sibling_core_divergence/README.md) records eleven rounds of findings and the open questions, including how a bootstrap should treat an imported receiver record that disagrees with the distribution of the same chain.
+The experiment's [README](README.md) records eleven rounds of findings and the open questions, including how a bootstrap should treat an imported receiver record that disagrees with the distribution of the same chain.
 
 ## Review, December 12, 2026
 
@@ -40,7 +40,7 @@ Later experiment rounds (see the experiment's README) raised four more questions
 
 Each member has one Core berth per team, and every one of the member's devices publishes to it.
 So the berth is one Cod Sync chain with several writers, like NoteToSelf.
-[sibling_core_divergence](../../Experiments/sibling_core_divergence/README.md) showed what happens when two of Alice's devices both write:
+[sibling_core_divergence](README.md) showed what happens when two of Alice's devices both write:
 the device that publishes second is refused (`integration_required`), and nothing it can do gets it publishing again.
 Integration (`integrate_core_events`) copies some rows into its live `core.db` and makes a one-parent commit, so the sibling's head never becomes an ancestor of `main`.
 
