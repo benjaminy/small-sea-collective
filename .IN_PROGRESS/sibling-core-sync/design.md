@@ -3,6 +3,10 @@
 Draft for the owner, December 12, 2026.
 Recommendations are mine and are not decisions.
 
+**Paused, December 18, 2026.**
+The owner stopped work on sibling Core integration and sender-key recovery to return to Dropbox and Drive.
+The experiment's [README](../../Experiments/sibling_core_divergence/README.md) records eleven rounds of findings and the open questions, including how a bootstrap should treat an imported receiver record that disagrees with the distribution of the same chain.
+
 ## Review, December 12, 2026
 
 A reviewer agreed with most of this and changed four things; I agree with all four.
