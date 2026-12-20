@@ -8,7 +8,7 @@ Spec readings chosen here:
 - Lists that must be "sorted by ID" are strictly increasing, so duplicates are refused.
 - Genesis `nonce` is 64 hex characters; `member_id`, `name`, and `label` are free strings.
 - A genesis decodes to {"id", "body"}; a signed event to {"id", "body", "sig"}, plus
-  a decoded "copies" list for reconciliations; a join to {"id", "body"}.
+  a decoded "copies" list for reconciliations and withdrawals; a join to {"id", "body"}.
 - A reconciliation's payload is {tips, adopted, rejected, copies}: tips and rejected
   are sorted, adopted is in replay order. Its author is the one member who decided;
   nobody else signs it.
@@ -31,6 +31,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 FORMAT = "spine-v1"
 POLICY = {"name": "spine-demo-1", "settings": {}}
+DELIVERY_POLICY = {"name": "spine-delivery-1", "settings": {}}
 
 
 class EncodingError(ValueError):
@@ -203,20 +204,33 @@ def _decode_embedded(hexes, origin, what):
 
 
 def _payload_spec(kind, payload):
+    if kind == "withdrawal":
+        return {"copies": [hexs()]}
     if kind == "reconciliation":
         return {"tips": [H], "adopted": [H], "rejected": [H], "copies": [hexs()]}
     op = payload.get("op") if isinstance(payload, dict) else None
     if op == "remove_member":
         return {"op": _lit(op), "member_id": str}
+    if op == "retire_device":
+        return {"op": _lit(op), "device_key": H}
     if op == "add_device":
-        return {"op": _lit(op), "member_id": str, "device_key": H, "label": str}
+        spec = {"op": _lit(op), "member_id": str, "device_key": H, "label": str}
+        if "encryption_key" in payload:
+            spec.update(encryption_key=H, binding=hexs(128))
+        return spec
+    if op == "replace_encryption_key":
+        return {"op": _lit(op), "previous": H, "encryption_key": H}
     raise EncodingError("unknown op")
 
 
 def decode_genesis(data: bytes) -> dict:
     g = decode_canonical(data)
     policy_spec = _lit(POLICY)
-    if isinstance(g, dict) and g.get("policy") != POLICY:
+    device_spec = {"device_key": H, "member_id": str, "label": str}
+    if isinstance(g, dict) and g.get("policy") == DELIVERY_POLICY:
+        policy_spec = _lit(DELIVERY_POLICY)
+        device_spec["encryption_key"] = H
+    elif isinstance(g, dict) and g.get("policy") != POLICY:
         policy_spec = {"name": _lit(POLICY["name"]), "settings": {
             "admission_quorum": lambda value: type(value) is int and value > 0,
         }}
@@ -224,7 +238,7 @@ def decode_genesis(data: bytes) -> dict:
         "format": _lit(FORMAT), "kind": _lit("genesis"), "nonce": H, "time": int,
         "policy": policy_spec,
         "members": [{"member_id": str, "name": str}],
-        "devices": [{"device_key": H, "member_id": str, "label": str}],
+        "devices": [device_spec],
     })
     member_ids = [m["member_id"] for m in g["members"]]
     keys = [d["device_key"] for d in g["devices"]]
@@ -237,12 +251,19 @@ def decode_genesis(data: bytes) -> dict:
     return {"id": object_id(g), "body": g}
 
 
+def delivery_binding(origin, payload):
+    """The joining device endorses its address before its sibling signs the addition."""
+    return {"purpose": "spine-delivery-address/1", "origin": origin,
+            "member_id": payload["member_id"], "device_key": payload["device_key"],
+            "encryption_key": payload["encryption_key"]}
+
+
 def decode_event(data: bytes) -> dict:
     env = decode_canonical(data)
     _check(env, {"body": lambda v: isinstance(v, dict), "sig": hexs(128)})
     body = env["body"]
     kind = body.get("kind")
-    if kind not in ("ordinary", "reconciliation"):
+    if kind not in ("ordinary", "reconciliation", "withdrawal"):
         raise EncodingError("unknown event kind")
     _check(body, {
         "format": _lit(FORMAT), "origin": H, "kind": str, "author": H, "time": int,
@@ -253,12 +274,19 @@ def decode_event(data: bytes) -> dict:
         raise EncodingError("an event has exactly one parent")
     if not verify(body["author"], body, env["sig"]):
         raise EncodingError("bad signature")
+    payload = body["payload"]
+    if "binding" in payload and not verify(
+            payload["device_key"], delivery_binding(body["origin"], payload), payload["binding"]):
+        raise EncodingError("bad encryption key binding")
     out = {"id": object_id(body), "body": body, "sig": env["sig"]}
     if kind == "reconciliation":
         p = body["payload"]
         if p["tips"] != sorted(p["tips"]) or p["rejected"] != sorted(p["rejected"]):
             raise EncodingError("reconciliation lists not sorted")
-        out["copies"] = _decode_embedded(p["copies"], body["origin"], "copies")
+    if kind in ("reconciliation", "withdrawal"):
+        out["copies"] = _decode_embedded(payload["copies"], body["origin"], "copies")
+        if kind == "withdrawal" and len(out["copies"]) != 1:
+            raise EncodingError("a withdrawal carries exactly one decision")
     return out
 
 

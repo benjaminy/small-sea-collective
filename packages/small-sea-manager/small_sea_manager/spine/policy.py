@@ -1,4 +1,4 @@
-"""Pure state changes and authority rules for the fixed spine-demo-1 policy."""
+"""State changes for spine-demo-1 and the encrypted delivery experiment."""
 
 from copy import deepcopy
 
@@ -11,6 +11,7 @@ def initial_state(genesis_bytes: bytes) -> dict:
     return {
         "members": {row["member_id"]: dict(row) for row in body["members"]},
         "devices": {row["device_key"]: dict(row) for row in body["devices"]},
+        "retired_devices": {},
         "policy": deepcopy(body["policy"]),
     }
 
@@ -20,6 +21,7 @@ def _copy(state: dict) -> dict:
     return {
         "members": {key: dict(row) for key, row in state["members"].items()},
         "devices": {key: dict(row) for key, row in state["devices"].items()},
+        "retired_devices": {key: dict(row) for key, row in state["retired_devices"].items()},
         "policy": deepcopy(state["policy"]),
     }
 
@@ -31,16 +33,42 @@ def apply_ordinary(state: dict, signer: str, payload: dict) -> tuple[dict | None
         return None, "signer is not a device"
     actor = device["member_id"]
     op = payload["op"]
+    delivery = state["policy"] == encoding.DELIVERY_POLICY
+    if op == "retire_device":
+        target = payload["device_key"]
+        if target == signer:
+            return None, "cannot retire self"
+        if target not in state["devices"]:
+            return None, "device is not active"
+        if state["devices"][target]["member_id"] != actor:
+            return None, "cannot retire another member's device"
+        result = _copy(state)
+        result["retired_devices"][target] = result["devices"].pop(target)
+        return result, None
     if op == "add_device":
+        if delivery != ("encryption_key" in payload):
+            return None, "device address does not match team policy"
         if payload["member_id"] != actor:
             return None, "cannot add a device for another member"
         if payload["device_key"] in state["devices"]:
             return None, "device key already exists"
         if not encoding.public_key_allowed(payload["device_key"]):
             return None, "disallowed device key"
+        if payload["device_key"] in state["retired_devices"]:
+            return None, "device key was retired"
         result = _copy(state)
         row = {key: payload[key] for key in ("device_key", "member_id", "label")}
+        if delivery:
+            row["encryption_key"] = payload["encryption_key"]
         result["devices"][row["device_key"]] = row
+        return result, None
+    if op == "replace_encryption_key" and delivery:
+        if device["encryption_key"] != payload["previous"]:
+            return None, "encryption key has already changed"
+        if payload["encryption_key"] == payload["previous"]:
+            return None, "replacement must change the key"
+        result = _copy(state)
+        result["devices"][signer]["encryption_key"] = payload["encryption_key"]
         return result, None
     if op == "remove_member":
         target = payload["member_id"]

@@ -593,6 +593,18 @@ def test_linked_device_bootstrap_peer_sender_keys_transferred(playground_dir):
     )
     assert "bootstrap_id_hex" in finalized
 
+    # Only the device that authorized the link gets an early start.
+    # Bob's presence in the baseline does not grant him those message keys.
+    authorizer = load_team_sender_key(local_db1, team_id)
+    linked = load_team_sender_key(local_db2, team_id)
+    with sqlite3.connect(local_db2) as conn:
+        starts = conn.execute(
+            "SELECT target_device_key_id, first_iteration FROM redistribution_start "
+            "WHERE team_id = ? AND sender_device_key_id = ? AND sender_chain_id = ?",
+            (team_id, linked.sender_device_key_id, linked.chain_id),
+        ).fetchall()
+    assert starts == [(authorizer.sender_device_key_id, linked.iteration)]
+
     root2_peer_for_bob = load_peer_sender_key(local_db2, team_id, bob["device_key_id"], bob_sender.chain_id)
     assert root2_peer_for_bob is not None
     with pytest.raises(ValueError):

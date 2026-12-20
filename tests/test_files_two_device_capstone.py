@@ -29,7 +29,6 @@ import importlib.util
 import inspect
 import os
 import pathlib
-import re
 import shutil
 import sqlite3
 import sys
@@ -80,10 +79,13 @@ class _Device:
         self.files_root = str(root.parent / f"{root.name}-files")
         self.config = root / "ssc-files.toml"
         self.monkeypatch = monkeypatch
+        self.start_hub()
+
+    def start_hub(self):
         self.backend = SmallSea.SmallSeaBackend(
-            root_dir=str(root), auto_approve_sessions=True
+            root_dir=str(self.root), auto_approve_sessions=True
         )
-        self.hub = _load_hub_server(name)
+        self.hub = _load_hub_server(self.name)
         self.hub.app.state.backend = self.backend
         self.http = TestClient(self.hub.app)
 
@@ -361,19 +363,6 @@ def test_files_database_guard_detects_manager_database_open(tmp_path, monkeypatc
         guard.assert_clean()
 
 
-def _b_sender_keys_held_by_a(env):
-    import small_sea_manager.provisioning as Provisioning
-
-    _private, b_public = Provisioning.get_current_team_device_key(env.b.root, env.alice_hex, TEAM)
-    b_key_id = Provisioning.key_id_from_public(b_public)
-    db = Provisioning.device_local_db_path(env.a.root, env.alice_hex)
-    with sqlite3.connect(str(db)) as conn:
-        return conn.execute(
-            "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
-            (b_key_id,),
-        ).fetchall()
-
-
 def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b_watches_before_edit=True):
     """Steps 1-11: both devices set up, B holds A's Files niche in a checkout.
 
@@ -498,12 +487,20 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
     )
 
 
-@pytest.mark.parametrize("b_watches", ["before_edit", "after_push"])
-def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b_watches):
-    """B's Hub first runs its watcher either before B edits or right after B pushes.
+def _verify_files_history(device, context, niche):
+    device.use_files()
+    git_dir = files._niche_git_dir(device.files_root, context, niche)
+    verify = sync.hub_verifier(sync.cached_session_token(TEAM), _http_client=device.http)
+    verdicts = anyio.run(verify, git_dir, _git_head(git_dir))["commits"]
+    assert verdicts, f"no commits verified on {device.name}"
+    assert {v["result"] for v in verdicts} == {"authorized"}, verdicts
 
-    Either way A's Hub runs its watcher after both, and must receive B's key.
-    """
+
+@pytest.mark.parametrize("b_watches", ["before_edit", "after_push", "after_restart"])
+def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b_watches):
+    """A must be able to finish from storage alone after B goes offline."""
+    import small_sea_manager.provisioning as Provisioning
+
     env = _two_devices_until_b_has_files(
         tmp_path, monkeypatch, minio_server_gen,
         b_watches_before_edit=(b_watches == "before_edit"))
@@ -518,41 +515,87 @@ def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b
     (checkout_b / "beds.txt").write_bytes(from_b)
     files.publish(b.files_root, alice_hex, ctx_b, niche, str(checkout_b), message="B1", signer=anyio.run(functools.partial(b.signer, TEAM, _http_client=b.http)))
     anyio.run(functools.partial(sync.push_via_hub, b.files_root, alice_hex, TEAM, niche, _http_client=b.http))
-    if b_watches == "after_push":
-        b.watcher_pass()
+    published = _git_head(files._niche_git_dir(b.files_root, ctx_b, niche))
+    _verify_files_history(b, ctx_b, niche)
+    _, b_public = Provisioning.get_current_team_device_key(b.root, alice_hex, TEAM)
+    b_key_id = Provisioning.key_id_from_public(b_public)
+    _, a_public = Provisioning.get_current_team_device_key(a.root, alice_hex, TEAM)
+    a_key_id = Provisioning.key_id_from_public(a_public)
+
+    def chains_uploaded_for_a():
+        # Test instrumentation. Files cannot inspect the Hub's delivery record.
+        with closing(sqlite3.connect(device_local_db_path(b.root, alice_hex))) as conn:
+            return conn.execute(
+                "SELECT sender_chain_id FROM redistribution_delivery "
+                "WHERE sender_device_key_id = ? AND target_device_key_id = ?",
+                (b_key_id, a_key_id),
+            ).fetchall()
+
+    def chains_received_by_a():
+        with closing(sqlite3.connect(device_local_db_path(a.root, alice_hex))) as conn:
+            return conn.execute(
+                "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
+                (b_key_id,),
+            ).fetchall()
+
+    assert bool(chains_uploaded_for_a()) == (b_watches == "before_edit")
+    assert chains_received_by_a() == []
     spy.assert_only(mark, "B")
 
-    # A's Hub picks B's sender key out of Alice's storage.
-    assert _b_sender_keys_held_by_a(env) == []
-    mark = spy.mark()
-    a.watcher_pass()
-    spy.assert_only(mark, "A")
-    assert len(_b_sender_keys_held_by_a(env)) == 1
-
-    # 13. A learns B's signing delegation, then fetches and integrates B's change.
-    # B's key was delegated in B's Core chain when B first signed.
-    # A's Hub can only accept B's commits once A has integrated that chain.
-    mark = spy.mark()
-    anyio.run(manager_b.push_team, TEAM)
-    spy.assert_only(mark, "B")
+    fetch_a = functools.partial(sync.fetch_self_via_hub, a.files_root, alice_hex, TEAM, NICHE, _http_client=a.http)
     a.use_files()
     monkeypatch.setattr(sync, "commit_signer", a.signer)
+
+    def blocked_fetch():
+        mark = spy.mark()
+        git_dir = files._niche_git_dir(a.files_root, ctx_a, niche)
+        before = Repo(git_dir).list_refs("refs/")
+        with pytest.raises(sync.SelfFetchPartialError) as caught:
+            anyio.run(fetch_a)
+        assert Repo(git_dir).list_refs("refs/") == before
+        assert (checkout_a / "beds.txt").read_bytes() == env.original
+        spy.assert_only(mark, "A")
+        return caught.value
+
+    if b_watches == "after_restart":
+        b.http.close()
+        assert "Missing sender key" in str(blocked_fetch().niche_error)
+        b.start_hub()
+        manager_b = TeamManager(b.root, alice_hex, _http_client=b.http)
+
+    if b_watches != "before_edit":
+        mark = spy.mark()
+        b.watcher_pass()
+        spy.assert_only(mark, "B")
+    delivered = chains_uploaded_for_a()
+    assert len(delivered) == 1
+    if b_watches == "after_restart":
+        mark = spy.mark()
+        a.watcher_pass()
+        assert chains_received_by_a() == delivered
+        spy.assert_only(mark, "A")
+        assert (published, "missing_authority") in {
+            (row["commit"], row["result"]) for row in _refusals(blocked_fetch())
+        }
+
+    # B delegated its signing key in Core when it first signed.
     mark = spy.mark()
+    assert anyio.run(manager_b.push_team, TEAM) == "published"
+    spy.assert_only(mark, "B")
+    b.http.close()
+    # Remove both disposable stores from their configured paths.
+    b.root.rename(tmp_path / "offline-b")
+    pathlib.Path(b.files_root).rename(tmp_path / "offline-files-b")
+
+    # 13. Only A can run from here. Pick up B's key and signing delegation.
+    mark = spy.mark()
+    a.watcher_pass()
+    assert chains_received_by_a() == delivered
     (participant,) = manager_a.list_teammates(TEAM)
     anyio.run(manager_a.fetch_teammate_core, TEAM, participant["id"])
     manager_a.integrate_core_sources(TEAM)
-    fetch_a = functools.partial(sync.fetch_self_via_hub, a.files_root, alice_hex, TEAM, NICHE, _http_client=a.http)
-    if b_watches == "after_push":
-        # B prepared its distribution after the push, at a later sender-key
-        # iteration, so A cannot decrypt even B's newest niche link.
-        with pytest.raises(sync.SelfFetchPartialError) as caught:
-            anyio.run(fetch_a)
-        assert re.search(
-            r"latest-link\.yaml: download failed: No skipped key for iteration \d+",
-            str(caught.value.niche_error),
-        ), repr(caught.value.niche_error)
-        pytest.xfail("#280: A cannot read what B published before preparing its distribution")
-    anyio.run(fetch_a)
+    fetched = anyio.run(fetch_a)
+    assert fetched.niche_sha == published
     anyio.run(functools.partial(sync.merge_self, a.files_root, alice_hex, TEAM, NICHE, _http_client=a.http))
     assert (checkout_a / "beds.txt").read_bytes() == from_b
 
@@ -563,14 +606,7 @@ def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b
     spy.assert_only(mark, "A")
     db_guard.assert_clean()
 
-    # 15. Each device's Hub accepts every commit in that device's final Files history.
-    for device, context in ((a, ctx_a), (b, ctx_b)):
-        device.use_files()
-        git_dir = files._niche_git_dir(device.files_root, context, NICHE)
-        verify = sync.hub_verifier(sync.cached_session_token(TEAM), _http_client=device.http)
-        verdicts = anyio.run(verify, git_dir, _git_head(git_dir))["commits"]
-        assert verdicts, f"no commits verified on {device.name}"
-        assert {v["result"] for v in verdicts} == {"authorized"}, verdicts
+    _verify_files_history(a, ctx_a, niche)
     assert all(owner in ("A", "B") for owner, _op, _bucket in spy.calls)
 
 

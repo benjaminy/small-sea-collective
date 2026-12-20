@@ -36,12 +36,18 @@ def describe(obj: dict, state_before) -> str:
         return "join of " + ", ".join(short(t) for t in body["payload"]["tips"])
     actor = who(state_before, body["author"])
     payload = body["payload"]
+    if kind == "withdrawal":
+        old = obj["copies"][0]
+        return (f"{actor} withdraws {short(old['id'])} and follows {short(body['parents'][0])}"
+                f". Originally, {describe(old, state_before)}")
     if kind == "reconciliation":
         keeps = ", ".join(short(e) for e in payload["adopted"]) or "nothing"
         rejects = ", ".join(short(e) for e in payload["rejected"]) or "nothing"
         return f"{actor} reconciles: keeps {keeps}; rejects {rejects}"
     if payload["op"] == "remove_member":
         return f"{actor} removes {_member(state_before, payload['member_id'])}"
+    if payload["op"] == "retire_device":
+        return f"{actor} retires {who(state_before, payload['device_key'])}"
     if payload["op"] == "add_device":
         return f"{actor} adds device {payload['label']}"
     return f"{actor} does {payload['op']}"

@@ -54,6 +54,10 @@ Closing and reopening a device gives the same view.
 
 ## 3. Encoding and object formats
 
+This section describes the default demo.
+The [encrypted delivery experiment](../../../../Documentation/crypto/constitution.md#second-experiment) selects `spine-delivery-1` in genesis.
+That policy adds public encryption keys to founding devices and signed device additions, and lets a device replace its own encryption key.
+
 **Canonical bytes**: `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)` encoded as ASCII.
 Values are objects, arrays, strings, and non-negative integers; no floats, booleans, or nulls.
 Byte values are lowercase hex: keys and IDs 64 characters, signatures 128.
@@ -79,7 +83,7 @@ Copies inside a reconciliation are checked on their own bytes; a mismatch with a
   It is only the author's claim, so no validity rule reads it; it shows what time the author's device thought it was.
   A join has none, because devices must build identical joins.
   Because of it, IDs differ from run to run.
-- **Ordinary**: `{op:"remove_member", member_id}` or `{op:"add_device", member_id, device_key, label}`.
+- **Ordinary**: `{op:"remove_member", member_id}`, `{op:"add_device", member_id, device_key, label}`, or `{op:"retire_device", device_key}`.
 - **Reconciliation R**: a signed event of kind `reconciliation` with `payload {tips, adopted, rejected, copies}`.
   `adopted` is in replay order; `tips`, `rejected`, and `copies` are sorted.
   Its author is the one member who decided.
@@ -113,11 +117,22 @@ R's parent is one of its tips, the anchor, and these rules change:
 - The anchor's history after the nearest common ancestor must hold a reconciliation or a join.
   If it held only ordinary events, a sibling decision could reject the anchor itself, and two such reconciliations could reject each other's anchors.
 - The covered events leave out what the anchor's history already includes: its own events, the events its reconciliations adopted, and the events its joins covered.
+- If the anchor carries a withdrawal, leave the withdrawn reconciliation itself out of the covered events too.
+  The withdrawal already supplies that signed decision as evidence.
+  R must still adopt or reject each new ordinary event on that branch.
 - R is invalid if a tip's path holds an event that the anchor's history rejected.
 - Replay starts from the anchor's state, and authority is checked there, so a device added on the anchor's side may sign R.
 
 **Join checks**: a join names at least two tips, none on another's path; its parent is their nearest common ancestor; every covered event is ordinary and valid at its own parent; and `policy.merge` says the covered events merge.
 A join needs no authority because it rejects nothing.
+
+**Withdrawal** lets a signer switch to a competing reconciliation and record both decisions.
+The device signs a withdrawal with the replacement reconciliation as its parent and the original reconciliation as its only embedded copy.
+Both reconciliations must be valid, have the same parent and name the same tips.
+The replacement must reject at least one event the original adopted.
+The withdrawal must use the original signing key, and that key must still represent an active device under the replacement.
+The withdrawal inherits the replacement's state.
+A reader can check these facts without knowing which heads the signer had seen.
 
 **View**, computed in separate steps so that suppression and head selection do not depend on each other.
 `compute_view` takes the held objects, the pinned genesis, the followed head, and the refused reconciliations, so arrival order does not matter.
@@ -125,11 +140,14 @@ A join needs no authority because it rejects nothing.
    A refused reconciliation, and everything built on it, is invalid on this device.
    An event that builds on an event a valid reconciliation rejected is invalid ("builds on a rejected event"); it is kept as evidence and does not block.
 2. *Suppress* the covered events of every valid reconciliation and join, including competing ones; a standalone copy of a covered event never becomes a head.
+   A valid withdrawal suppresses the original reconciliation as a head, leaving its descendants and its record of rejected events intact.
    Also suppress a join if either a larger valid join covers its events or a valid reconciliation already decided them.
 3. *Heads* are valid objects that are not suppressed and have no valid child.
 4. *Classify*, in this order:
    - **Owner must choose** if a reconciliation on the heads' history rejects an event that the followed head's history includes.
-     The acting state stays the followed head's, and the Manager may publish only a reconciliation.
+     The acting state stays the followed head's.
+     The Manager may publish a reconciliation.
+     When the two heads are the reconciliation it follows and a contested alternative, it may also sign a withdrawal under the rules above.
      The owner accepts by following that reconciliation, or refuses it, which puts the device back at the split.
    - **Followed** with one head; the acting state is its state.
    - With several heads, the base is their nearest common ancestor.
@@ -138,16 +156,21 @@ A join needs no authority because it rejects nothing.
      Over `policy.merge`'s six-event limit, the split is **too many to check automatically**; otherwise, including when a branch holds a reconciliation, it is a **conflict**.
      In both, the acting state is the base state, and the Manager may publish only a reconciliation.
 
-Competing reconciliations and unrelated heads beside a reconciled split stay visible and blocking; an anchored reconciliation settles the second.
+Competing reconciliations block publication until the device learns of a valid withdrawal or the owner rules out a branch.
+An anchored reconciliation can settle an unrelated ordinary branch beside a reconciled split.
 A pause begins with a conflict, too many events to check, or an owner choice, and ends when the view has one head again.
 A split whose events merge does not pause in practice: the device acts on the join's state and publishes the join.
 A publisher runs the same checks on its own objects that a receiver would.
 
 ## 5. The fixed policy, `spine-demo-1`
 
-State tables are `members(member_id, name)`, `devices(device_key, member_id, label)`, and `policy(name, settings)`, keyed by content.
+State tables are `members(member_id, name)`, `devices(device_key, member_id, label)`, `retired_devices` with the same columns, and `policy(name, settings)`, keyed by content.
 An event is checked against the state at its parent; its signer must be a device in that state, and that device's member is the actor.
-- `add_device` is valid iff `member_id` is the actor and `device_key` is absent; it adds the row.
+- `add_device` adds a device for the actor only, with a signing key absent from both device tables.
+- `retire_device` moves another active device belonging to the actor into `retired_devices`.
+  It leaves membership and all other devices alone.
+  The retired key can still verify earlier events.
+  See the [concurrent retirement experiment](../../../../Documentation/crypto/constitution.md#retiring-a-phone-while-it-adds-a-tablet).
 - `remove_member` is valid iff the target is a member other than the actor; it deletes the member and the member's devices.
 - Branch events merge iff every ancestry-respecting order of them succeeds and all orders reach equal tables; more than 6 events are too many to check.
 - A reconciliation is authorized iff its signer is a device at its base (at the anchor, for an anchored one).

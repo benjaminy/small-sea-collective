@@ -319,6 +319,12 @@ Protocol/product boundary:
   retired. After bootstrap finalization, the joining device publishes its own
   sender key through the normal `redistribute_sender_key(...)` path, and other
   devices receive it through `receive_sender_key_distribution(...)`.
+  When the link completes, the joining Manager records its sender chain position for the device that authorized the link.
+  If the Hub prepares the first distribution after a push, the Manager includes the message keys it retained from that position on the same chain.
+  This can expose any upload for which the Hub retained a key on that team chain since linking, even if the upload never became a published head.
+  The Manager still checks the recipient's current authority when preparing the distribution.
+  Other devices get no earlier starting position from this link.
+  A rotation before distribution can still strand work on the old chain.
   Evidence: `finalize_linked_device_bootstrap(...)`,
   `redistribute_sender_key(...)`, and
   `receive_sender_key_distribution(...)` in

@@ -174,6 +174,9 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
             payload = lookup.objects[object_id]["body"]["payload"]
             r_covers.append(set(payload["adopted"]) | set(payload["rejected"]))
             suppressed |= r_covers[-1]
+        elif kind(object_id) == "withdrawal":
+            # Retire the decision as a head. Work built on it still needs attention.
+            suppressed.add(lookup.objects[object_id]["copies"][0]["id"])
         elif kind(object_id) == "join":
             join_covers[object_id] = set(reconcile.covered_by_join(lookup, lookup.objects[object_id]))
             suppressed |= join_covers[object_id]
@@ -202,7 +205,11 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
                 contested.add(object_id)
     if contested:
         state = evaluator.result(followed)["state"]
-        return _view(objects, heads, "owner must choose", base, state, RESOLVING_KINDS,
+        kinds = RESOLVING_KINDS
+        if (len(heads) == 2 and followed in heads and kind(followed) == "reconciliation"
+                and contested.intersection(heads)):
+            kinds = [*kinds, "withdrawal"]
+        return _view(objects, heads, "owner must choose", base, state, kinds,
                      contested=sorted(contested))
     if len(heads) == 1:
         state = disposition(heads[0])["state"]

@@ -13,6 +13,7 @@ A2, A3, B3, C2 = [encoding.public_key(bytes([i]) * 32) for i in range(10, 14)]
 @pytest.fixture
 def state():
     return {
+        "retired_devices": {},
         "members": {
             "alice": {"member_id": "alice", "name": "Alice"},
             "bob": {"member_id": "bob", "name": "Bob"},
@@ -47,6 +48,7 @@ def test_initial_state_decodes_genesis_and_keys_tables():
         {"device_key": "bb" * 32, "member_id": "bob", "label": "phone"},
     ], time=TIME)
     assert policy.initial_state(data) == {
+        "retired_devices": {},
         "members": {
             "alice": {"member_id": "alice", "name": "Alice"},
             "bob": {"member_id": "bob", "name": "Bob"},
@@ -75,15 +77,29 @@ def test_add_device_adds_own_row_without_mutating_input(state):
 @pytest.mark.parametrize(("signer", "payload", "reason"), [
     ("a", add("bob", B3), "cannot add a device for another member"),
     ("a", add("alice", "b"), "device key already exists"),
+    ("a", {"op": "retire_device", "device_key": "a"}, "cannot retire self"),
+    ("a", {"op": "retire_device", "device_key": "b"}, "cannot retire another member's device"),
+    ("a", {"op": "retire_device", "device_key": "absent"}, "device is not active"),
     ("a", {"op": "remove_member", "member_id": "alice"}, "cannot remove self"),
     ("a", {"op": "remove_member", "member_id": "dave"}, "member does not exist"),
     ("absent", add("alice", A2), "signer is not a device"),
 ])
 def test_ordinary_refusals(state, signer, payload, reason):
-    before = {"members": dict(state["members"]), "devices": dict(state["devices"]),
+    before = {"members": dict(state["members"]), "devices": dict(state["devices"]), "retired_devices": {},
               "policy": {"name": "spine-demo-1", "settings": {}}}
     assert policy.apply_ordinary(state, signer, payload) == (None, reason)
     assert state == before
+
+
+def test_retired_device_cannot_act_or_rejoin_under_the_same_key(state):
+    linked, _ = policy.apply_ordinary(state, "a", add("alice", A2))
+    after, reason = policy.apply_ordinary(linked, "a", {"op": "retire_device", "device_key": A2})
+    assert reason is None
+    assert after["members"] == state["members"]
+    assert after["devices"] == state["devices"]
+    assert after["retired_devices"] == {A2: linked["devices"][A2]}
+    assert policy.apply_ordinary(after, A2, add("alice", A3)) == (None, "signer is not a device")
+    assert policy.apply_ordinary(after, "a", add("alice", A2)) == (None, "device key was retired")
 
 
 def test_remove_member_removes_all_its_devices(state):

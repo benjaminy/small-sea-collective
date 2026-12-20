@@ -128,10 +128,9 @@ CREATE TABLE IF NOT EXISTS redistribution_delivery (
     PRIMARY KEY (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
 );
 
--- Where the first distribution of this chain to this target started. A resend
--- overwrites the earlier artifact, so it carries the message keys from here
--- on. Recorded when the first distribution is built, before any upload, so an
--- upload whose delivery record is lost still has its start.
+-- The earliest iteration to cover when sending retained message keys.
+-- The Manager records it at link time for the authorizing sibling and at
+-- first distribution for other targets. Retries keep the earliest start.
 CREATE TABLE IF NOT EXISTS redistribution_start (
     team_id BLOB NOT NULL,
     sender_device_key_id BLOB NOT NULL,

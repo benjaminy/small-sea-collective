@@ -109,11 +109,31 @@ class Evaluator:
         parent = self.lookup.objects.get(body["parents"][0])
         if below["status"] != "valid":
             return _inherit(parent, below) if parent else below
+        if body["kind"] == "withdrawal":
+            return self._withdraw(obj, parent, below["state"])
         state = below["state"]
         state, reason = policy.apply_ordinary(state, body["author"], body["payload"])
         if reason:
             return history._result("invalid", reason)
         return history._result("valid", state=state)
+
+    def _withdraw(self, obj, parent, state):
+        """Only the original signer can yield to a competing decision on the same split."""
+        old = obj["copies"][0]
+        author = obj["body"]["author"]
+        a, b = parent["body"], old["body"]
+        if (a["kind"] != "reconciliation" or b["kind"] != "reconciliation"
+                or a["parents"] != b["parents"] or a["payload"]["tips"] != b["payload"]["tips"]):
+            return _fail("shape", "withdrawal needs two decisions on the same split")
+        if author != b["author"] or author not in state["devices"]:
+            return _fail("authority", "only the original signer with current authority can withdraw")
+        if not set(a["payload"]["rejected"]).intersection(b["payload"]["adopted"]):
+            return _fail("shape", "the new decision must reject something the signer kept")
+        # Both decisions have the same parent. Its state is already known.
+        found = self.result(old["id"])
+        if found["status"] != "valid":
+            return _fail("original", "invalid withdrawn decision", found["status"], found["missing"])
+        return _result(None, "valid", state=state)
 
     def _check(self, r):
         """The reconciliation checks, in order; the first failure names its check."""
@@ -162,7 +182,7 @@ class Evaluator:
         # (README section 4: R may name any published tip).
         included = set()
         if anchored:
-            included, rejected_there = history_events(lookup, chains[tips.index(base)][depth:])
+            included, rejected_there = anchor_events(lookup, chains[tips.index(base)][depth:])
             if any(eid in rejected_there for ch in chains for eid in ch[depth:]):
                 return _fail("partition", "a tip builds on an event the anchor's history rejected")
         covered = {eid: lookup.objects[eid]["body"]["parents"][0]
@@ -250,6 +270,19 @@ class Evaluator:
         if reason:
             return _fail("merge", f"events do not merge: {reason}")
         return _result(None, "valid", state=state)
+
+
+def anchor_events(lookup: history.Lookup, chain: list) -> tuple[set, set]:
+    """An anchor already carries each withdrawn decision as signed evidence.
+    Leave that decision out of replay without treating its choices as followed.
+    Its children still need a decision.
+    """
+    included, rejected = history_events(lookup, chain)
+    for oid in chain:
+        obj = lookup.objects[oid]
+        if obj["body"]["kind"] == "withdrawal":
+            included.add(obj["copies"][0]["id"])
+    return included, rejected
 
 
 def history_events(lookup: history.Lookup, chain: list) -> tuple[set, set]:

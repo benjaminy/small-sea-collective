@@ -31,6 +31,17 @@ Each extension can define the choices it supports and explain their consequences
 We defer a general configuration language, policy editor, selectable profiles, and machinery for authorizing, distributing, changing, or reconciling policies.
 Who may change a policy, how participants adopt that change, and which policy applies to earlier work remain open design questions.
 
+## TODO — recovery when people lose access
+
+Design recovery choices for losing a device, forgetting a password, losing keys or access to a cloud account, and becoming unable to manage one's own affairs.
+For each case, distinguish recovering the data, recognizing the person, and authorizing a new device to act for them.
+Recovering a cloud account alone may restore only ciphertext.
+
+Compare the cost of permanent lockout for a new or casual team with the risk that someone else can use the same recovery route to take over.
+Consider what people can arrange in advance, who else may help or object, and what evidence survives a recovery.
+Explain the tradeoff while people can still make a choice.
+Defer selectable policies until we have concrete cases that need them.
+
 ## Demo scope
 
 Choose and document one concrete policy for each demonstrated flow.

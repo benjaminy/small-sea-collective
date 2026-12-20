@@ -39,9 +39,9 @@ class Controller:
 
 
 class Scenario:
-    def __init__(self, directory):
+    def __init__(self, directory, *, genesis=None):
         directory = Path(directory)
-        self.genesis = encoding.make_genesis("00" * 32, [
+        self.genesis = genesis if genesis is not None else encoding.make_genesis("00" * 32, [
             {"member_id": "alice", "name": "Alice"},
             {"member_id": "bob", "name": "Bob"},
             {"member_id": "carol", "name": "Carol"},

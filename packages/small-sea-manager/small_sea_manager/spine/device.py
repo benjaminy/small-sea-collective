@@ -287,6 +287,18 @@ class Device:
                                           payload, int(time.time()))
             return self._publish(conn, encoded)
 
+    def publish_withdrawal(self, decision, replacement) -> bytes:
+        """Sign the switch to the other head and carry the decision we withdraw."""
+        with self.engine.begin() as conn:
+            v = self._view(conn)
+            if ("withdrawal" not in v["may_publish"] or decision != self._choices(conn)[0]
+                    or replacement not in v["contested"] or replacement not in v["heads"]):
+                raise Refused("withdrawal needs the followed decision and its competitor")
+            payload = {"copies": [self._get(conn, decision).hex()]}
+            encoded = encoding.make_event(self.seed, self.origin, "withdrawal", replacement,
+                                          payload, int(time.time()))
+            return self._publish(conn, encoded)
+
     # ---- retained copies and export ----
 
     def get(self, object_id: str):
@@ -353,6 +365,6 @@ def _base_and_covered(lookup, tips, anchor):
         depth += 1
     included = set()
     if anchor is not None:
-        included, _ = reconcile.history_events(lookup, chains[tips.index(anchor)][depth:])
+        included, _ = reconcile.anchor_events(lookup, chains[tips.index(anchor)][depth:])
     covered = {eid for ch in chains for eid in ch[depth:] if eid not in included}
     return (anchor if anchor is not None else chains[0][depth - 1]), covered

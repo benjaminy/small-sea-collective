@@ -596,6 +596,10 @@ async def push_via_hub(
 ) -> None:
     """Push a niche and its registry through the Hub using a cached session.
 
+    Success confirms publication of the niche and registry. Another device
+    may still need this device to upload a sender key distribution or publish
+    the signing delegation in Core before it can read and verify the edit.
+
     These are two independent publications. An already-present niche does not
     prove the registry is published — an earlier push could have moved the
     niche and then failed on the registry — so the registry is published

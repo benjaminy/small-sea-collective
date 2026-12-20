@@ -3371,6 +3371,17 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
     }
     _mark_authority_anchor_enrollment_completed(root_dir, participant_hex, team_id)
 
+    # The authorizing sibling may read from the moment we link, even if
+    # our Hub first prepares its distribution after we have already pushed.
+    # Redistribution still checks that the sibling remains a recipient.
+    _distribution_start(
+        root_dir, participant_hex, team_id=team_id,
+        sender_device_key_id=expected_sender_device_key_id,
+        sender_chain_id=sender_distribution.sender_chain_id,
+        target_device_key_id=key_id_from_public(authorizing_team_device_public_key),
+        current_iteration=sender_distribution.iteration,
+    )
+
     _update_linked_team_bootstrap_session(
         root_dir,
         participant_hex,
@@ -4513,9 +4524,10 @@ def _distribution_start(
     root_dir, participant_hex: str, *, team_id: bytes, sender_device_key_id: bytes,
     sender_chain_id: bytes, target_device_key_id: bytes, current_iteration: int,
 ) -> int:
-    """Where the first distribution of this chain to the target started.
+    """Earliest iteration a distribution to this target must cover.
 
-    Each call records current_iteration, before anything is uploaded, so the
+    Record it at linking for the authorizing sibling, or when preparing a
+    distribution for other recipients. Record before upload so the
     start survives an upload whose delivery record is lost. The earliest one
     wins: an overlapping call that read the sender later may record first.
     """
