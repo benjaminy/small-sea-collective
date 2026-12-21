@@ -152,6 +152,12 @@ This rules out presigned URLs, which are per object and expire.
 
 ## Open questions
 
+- Can [the two-person run](test_two_people.py) drop the Hub restarts that prompt sender key distribution before publication?
+  Remove one restart at a time, beginning with delivery from a linked device to the sibling that authorized it.
+  The [signed Files demo](../../packages/ssc-files/Documentation/two-devices-one-participant.md#when-can-alice-close-the-laptop) covers that pair on MinIO.
+  Test delivery to other teammates separately because linking only records an earlier starting position for the authorizing sibling.
+  Check whether each reader can fetch and verify the first edit after the writer goes offline.
+  Record when the writer published Files, the distribution and the signing delegation in Core.
 - Which provider next (#313)?
   It needs conditional writes and some form of public read.
 - How many setup steps outside Small Sea does each provider cost a person?

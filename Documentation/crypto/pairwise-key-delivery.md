@@ -152,7 +152,13 @@ Anyone who sees the token can extract them, and can read the matching objects if
 The inviter signs the Constitution anchor and the sender's key ID.
 That signature doesn't cover the chain key or the key that verifies the inviter's publications.
 We haven't checked whether a later step catches a substituted verification key.
-The [plan for this branch](../../BranchScoped/plan.md) already calls for testing the token directly.
+
+**Open experiment for [#264](https://github.com/benjaminy/small-sea-collective/issues/264).**
+Give Bob an empty store and copies of the provider's encrypted objects.
+Save the bytes he receives at invitation, acceptance, final admission and first sync separately.
+At each step, check which objects he can decrypt with those bytes, including fields the importer ignores.
+Repeat with an expired invitation, a revoked invitation and one Alice never finalizes.
+Compare the first readable object with the point where Alice's Manager authorizes access.
 
 ## What we know, and how
 

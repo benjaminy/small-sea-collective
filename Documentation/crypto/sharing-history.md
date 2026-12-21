@@ -162,11 +162,35 @@ Study [HPKE §9.7](https://www.rfc-editor.org/rfc/rfc9180.html#section-9.7) as a
 It supplies neither replay prevention nor forward secrecy against later compromise of the recipient's private key.
 Changing that envelope would settle none of the choices about which history to send.
 
+## Compare ways to supply history
+
+Can Alice's laptop give Bob the history it still shares after her phone disappears?
+Compare a signed snapshot of the selected Git history with three ways to let Bob read the original publications.
+
+- **Retain Sender Keys.**
+  Give Bob the message keys for selected publications and evidence tying the old chain's signing key to the phone.
+  Compare that with handing over the whole receiver record.
+  Check which other uploads the saved keys open and what the chain key lets Bob read later.
+- **Give each object a fresh key.**
+  List the retained objects and their keys in an authenticated index.
+  Change the key protecting the index when the audience changes.
+  Test what Bob can recover from old copies of the index and wrapped keys that the provider kept.
+- **Use one shared key per membership period as a control.**
+  Follow the example of [NoteToSelf's epoch encryption](../../packages/small-sea-hub/small_sea_hub/crypto.py).
+  One key opens the whole period.
+  Bob still needs separate evidence of who signed each publication.
+
+Use the same history for every run.
+Before the phone disappears, have Alice's laptop and Carol read publications from both sides of a sender key rotation.
+Include an upload that loses the race to advance the head between two successful publications on the same chain.
+Distinguish it from a private draft and from a later merge that deliberately shares it.
+If the designs expose different versions to Bob, decide which ones the team meant to share before choosing a design.
+
 ## Next run — can the survivor get Bob past the first live update?
 
-Use local MinIO and the sibling Core harness.
+Use local MinIO and the [sibling Core harness](../../Experiments/sibling_core_divergence/README.md).
 Run today's behavior first.
-Compare a snapshot with the branch plan's [selective key handoff and shared-key control](../../BranchScoped/plan.md#compare-two-ways-to-supply-history) against the same histories.
+Record the first missing evidence or key before trying any manual handoff.
 Start with Core and one writer who survives.
 Keep Carol's copy offline as an independent check.
 
@@ -206,7 +230,9 @@ Keep Carol's copy offline as an independent check.
    Distinguish a disconnected writer using its old view from a writer that already acted on the removal.
    If authority is disputed, preserve the competing evidence and pause the affected grant (D6).
 
-Measure bytes transferred, retained key material, and which devices had to be online.
+For each reader and object, record separately whether the reader could fetch the bytes, decrypt them, verify authorship and accept the result.
+Repeat with two history sizes and measure bytes transferred, retained key material, database writes and which devices had to be online.
 For each variant compare the surviving laptop's installed state with what its recorded deliveries could additionally disclose, including grants it never installed.
+Reject a design if it needs the lost phone, breaks Carol's existing reads, lets the device supplying a key silently change the claimed author, or gives Bob fresh keys from a writer that has acted on his removal.
 A fresh archive helps only if we can identify the right history, authenticate it, and resume ordinary publication in both directions.
 If the comparison leaves us with poor choices, keep the failing cases and defer the format decision.

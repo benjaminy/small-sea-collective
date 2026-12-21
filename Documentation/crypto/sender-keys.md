@@ -153,7 +153,7 @@ In Keyhive, opening one chunk of history yields the keys to the chunks it builds
 That resembles how Cod Sync already walks backward through links.
 It would also make it hard to share recent work without sharing everything before it.
 
-The [lost-publisher experiment](../../BranchScoped/plan.md#3-test-the-design-against-the-loss-of-a-publisher) already compares the first two, with the third as a control.
+The proposed [lost-publisher experiment](sharing-history.md#compare-ways-to-supply-history) compares the first two approaches and uses the third as a control.
 These findings suggest three more questions for it:
 
 - Does any team need to share stored work "from here on" without what came before?
