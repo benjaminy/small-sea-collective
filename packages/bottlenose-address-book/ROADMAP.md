@@ -45,6 +45,37 @@ The phases below try to expose each of these to a cheap test before anything dow
 
 ## Phase 0 — Spikes
 
+### Pilot idea — Can people tell who will see an edit?
+
+Try one independent address book per team.
+The same person can have different cards in different teams, with no shared identity across books.
+[Apple Contacts](https://support.apple.com/en-nz/guide/contacts/adrb33f38d93/14.0/mac/26) illustrates the risk.
+When someone edits a linked card, Contacts can apply the change to several accounts.
+
+Start with two local address books in Thunderbird, Family and Sailing Club.
+Give the same fictional person a home address in Family and a radio call sign in Sailing Club.
+No server or sync is needed.
+Thunderbird's source suggests that users can show book names in the combined list, choose a book for new cards, and edit existing cards in their original book.
+Check this in the UI.
+
+- Can someone find just the club's card and distinguish the two cards in a combined search?
+- Before creating, editing, or deleting a card, ask which team will see the change.
+  Check both books afterward and record any surprises.
+
+If the team is hard to identify, try [Evolution](https://help.gnome.org/evolution/contacts-carddav.html) or Thunderbird's [CardBook extension](https://services.addons.thunderbird.net/en-US/thunderbird/addon/cardbook/).
+When testing CardDAV, compare several books under one account with a separate account per team.
+If edits remain confusing, consider a read-only team directory.
+
+### Pilot idea — Can a client use the berth's files directly?
+
+[KAddressBook](https://docs.kde.org/stable_kf6/en/kaddressbook/kaddressbook/getting-started.html) can store one `.vcf` file per contact in a directory.
+Try a scratch directory for each team and use [khard](https://khard.readthedocs.io/en/main/index.html) or a text editor to simulate changes from a teammate.
+Does KAddressBook notice additions, edits, and deletions?
+What happens if someone saves a card that changed on disk while it was open?
+If this works, Bottlenose could manage the working tree, sync through the Hub, and handle conflicts without running a CardDAV server for that client.
+
+### CardDAV and setup
+
 Timeboxed, throwaway code.
 The goal is to answer "will any of this work at all" before building real infrastructure.
 
