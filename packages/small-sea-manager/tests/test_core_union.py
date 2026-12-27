@@ -387,7 +387,8 @@ def test_union_keeps_concurrent_spine_changes(playground_dir):
 
 
 @pytest.mark.parametrize("bad", [
-    "unauthorized", "other_origin", "wrong_id", "wrong_kind", "missing_parent", "not_an_object"])
+    "unauthorized", "other_origin", "wrong_id", "wrong_kind", "missing_parent", "not_bytes",
+    "a_number", "nested_too_deeply"])
 def test_union_refuses_a_source_with_a_bad_spine_object(playground_dir, bad):
     link, integrate, held, _sync = _spine_change(playground_dir)
     good = link()
@@ -404,8 +405,12 @@ def test_union_refuses_a_source_with_a_bad_spine_object(playground_dir, bad):
         body = spine.decode_object(good)["body"]
         seed = Ed25519PrivateKey.generate().private_bytes_raw()
         row = _spine_row(spine.make_event(seed, body["origin"], "ordinary", "ef" * 32, body["payload"], 1))
-    else:
+    elif bad == "not_bytes":
         row = ("cd" * 32, kind, "text")
+    elif bad == "a_number":
+        row = ("cd" * 32, kind, b"1")
+    else:
+        row = ("cd" * 32, kind, b"[" * 100_000)
     before = held()
     assert integrate((object_id, kind, raw), row) == {
         "outcome": "refused", "code": "bad_spine_object", "new_events": 0}

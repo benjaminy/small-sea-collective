@@ -81,9 +81,12 @@ def decode_canonical(data: bytes):
             parse_float=_refuse,
             parse_constant=_refuse,
         )
+        encoded = canonical(value)
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise EncodingError(f"not JSON: {e}") from e
-    if canonical(value) != data:
+    except RecursionError as e:
+        raise EncodingError("nested too deeply") from e
+    if encoded != data:
         raise EncodingError("not canonical bytes")
     return value
 
@@ -307,6 +310,8 @@ def decode_join(data: bytes) -> dict:
 
 def decode_object(data: bytes) -> dict:
     env = decode_canonical(data)
+    if not isinstance(env, dict):
+        raise EncodingError("not an object")
     if "body" not in env:
         return decode_genesis(data)
     return decode_event(data) if "sig" in env else decode_join(data)
