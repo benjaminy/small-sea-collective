@@ -277,9 +277,6 @@ def _link_third_device(linked, tmp_path, monkeypatch, through):
     return device, manager
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="#319: integration doesn't copy spine_object, so the computer that "
-                          "didn't link the third one can't combine Core")
 @pytest.mark.parametrize("through_b", [False, True], ids=["through_a", "through_b"])
 def test_a_third_device_joins_and_all_three_settle(linked, tmp_path, monkeypatch, through_b):
     a, b = linked.manager_a, linked.manager_b

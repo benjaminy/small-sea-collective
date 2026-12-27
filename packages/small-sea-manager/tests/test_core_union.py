@@ -4,11 +4,13 @@ import pathlib
 import sqlite3
 from dataclasses import replace
 
+import pytest
 from sqlalchemy import create_engine
 
 from cod_sync.repo import Repo
 from small_sea_manager import provisioning
 from small_sea_manager.constitution_projection import encode_certificate, store_and_project
+from small_sea_manager.spine import encoding as spine
 from test_constitution_projection import _cert, _delegation, _mode
 from test_admission_records import _setup_team
 from wrasse_trust.events import encode_event, make_event
@@ -329,3 +331,82 @@ def test_union_refuses_malformed_announcement_row(playground_dir):
     conn.commit()
     conn.close()
     assert alice_integrates(bob_commits())["code"] == "bad_announcement"
+
+
+def _spine_change(playground_dir):
+    """A team, its Core, and a way to park a source with more spine_object rows."""
+    root = pathlib.Path(playground_dir)
+    alice_hex, _bob_hex, _cloud, sync = _setup_team(root)
+    with sqlite3.connect(sync / "core.db") as conn:
+        ((origin, genesis),) = conn.execute("SELECT object_id, encoded FROM spine_object")
+    (founder,) = spine.decode_genesis(genesis)["body"]["devices"]
+    seed, _public = provisioning.get_current_team_device_key(root, alice_hex, "ProjectX")
+
+    def link(signer=seed, origin=origin):
+        """One signed event that adds a device to the founder's."""
+        return spine.make_event(signer, origin, "ordinary", origin, {
+            "op": "add_device", "member_id": founder["member_id"],
+            "device_key": spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw()), "label": "",
+        }, 1)
+
+    def integrate(*rows):
+        db, repo = sync / "core.db", Repo(sync / ".git", sync)
+        original, head = db.read_bytes(), repo.head()
+        with sqlite3.connect(db) as conn:
+            conn.executemany("INSERT INTO spine_object VALUES (?, ?, ?)", rows)
+        repo.stage(["core.db"])
+        source = repo.commit("Create parked spine source")
+        repo._run(["update-ref", "refs/heads/main", head])
+        db.write_bytes(original)
+        return provisioning.integrate_core_events(root, alice_hex, "ProjectX", source)
+
+    def held():
+        with sqlite3.connect(sync / "core.db") as conn:
+            return set(conn.execute("SELECT * FROM spine_object"))
+
+    return link, integrate, held, sync
+
+
+def _spine_row(raw):
+    return spine.decode_object(raw)["id"], "ordinary", raw
+
+
+def test_union_records_a_source_with_only_spine_changes(playground_dir):
+    link, integrate, held, sync = _spine_change(playground_dir)
+    row = _spine_row(link())
+    assert integrate(row) == {"outcome": "integrated", "code": None, "new_events": 0}
+    assert row in held()
+    assert not Repo(sync / ".git", sync).work_tree_paths_differ_from_head(["core.db"])
+
+
+def test_union_keeps_concurrent_spine_changes(playground_dir):
+    link, integrate, held, _sync = _spine_change(playground_dir)
+    first, second = _spine_row(link()), _spine_row(link())
+    assert integrate(first)["outcome"] == integrate(second)["outcome"] == "integrated"
+    assert {first, second} <= held()
+
+
+@pytest.mark.parametrize("bad", [
+    "unauthorized", "other_origin", "wrong_id", "wrong_kind", "missing_parent", "not_an_object"])
+def test_union_refuses_a_source_with_a_bad_spine_object(playground_dir, bad):
+    link, integrate, held, _sync = _spine_change(playground_dir)
+    good = link()
+    object_id, kind, raw = _spine_row(good)
+    if bad == "unauthorized":
+        row = _spine_row(link(signer=Ed25519PrivateKey.generate().private_bytes_raw()))
+    elif bad == "other_origin":
+        row = _spine_row(link(origin="ab" * 32))
+    elif bad == "wrong_id":
+        row = ("cd" * 32, kind, link())
+    elif bad == "wrong_kind":
+        row = (_spine_row(other := link())[0], "join", other)
+    elif bad == "missing_parent":
+        body = spine.decode_object(good)["body"]
+        seed = Ed25519PrivateKey.generate().private_bytes_raw()
+        row = _spine_row(spine.make_event(seed, body["origin"], "ordinary", "ef" * 32, body["payload"], 1))
+    else:
+        row = ("cd" * 32, kind, "text")
+    before = held()
+    assert integrate((object_id, kind, raw), row) == {
+        "outcome": "refused", "code": "bad_spine_object", "new_events": 0}
+    assert held() == before

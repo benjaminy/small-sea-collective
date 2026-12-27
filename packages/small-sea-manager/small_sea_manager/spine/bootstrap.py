@@ -11,7 +11,8 @@ def objects(conn):
     return dict(conn.execute(text("SELECT object_id, encoded FROM spine_object")).all())
 
 
-def linked_view(held, origin):
+def checked_view(held, origin):
+    """The view of these objects, which must all be valid. They may have several heads."""
     genesis = held.get(origin)
     if genesis is None or encoding.decode_genesis(genesis)["id"] != origin:
         raise ValueError("Core baseline does not contain the expected Constitution origin")
@@ -25,10 +26,38 @@ def linked_view(held, origin):
         if obj["body"]["kind"] == "reconciliation":
             raise ValueError("Device linking from a reconciled Constitution is not implemented")
     result = view.compute_view(list(held.values()), genesis)
-    if (result["classification"] != "followed"
-            or any(obj["status"] != "valid" for obj in result["objects"].values())):
-        raise ValueError("Device linking requires a complete, valid Constitution with one head")
+    if any(obj["status"] != "valid" for obj in result["objects"].values()):
+        raise ValueError("Constitution is incomplete or has an invalid object")
     return result
+
+
+def linked_view(held, origin):
+    result = checked_view(held, origin)
+    if result["classification"] != "followed":
+        raise ValueError("Device linking requires a Constitution with one head")
+    return result
+
+
+def merge_objects(conn, origin, rows):
+    """Store the objects in another Core's spine_object rows that this one lacks.
+
+    Returns how many were new. Raises ValueError, storing nothing, unless every
+    object is valid together with those held. Concurrent decisions leave several
+    heads, and are kept.
+    """
+    held = objects(conn)
+    new = []
+    for key, kind, raw in rows:
+        if key not in held:
+            if not isinstance(raw, bytes) or encoding.decode_object(raw)["body"]["kind"] != kind:
+                raise ValueError("Constitution object does not match its row")
+            new.append({"id": key, "kind": kind, "encoded": raw})
+        elif held[key] != raw:
+            raise ValueError("Constitution object differs from the one held under its ID")
+    if new:
+        checked_view(held | {row["id"]: row["encoded"] for row in new}, origin)
+        conn.execute(text("INSERT INTO spine_object VALUES (:id, :kind, :encoded)"), new)
+    return len(new)
 
 
 def add_device(conn, origin, member, seed, device):

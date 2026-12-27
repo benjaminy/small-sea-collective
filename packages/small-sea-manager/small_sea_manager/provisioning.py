@@ -7579,8 +7579,13 @@ def self_teammate_with_other_devices(root_dir, participant_hex, team_name) -> st
 
 
 def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dict:
-    """Union the signed Constitution events and berth storage announcements
-    stored in one parked Core commit, and take newer device prekey bundles.
+    """Union the signed Constitution events, spine objects and berth storage
+    announcements stored in one parked Core commit, and take newer device
+    prekey bundles.
+
+    Spine objects must be valid under this device's adopted Constitution
+    origin, or the whole source is refused. Concurrent ones may leave the
+    Constitution with several heads.
 
     Announcement rows are copied exactly as signed, without checking the
     signature here: the route selector checks each signature and its signer's
@@ -7619,6 +7624,12 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                 prekey_bundle_rows = source.execute(
                     "SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"
                 ).fetchall() if has_prekey_bundles else []
+                has_spine_objects = source.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'spine_object'"
+                ).fetchone()
+                spine_rows = source.execute(
+                    "SELECT object_id, kind, encoded FROM spine_object"
+                ).fetchall() if has_spine_objects else []
             finally:
                 source.close()
         except Exception:
@@ -7635,8 +7646,10 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
         return {"outcome": "refused", "code": "bad_announcement", "new_events": 0}
 
     team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
+    origin = _team_spine_origin(root_dir, participant_hex, team_id)
     engine = _sqlite_engine(team_sync_dir / "core.db")
     new_events = 0
+    new_spine_objects = 0
     new_announcements = 0
     new_prekey_bundles = 0
     try:
@@ -7657,6 +7670,11 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                         return {"outcome": "refused", "code": "bad_projection", "new_events": 0}
                     if status != "already_present":
                         new_events += 1
+                try:
+                    new_spine_objects = spine_bootstrap.merge_objects(conn, origin, spine_rows)
+                except ValueError:
+                    conn.rollback()
+                    return {"outcome": "refused", "code": "bad_spine_object", "new_events": 0}
                 for announcement in announcements:
                     if _store_announcement_row(conn, announcement) == "new":
                         new_announcements += 1
@@ -7681,7 +7699,8 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                         )
                     ):
                         new_prekey_bundles += 1
-                if not roles_added and new_events == 0 and new_announcements == 0 and new_prekey_bundles == 0:
+                if not (roles_added or new_events or new_spine_objects
+                        or new_announcements or new_prekey_bundles):
                     conn.rollback()
                     if repo.work_tree_paths_differ_from_head(["core.db"]):
                         conn.exec_driver_sql("BEGIN IMMEDIATE")
