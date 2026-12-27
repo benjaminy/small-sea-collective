@@ -24,7 +24,8 @@ With more than one head, Constitution publishing is paused: the Manager publishe
 no ordinary events until the heads are resolved. Apps are not affected.
 When the heads' events merge, the view builds the join that resolves them, and
 every device holding the same heads builds the same one. A join among the heads
-counts as its tips, so a late child of a joined event leads to a larger join.
+counts as its tips, so a late child of a joined event leads to a larger join,
+even when something was already built on the first one.
 
 A device holds every object it stored and every copy carried inside
 a stored reconciliation, valid or not; each gets a disposition as if received alone.
@@ -172,8 +173,11 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
     for object_id in valid:
         if kind(object_id) == "reconciliation":
             payload = lookup.objects[object_id]["body"]["payload"]
-            r_covers.append(set(payload["adopted"]) | set(payload["rejected"]))
-            suppressed |= r_covers[-1]
+            suppressed |= set(payload["adopted"]) | set(payload["rejected"])
+            # Everything its history settled, since a join may restate all of that.
+            included, rejected = reconcile.history_events(
+                lookup, [obj["id"] for obj in history._chain(lookup, object_id)[1]])
+            r_covers.append(included | rejected)
         elif kind(object_id) == "withdrawal":
             # Retire the decision as a head. Work built on it still needs attention.
             suppressed.add(lookup.objects[object_id]["copies"][0]["id"])
@@ -219,11 +223,11 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
     tip_chains = [[obj["id"] for obj in history._chain(lookup, tip)[1]] for tip in tips]
     tip_depth = sum(1 for column in zip(*tip_chains) if len(set(column)) == 1)
     tip_base = tip_chains[0][tip_depth - 1]
-    branch = sorted({object_id for chain in tip_chains for object_id in chain[tip_depth:]})
-    if len(tips) < 2 or any(kind(object_id) != "ordinary" for object_id in branch):
+    branch = {object_id for chain in tip_chains for object_id in chain[tip_depth:]}
+    if len(tips) < 2 or any(kind(object_id) not in ("ordinary", "join") for object_id in branch):
         return _view(objects, heads, "conflict", base, base_state, RESOLVING_KINDS)
-    merged, reason = policy.merge(disposition(tip_base)["state"],
-                                  [lookup.objects[o] for o in branch])
+    merged, reason = reconcile.merge_events(
+        lookup, disposition(tip_base)["state"], reconcile.events_after(lookup, tip_base, tips))
     if reason == policy.TOO_MANY:
         return _view(objects, heads, "too many to check automatically", base, base_state,
                      RESOLVING_KINDS)
@@ -236,7 +240,7 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
 
 def _join_tips(lookup, heads):
     """The tips a join of these heads names: each join head counts as its own tips,
-    and a tip that lies on another tip's path is dropped."""
+    and a tip that another tip's history includes is dropped."""
     tips, pending = set(), list(heads)
     while pending:
         head = pending.pop()
@@ -245,5 +249,6 @@ def _join_tips(lookup, heads):
             pending.extend(body["payload"]["tips"])
         else:
             tips.add(head)
-    paths = {tip: {obj["id"] for obj in history._chain(lookup, tip)[1]} for tip in tips}
-    return sorted(t for t in tips if not any(t in paths[o] for o in tips if o != t))
+    seen = {tip: reconcile.history_events(
+        lookup, [obj["id"] for obj in history._chain(lookup, tip)[1]])[0] for tip in tips}
+    return sorted(t for t in tips if not any(t in seen[o] for o in tips if o != t))

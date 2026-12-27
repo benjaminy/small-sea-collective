@@ -34,16 +34,21 @@ def checked_view(held, origin):
 def linked_view(held, origin):
     result = checked_view(held, origin)
     if result["classification"] != "followed":
-        raise ValueError("Device linking requires a Constitution with one head")
+        raise ValueError("This step requires a Constitution with one head; "
+                         f"this one is: {result['classification']}")
     return result
 
 
 def merge_objects(conn, origin, rows):
     """Store the objects in another Core's spine_object rows that this one lacks.
 
-    Returns how many were new. Raises ValueError, storing nothing, unless every
-    object is valid together with those held. Concurrent decisions leave several
-    heads, and are kept.
+    If concurrent decisions then merge cleanly, also store the join that
+    combines them. Nobody has anything to decide, and every device holding the
+    same decisions builds the same join. Other concurrent decisions leave
+    several heads, which wait for a person.
+
+    Returns how many objects from the other Core were new. Raises ValueError,
+    storing nothing, unless every object is valid together with those held.
     """
     held = objects(conn)
     new = []
@@ -55,8 +60,11 @@ def merge_objects(conn, origin, rows):
         elif held[key] != raw:
             raise ValueError("Constitution object differs from the one held under its ID")
     if new:
-        checked_view(held | {row["id"]: row["encoded"] for row in new}, origin)
-        conn.execute(text("INSERT INTO spine_object VALUES (:id, :kind, :encoded)"), new)
+        result = checked_view(held | {row["id"]: row["encoded"] for row in new}, origin)
+        join = result["join"]
+        joins = [] if join is None else [
+            {"id": encoding.decode_object(join)["id"], "kind": "join", "encoded": join}]
+        conn.execute(text("INSERT INTO spine_object VALUES (:id, :kind, :encoded)"), new + joins)
     return len(new)
 
 

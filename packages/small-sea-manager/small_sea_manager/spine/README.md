@@ -123,7 +123,9 @@ R's parent is one of its tips, the anchor, and these rules change:
 - R is invalid if a tip's path holds an event that the anchor's history rejected.
 - Replay starts from the anchor's state, and authority is checked there, so a device added on the anchor's side may sign R.
 
-**Join checks**: a join names at least two tips, none on another's path; its parent is their nearest common ancestor; every covered event is ordinary and valid at its own parent; and `policy.merge` says the covered events merge.
+**Join checks**: a join names at least two tips, each an ordinary event that no other tip's history includes; its parent is their nearest common ancestor; every covered object is an ordinary event or an earlier join, and is valid at its own parent; and `policy.merge` says the covered events merge.
+A join that covers an earlier join also covers that join's events.
+An event built on the earlier join is replayed after all of them.
 A join needs no authority because it rejects nothing.
 
 **Withdrawal** lets a signer switch to a competing reconciliation and record both decisions.
@@ -141,7 +143,7 @@ A reader can check these facts without knowing which heads the signer had seen.
    An event that builds on an event a valid reconciliation rejected is invalid ("builds on a rejected event"); it is kept as evidence and does not block.
 2. *Suppress* the covered events of every valid reconciliation and join, including competing ones; a standalone copy of a covered event never becomes a head.
    A valid withdrawal suppresses the original reconciliation as a head, leaving its descendants and its record of rejected events intact.
-   Also suppress a join if either a larger valid join covers its events or a valid reconciliation already decided them.
+   Also suppress a join if either a larger valid join covers its events or a valid reconciliation or its history already settled them.
 3. *Heads* are valid objects that are not suppressed and have no valid child.
 4. *Classify*, in this order:
    - **Owner must choose** if a reconciliation on the heads' history rejects an event that the followed head's history includes.
@@ -153,6 +155,7 @@ A reader can check these facts without knowing which heads the signer had seen.
    - With several heads, the base is their nearest common ancestor.
      If the heads' events merge, the view builds the join, the acting state is the join's, and the Manager may publish only that join (**split awaiting join**).
      A join head counts as its tips, so a late child of a joined event leads to a larger join.
+     The same holds if something was already built on the first join: the larger join covers it too.
      Over `policy.merge`'s six-event limit, the split is **too many to check automatically**; otherwise, including when a branch holds a reconciliation, it is a **conflict**.
      In both, the acting state is the base state, and the Manager may publish only a reconciliation.
 

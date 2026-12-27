@@ -338,6 +338,47 @@ def test_two_devices_linked_at_once_through_different_devices_all_settle(linked,
     assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [4] * 4
 
 
+def test_after_two_links_at_once_people_and_computers_can_still_join(linked, tmp_path, monkeypatch, minio_server_gen):
+    a, b = linked.manager_a, linked.manager_b
+    _exchange(b)
+    linked.a.watcher_pass()
+    _exchange(a)
+    device_c, c = _link_another_device(linked, tmp_path, monkeypatch, a, "C")
+    anyio.run(b.refresh_note_to_self)
+    device_d, d = _link_another_device(linked, tmp_path, monkeypatch, b, "D")
+    managers, devices = [a, b, c, d], [linked.a, linked.b, device_c, device_d]
+
+    def settle():
+        for _round in range(2):
+            outcomes = [_exchange(m) for m in managers]
+            for device in devices:
+                device.watcher_pass()
+        assert outcomes == ["up_to_date"] * len(managers)
+        assert len({frozenset(_rows(m, "spine_object")) for m in managers}) == 1
+
+    settle()
+    assert [kind for _id, kind, _raw in _rows(d, "spine_object")].count("join") == 1
+
+    # A computer that the split left out links the next one.
+    anyio.run(d.refresh_note_to_self)
+    device_e, e = _link_another_device(linked, tmp_path, monkeypatch, d, "E")
+    managers.append(e)
+    devices.append(device_e)
+    settle()
+    assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [5] * 5
+
+    assert anyio.run(a.reconcile_team_route, TEAM)["route"] == "ready"
+    invitation = a.create_invitation(TEAM, invitee_label="Bob")
+    assert anyio.run(a.push_team, TEAM) == "published"
+    minio = minio_server_gen()
+    bob = _Device("Bob", tmp_path / "device-bob", monkeypatch)
+    bob_manager = TeamManager(
+        bob.root, provisioning.create_new_participant(bob.root, "Bob"), _http_client=bob.http)
+    bob_manager.add_cloud_storage(
+        protocol="s3", url=minio["endpoint"], access_key=minio["access_key"], secret_key=minio["secret_key"])
+    assert accept_and_export(bob_manager, invitation)
+
+
 def _replace_prekey(manager):
     provisioning._publish_local_device_prekey_bundle(
         manager.root_dir, manager.participant_hex, TEAM, commit_message="Replace prekey", refresh=True)

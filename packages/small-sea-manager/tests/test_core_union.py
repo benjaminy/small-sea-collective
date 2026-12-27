@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from cod_sync.repo import Repo
 from small_sea_manager import provisioning
 from small_sea_manager.constitution_projection import encode_certificate, store_and_project
-from small_sea_manager.spine import encoding as spine
+from small_sea_manager.spine import bootstrap, encoding as spine, view as spine_view
 from test_constitution_projection import _cert, _delegation, _mode
 from test_admission_records import _setup_team
 from wrasse_trust.events import encode_event, make_event
@@ -342,12 +342,12 @@ def _spine_change(playground_dir):
     (founder,) = spine.decode_genesis(genesis)["body"]["devices"]
     seed, _public = provisioning.get_current_team_device_key(root, alice_hex, "ProjectX")
 
-    def link(signer=seed, origin=origin):
+    def link(signer=seed, origin=origin, parent=None, device=None, time=1):
         """One signed event that adds a device to the founder's."""
-        return spine.make_event(signer, origin, "ordinary", origin, {
-            "op": "add_device", "member_id": founder["member_id"],
-            "device_key": spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw()), "label": "",
-        }, 1)
+        device = device or spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw())
+        return spine.make_event(signer, origin, "ordinary", parent or origin, {
+            "op": "add_device", "member_id": founder["member_id"], "device_key": device, "label": "",
+        }, time)
 
     def integrate(*rows):
         db, repo = sync / "core.db", Repo(sync / ".git", sync)
@@ -379,11 +379,68 @@ def test_union_records_a_source_with_only_spine_changes(playground_dir):
     assert not Repo(sync / ".git", sync).work_tree_paths_differ_from_head(["core.db"])
 
 
-def test_union_keeps_concurrent_spine_changes(playground_dir):
-    link, integrate, held, _sync = _spine_change(playground_dir)
+def _classification(rows):
+    genesis = next(raw for _id, kind, raw in rows if kind == "genesis")
+    return spine_view.compute_view([raw for _id, _kind, raw in rows], genesis)["classification"]
+
+
+def test_union_stores_the_join_of_concurrent_spine_changes(playground_dir):
+    link, integrate, held, sync = _spine_change(playground_dir)
     first, second = _spine_row(link()), _spine_row(link())
     assert integrate(first)["outcome"] == integrate(second)["outcome"] == "integrated"
-    assert {first, second} <= held()
+    rows = held()
+    assert {first, second} <= rows
+    (join,) = [raw for _id, kind, raw in rows if kind == "join"]
+    assert spine.decode_join(join)["body"]["payload"]["tips"] == sorted([first[0], second[0]])
+    assert _classification(rows) == "followed"
+    assert not Repo(sync / ".git", sync).work_tree_paths_differ_from_head(["core.db"])
+
+
+def test_union_takes_in_a_join_another_computer_already_stored(playground_dir):
+    link, integrate, held, _sync = _spine_change(playground_dir)
+    first, second = _spine_row(link()), _spine_row(link())
+    integrate(first)
+    (genesis,) = [raw for _id, kind, raw in held() if kind == "genesis"]
+    join = spine_view.compute_view([first[2], second[2]], genesis)["join"]
+    before = held()
+    assert integrate(second, (spine.decode_join(join)["id"], "join", join))["outcome"] == "integrated"
+    assert held() == before | {second, (spine.decode_join(join)["id"], "join", join)}
+
+
+def test_a_late_spine_change_beside_work_built_on_the_join_joins_too(playground_dir):
+    link, integrate, held, _sync = _spine_change(playground_dir)
+    first, second = _spine_row(link()), _spine_row(link())
+    integrate(first)
+    integrate(second)
+    (join_id,) = [object_id for object_id, kind, _raw in held() if kind == "join"]
+    integrate(_spine_row(link(parent=join_id)))
+    # Its author hadn't seen the join.
+    late = _spine_row(link(parent=second[0]))
+    assert integrate(late)["outcome"] == "integrated"
+    assert late in held()
+    assert _classification(held()) == "followed"
+
+
+@pytest.mark.parametrize("why, expected", [
+    ("same_device", "conflict"), ("seven", "too many to check automatically")])
+def test_union_leaves_changes_it_cannot_join_for_a_person(playground_dir, why, expected):
+    link, integrate, held, sync = _spine_change(playground_dir)
+    if why == "same_device":
+        # Two computers approved one request, so each order applies the same device twice.
+        device = spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw())
+        rows = [_spine_row(link(device=device, time=time)) for time in (1, 2)]
+    else:
+        rows = [_spine_row(link()) for _ in range(7)]
+    assert integrate(*rows)["outcome"] == "integrated"
+    assert set(rows) <= held()
+    assert not [kind for _id, kind, _raw in held() if kind == "join"]
+    assert _classification(held()) == expected
+    # What a person sees when they then link a computer or accept an invitation.
+    engine = provisioning._sqlite_engine(sync / "core.db")
+    with engine.connect() as conn, pytest.raises(ValueError, match=f"this one is: {expected}"):
+        objects = bootstrap.objects(conn)
+        bootstrap.linked_view(objects, next(i for i, kind, _raw in held() if kind == "genesis"))
+    engine.dispose()
 
 
 @pytest.mark.parametrize("bad", [

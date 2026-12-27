@@ -89,17 +89,20 @@ def apply_ordinary(state: dict, signer: str, payload: dict) -> tuple[dict | None
 TOO_MANY = "more than six events"
 
 
-def merge(base_state: dict, events: list[dict]) -> tuple[dict | None, str | None]:
+def merge(base_state: dict, events: list[dict], joined=None) -> tuple[dict | None, str | None]:
     """Return the state after the branch events together, or (None, reason).
 
     The events merge when every order allowed by their parent links applies
     cleanly and all orders reach equal tables. More than six events are refused.
+    joined maps the ID of each join among the branches to the events it covers;
+    an event built on a join comes after all of them.
     Any replacement rule must stay pure, agree with replaying the events in every
     such order, and not depend on how the events are grouped into branches.
     """
     if len(events) > 6:
         return None, TOO_MANY
     by_id = {event["id"]: event for event in events}
+    joined = joined or {}
     final_state = None
     found_order = False
 
@@ -113,7 +116,7 @@ def merge(base_state: dict, events: list[dict]) -> tuple[dict | None, str | None
         for event_id in remaining:
             event = by_id[event_id]
             parent = event["body"]["parents"][0]
-            if parent in remaining:
+            if parent in remaining or not remaining.isdisjoint(joined.get(parent, ())):
                 continue
             next_state, reason = apply_ordinary(
                 state, event["body"]["author"], event["body"]["payload"]

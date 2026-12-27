@@ -1398,6 +1398,12 @@ It uses only the session the person opened, so it never asks for a PIN.
   A new device's edits can't be verified elsewhere until its signing key is published, and that key is first made when an app on it signs something, which is after linking.
 - Core integration carries signed events, storage routes and prekeys.
   For everything else, such as invitations, names and app activations, this device takes the stored version, provided it has changed none of those tables itself since the two last agreed.
+- Two devices may each record a Constitution decision before hearing of the other's, such as two device links.
+  If the decisions merge cleanly, integration stores the join that combines them, since the person has nothing to decide.
+  Every device that holds the same decisions builds the same join, and this device publishes it like the links it combines.
+  If the decisions conflict, or there are too many to check, integration keeps them all and stores no join.
+  Until they are settled, the person can't link another device, and nobody can accept a new invitation; each refusal says which of the two it is.
+  The Manager has no way yet to settle them.
 - Anything else that is outstanding, such as an invitation, a removal or a storage route, waits for the person to push, and holds back the device's own facts until then.
   A decision made while an automatic push is running is not sent with it.
 - If two devices each changed one of those other tables, neither version is dropped.

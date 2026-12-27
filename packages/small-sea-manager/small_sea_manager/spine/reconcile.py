@@ -25,7 +25,7 @@ Either way, R replays its adopted events on the base state.
 
 `Evaluator` also judges joins (`_check_join`): unsigned objects that reject
 nothing and need no authority, valid when `policy.merge` says the covered
-events merge. Its failures use the reconciliation check names, plus "merge".
+events merge. A join may cover earlier joins, and then covers their events too. Its failures use the reconciliation check names, plus "merge".
 A join carries no copies, so it is judged only from events the device holds on
 their own; with one missing, the join is incomplete.
 
@@ -258,15 +258,21 @@ class Evaluator:
                          at_base["status"], at_base["missing"])
 
         covered = sorted({eid for chain in chains for eid in chain[depth:]})
-        if any(lookup.objects[eid]["body"]["kind"] != "ordinary" for eid in covered):
-            return _fail("partition", "a covered object is not an ordinary event")
+        if any(lookup.objects[eid]["body"]["kind"] not in ("ordinary", "join") for eid in covered):
+            return _fail("partition", "a covered object is not an ordinary event or a join")
+        # A join counts as its tips, so that one set of events has one join.
+        if any(lookup.objects[tip]["body"]["kind"] == "join" for tip in tips):
+            return _fail("shape", "a tip is a join")
         for eid in covered:
             found = self.result(eid)
             if found["status"] != "valid":
                 return _fail("original", f"a covered event is invalid at its parent: {found['reason']}",
                              found["status"], found["missing"])
 
-        state, reason = policy.merge(at_base["state"], [lookup.objects[eid] for eid in covered])
+        # Every join on the paths is valid, so the device holds what it covers.
+        if any(tip in events_after(lookup, base, [other]) for tip in tips for other in tips if other != tip):
+            return _fail("shape", "another tip's history already includes a tip")
+        state, reason = merge_events(lookup, at_base["state"], events_after(lookup, base, tips))
         if reason:
             return _fail("merge", f"events do not merge: {reason}")
         return _result(None, "valid", state=state)
@@ -304,14 +310,34 @@ def history_events(lookup: history.Lookup, chain: list) -> tuple[set, set]:
 
 
 def covered_by_join(lookup: history.Lookup, j: dict) -> list:
-    """The events a join covers: everything after its parent on a tip's path."""
-    out = set()
-    for tip in j["body"]["payload"]["tips"]:
-        for obj in reversed(history._chain(lookup, tip)[1]):
-            if obj["id"] == j["body"]["parents"][0]:
-                break
-            out.add(obj["id"])
-    return sorted(out)
+    """What a join covers: everything after its parent in a tip's history."""
+    return sorted(events_after(lookup, j["body"]["parents"][0], j["body"]["payload"]["tips"]))
+
+
+def events_after(lookup: history.Lookup, base: str, tips: list) -> set:
+    """Everything after base on the tips' paths, and what the joins there cover.
+
+    The device must hold it all. A join's own base is never before `base`,
+    because the join's parent link leads there.
+    """
+    out, pending = set(), [(tip, base) for tip in tips]
+    while pending:
+        current, stop = pending.pop()
+        while current != stop and current not in out:
+            out.add(current)
+            body = lookup.objects[current]["body"]
+            if body["kind"] == "join":
+                pending.extend((tip, body["parents"][0]) for tip in body["payload"]["tips"])
+            current = body["parents"][0]
+    return out
+
+
+def merge_events(lookup: history.Lookup, base_state: dict, covered: set):
+    """policy.merge for covered ordinary events and joins."""
+    joins = {oid: covered_by_join(lookup, lookup.objects[oid]) for oid in covered
+             if lookup.objects[oid]["body"]["kind"] == "join"}
+    return policy.merge(
+        base_state, [lookup.objects[oid] for oid in sorted(covered) if oid not in joins], joins)
 
 
 def check_reconciliation(lookup: history.Lookup, r_id: str) -> dict:

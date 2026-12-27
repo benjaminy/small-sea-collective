@@ -378,7 +378,7 @@ def test_join_covering_a_reconciliation_is_invalid(w):
     j = encoding.make_join(w.g, w.id("P"), [w.id("R"), w.id("Z")])
     w.named("J", j)
     assert w.view(w.P, w.R, z, j)["objects"]["J"] == (
-        "invalid", "a covered object is not an ordinary event", [])
+        "invalid", "a covered object is not an ordinary event or a join", [])
 
 
 def test_event_built_on_a_join_is_followed(w):
@@ -419,17 +419,55 @@ def test_three_way_split_joins_in_one_step(w):
         {**JOINED, "carol": ["c", "c2", "c3"]})
 
 
-def test_event_on_a_join_beside_a_late_child_stays_a_conflict(w):
-    # No join resolves this: K builds on J while B4 is a late child of B3, which
-    # J covers. A person settles it with an anchored reconciliation (see below).
+def test_event_on_a_join_beside_a_late_child_leads_to_a_larger_join(w):
+    # K builds on J while B4 is a late child of B3, which J covers. The larger
+    # join names K and B4, and covers J with its events.
     a2, b3 = two_adds(w)
     j = join_of(w, w.P, a2, b3)
     w.named("J", j)
-    k = w.event("K", "a", w.id("J"), add("alice", "a3"))
+    k = w.event("K", "a2", w.id("J"), add("alice", "a3"))
+    b4 = w.event("B4", "b3", w.id("B3"), add("bob", "b4"))
+    held = [w.P, a2, b3, j, k, b4]
+    v = w.view(*held)
+    assert (v["classification"], v["heads"]) == ("split awaiting join", ["B4", "K"])
+    j2 = join_of(w, *held)
+    body = encoding.decode_join(j2)["body"]
+    assert (body["parents"], body["payload"]["tips"]) == ([w.id("P")], sorted([w.id("K"), w.id("B4")]))
+    w.named("J2", j2)
+    joined = {**JOINED, "alice": ["a", "a2", "a3"], "bob": ["b", "b3", "b4"]}
+    v = w.view(*held, j2)
+    assert (v["classification"], v["heads"], v["tables"]) == ("followed", ["J2"], joined)
+
+    # A device that never saw J or K joins what it holds. Together they still agree.
+    small = join_of(w, w.P, a2, b4, b3)
+    w.named("SMALL", small)
+    assert join_of(w, *held, small) == j2
+    v = w.view(*held, small, j2)
+    assert (v["classification"], v["heads"], v["tables"]) == ("followed", ["J2"], joined)
+
+
+def test_a_join_may_not_name_a_tip_that_another_tips_history_includes(w):
+    # A2 is not on K's path of parent links, but K builds on a join that covers it.
+    a2, b3 = two_adds(w)
+    j = join_of(w, w.P, a2, b3)
+    w.named("J", j)
+    k = w.event("K", "a2", w.id("J"), add("alice", "a3"))
+    b4 = w.event("B4", "b3", w.id("B3"), add("bob", "b4"))
+    for name, tips, reason in (("BAD", ["K", "A2", "B4"], "another tip's history already includes a tip"),
+                               ("BAD2", ["J", "B4"], "a tip is a join")):
+        bad = encoding.make_join(w.g, w.id("P"), [w.id(t) for t in tips])
+        w.named(name, bad)
+        assert w.view(w.P, a2, b3, j, k, b4, bad)["objects"][name] == ("invalid", reason, [])
+
+
+def test_a_late_event_that_interacts_with_work_on_a_join_is_a_conflict(w):
+    a2, b3 = two_adds(w)
+    j = join_of(w, w.P, a2, b3)
+    w.named("J", j)
+    k = w.event("K", "a", w.id("J"), remove("bob"))
     b4 = w.event("B4", "b3", w.id("B3"), add("bob", "b4"))
     v = w.view(w.P, a2, b3, j, k, b4)
     assert (v["classification"], v["heads"]) == ("conflict", ["B4", "K"])
-    assert join_of(w, w.P, a2, b3, j, k, b4) is None
 
 
 def test_join_restating_events_a_reconciliation_rejected_is_invalid(w):
@@ -559,8 +597,8 @@ def test_member_removed_in_the_anchors_history_cannot_sign(w):
 
 
 def test_anchored_reconciliation_settles_an_event_on_a_join_beside_a_late_child(w):
-    # The gap from test_event_on_a_join_beside_a_late_child_stays_a_conflict:
-    # K on J, B4 late on B3. Anchored at K, J's events count as K's history,
+    # A person may settle this split even though a join could: K on J, B4 late on
+    # B3. Anchored at K, J's events count as K's history,
     # so the reconciliation covers only B4.
     a2, b3 = two_adds(w)
     j = join_of(w, w.P, a2, b3)
@@ -571,6 +609,11 @@ def test_anchored_reconciliation_settles_an_event_on_a_join_beside_a_late_child(
     v = w.view(w.P, a2, b3, j, k, b4, r2)
     assert (v["classification"], v["heads"], v["objects"]["R2"]) == ("followed", ["R2"], OK)
     assert v["tables"] == {**JOINED, "alice": ["a", "a2", "a3"], "bob": ["b", "b3", "b4"]}
+    # A device that hasn't seen the reconciliation may publish the join, which must not reopen it.
+    j2 = join_of(w, w.P, a2, b3, j, k, b4)
+    w.named("J2", j2)
+    v = w.view(w.P, a2, b3, j, k, b4, r2, j2)
+    assert (v["classification"], v["heads"], v["objects"]["J2"]) == ("followed", ["R2"], OK)
 
 
 # ---- a reconciliation that rejects what this device followed (spine README section 1) ----
