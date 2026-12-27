@@ -335,6 +335,8 @@ Current same-teammate flow:
 1. The joining device calls `prepare_linked_device_team_join(...)`, generates a
    fresh team-device keypair plus X3DH prekeys, stores the bootstrap session in
    device-local NoteToSelf state, and emits a signed join-request bundle.
+   The request also carries the device's first signed prekey bundle for the team (`device_prekey_bundle`).
+   That is separate from the X3DH prekeys, which protect only the response to this request.
    Evidence: `prepare_linked_device_team_join(...)` and the
    `linked_team_bootstrap_session` table in
    `small-sea-note-to-self/small_sea_note_to_self/sql/device_local_schema.sql`.
@@ -345,6 +347,9 @@ Current same-teammate flow:
    of peer sender-key receiver state for the team, and records a pending
    bootstrap breadcrumb.
    Payload version 5 signs the team origin and carries a Constitution bundle inside the encrypted response.
+   The sibling publishes the new device's prekey bundle in the same Core commit as the link, after checking that the new device signed it.
+   So any device that learns of the link can send the new device its sender key.
+   Without that, a new device that finds Core encrypted with a key it lacks could neither read it nor publish the bundle that would bring it the key.
    The founder's device signs the sibling's `add_device` event before exporting the Core baseline.
    The joining Manager checks both device keys against the verified founder membership and pins the origin locally.
    Invitations also carry the signed origin.
@@ -355,8 +360,8 @@ Current same-teammate flow:
 3. The joining device calls `finalize_linked_device_bootstrap(...)`, verifies
    the cert and authorizing device signature, stores the sibling device's sender
    state plus the handed-off peer sender-key snapshot locally, persists its own
-   team-device key, initializes its own sender state, publishes its Team-X
-   prekey bundle, stores the `device_link` cert in the local team DB, and
+   team-device key, initializes its own sender state, stores its Team-X
+   prekey bundle if its Core copy lacks it, stores the `device_link` cert in the local team DB, and
    returns success.
    Evidence: `finalize_linked_device_bootstrap(...)` in
    `small_sea_manager/provisioning.py`.

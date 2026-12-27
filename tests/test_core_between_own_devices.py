@@ -13,8 +13,7 @@ import pytest
 from cod_sync.protocol import LocalHeadChangedError, PublicationIntegrationRequiredError
 from small_sea_manager import provisioning
 from small_sea_client.client import SmallSeaSession
-from small_sea_manager.manager import (
-    PeerSenderKeyUnavailableError, TeamManager, bootstrap_existing_identity, create_identity_join_request)
+from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
 from ssc_files import files, sync
 from ssc_files.sync import HUB_APP_NAME
 from test_files_two_device_capstone import TEAM, _Device, _two_devices_until_b_has_files
@@ -307,9 +306,6 @@ def test_a_third_device_joins_and_all_three_settle(linked, tmp_path, monkeypatch
     assert _rows(linking, "admission_proposal") == _rows(c, "admission_proposal") == _rows(other, "admission_proposal") != []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "whichever new computer publishes second can't read the stored Core, and the others can't send it "
-    "their keys until it publishes its prekey bundle"))
 @pytest.mark.parametrize("d_first", [False, True], ids=["c_publishes_first", "d_publishes_first"])
 def test_two_devices_linked_at_once_through_different_devices_all_settle(linked, tmp_path, monkeypatch, d_first):
     a, b = linked.manager_a, linked.manager_b
@@ -324,13 +320,9 @@ def test_two_devices_linked_at_once_through_different_devices_all_settle(linked,
 
     managers = (a, b, d, c) if d_first else (a, b, c, d)
     exchanges = []
-    for _round in range(3):
-        exchanges.append([])
-        for manager in managers:
-            try:
-                exchanges[-1].append(_exchange(manager))
-            except PeerSenderKeyUnavailableError:
-                exchanges[-1].append("missing sender key")
+    for _round in range(2):
+        # Raises if a computer lacks the sender key that the stored Core needs.
+        exchanges.append([_exchange(m) for m in managers])
         for device in (linked.a, linked.b, device_c, device_d):
             device.watcher_pass()
     assert exchanges[-1] == ["up_to_date"] * 4, exchanges

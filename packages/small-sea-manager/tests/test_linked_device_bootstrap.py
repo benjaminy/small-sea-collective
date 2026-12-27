@@ -410,6 +410,60 @@ def test_linked_device_bootstrap_rejects_invalid_join_signatures(playground_dir)
         )
 
 
+@pytest.mark.parametrize("bad", ["altered", "for_another_device"])
+def test_linking_publishes_the_new_devices_prekey_bundle_only_if_it_signed_it(playground_dir, bad):
+    workspace = pathlib.Path(playground_dir)
+    root1, root2, cloud_dir = (workspace / name for name in ("install-a", "install-b", "cloud"))
+    for directory in (root1, root2, cloud_dir):
+        directory.mkdir()
+    alice_hex = create_new_participant(root1, "Alice")
+    add_cloud_storage(root1, alice_hex, protocol="localfolder", url=str(cloud_dir))
+    join_request = create_identity_join_request(root2)
+    manager1 = TeamManager(root1, alice_hex)
+    welcome = anyio.run(manager1.authorize_identity_join, join_request["join_request_artifact"], join_request["auth_string"])
+    anyio.run(bootstrap_existing_identity, root2, welcome["welcome_bundle"])
+    team_result = manager1.create_team("ProjectX")
+    team_id, teammate_id = (bytes.fromhex(team_result[key]) for key in ("team_id_hex", "teammate_id_hex"))
+    _copy_team_baseline(root1, root2, alice_hex, alice_hex, "ProjectX", team_id, teammate_id)
+    manager2 = TeamManager(root2, alice_hex)
+    prepared = manager2.prepare_linked_device_team_join("ProjectX")
+    request = provisioning._untokenize(prepared["join_request_bundle"])
+    bundle = request["device_prekey_bundle"]
+    device_key_id = key_id_from_public(bytes.fromhex(request["team_device_public_key"]))
+    team_db = _team_db(root1, alice_hex, "ProjectX")
+
+    def stored(db):
+        with sqlite3.connect(db) as conn:
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT prekey_bundle_json FROM device_prekey_bundle WHERE device_key_id = ?", (device_key_id,))]
+
+    # The new device signs the request again, so only the bundle itself is wrong.
+    with sqlite3.connect(device_local_db_path(root2, alice_hex)) as conn:
+        ((team_device_key,),) = conn.execute("SELECT team_device_private_key FROM linked_team_bootstrap_session")
+    with provisioning.attached_note_to_self_connection(root2, alice_hex) as conn:
+        note_to_self_key = provisioning._read_local_secret(pathlib.Path(provisioning._current_device_row(conn)[4]))
+    changed = {key: value for key, value in request.items() if not key.endswith("_signature")}
+    if bad == "altered":
+        changed["device_prekey_bundle"] = {**bundle, "payload": {**bundle["payload"], "generation": 9}}
+    else:
+        private_key, public_key = provisioning.get_current_team_device_key(root1, alice_hex, "ProjectX")
+        changed["device_prekey_bundle"] = provisioning._first_device_prekey_bundle(
+            root1, alice_hex, team_id=team_id, public_key=public_key, private_key=private_key)
+    body = provisioning._json_bytes(changed)
+    changed["note_to_self_signature"] = provisioning._sign_bytes(note_to_self_key, body).hex()
+    changed["team_device_signature"] = provisioning._sign_bytes(team_device_key, body).hex()
+    commits = _git_commit_count(team_db.parent)
+    with pytest.raises(ValueError, match="prekey bundle"):
+        manager1.create_linked_device_bootstrap("ProjectX", provisioning._tokenize(changed))
+    assert stored(team_db) == []
+    assert _git_commit_count(team_db.parent) == commits
+
+    created = manager1.create_linked_device_bootstrap("ProjectX", prepared["join_request_bundle"])
+    assert stored(team_db) == [bundle]
+    manager2.finalize_linked_device_bootstrap("ProjectX", created["bootstrap_bundle"])
+    assert stored(_team_db(root2, alice_hex, "ProjectX")) == [bundle]
+
+
 def test_linked_device_bootstrap_create_replay_returns_stored_bundle_without_extra_commit(
     playground_dir,
 ):

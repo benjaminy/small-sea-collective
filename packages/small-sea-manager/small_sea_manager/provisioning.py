@@ -826,6 +826,31 @@ def _signed_device_prekey_bundle(
     }
 
 
+def _first_device_prekey_bundle(
+    root_dir, participant_hex, *, team_id: bytes, public_key: bytes, private_key: bytes,
+) -> dict:
+    """This device's first signed prekey bundle, for another device to publish for it.
+
+    The bundle carries the prekey's stored date, so building it again gives the
+    same bytes.
+    """
+    device_key_id = key_id_from_public(public_key)
+    identity, signed_prekey, _signed_prekey_private_key = _ensure_redistribution_prekey_material(
+        root_dir, participant_hex, team_id=team_id,
+    )
+    return _signed_device_prekey_bundle(
+        team_id=team_id, device_key_id=device_key_id,
+        # No one-time prekeys: distributions use the signed prekey alone.
+        prekey_bundle=build_prekey_bundle(
+            participant_id=device_key_id, identity=identity,
+            signed_prekey=signed_prekey, one_time_prekeys=[],
+        ),
+        private_key=private_key,
+        published_at=_redistribution_prekey_state_row(root_dir, participant_hex, team_id)["published_at"],
+        generation=1,
+    )
+
+
 def _device_prekey_bundle_bytes(payload: dict) -> bytes:
     return b"SmallSea/device-prekey-bundle/v1\x00" + _json_bytes(payload)
 
@@ -2838,6 +2863,14 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
         "device_id": device_id.hex(),
         "team_device_public_key": team_device_key.public_key.hex(),
         "x3dh_prekey_bundle": _serialize_prekey_bundle(prekey_bundle),
+        # The bundle above protects only the response to this request. The
+        # sibling publishes this one in Core with the link, so every device that
+        # learns of the link can send this device its sender key. Otherwise this
+        # device might need a key to publish the bundle that would bring it (#323).
+        "device_prekey_bundle": _first_device_prekey_bundle(
+            root_dir, participant_hex, team_id=team_id,
+            public_key=team_device_key.public_key, private_key=team_device_private_key,
+        ),
     }
     request_bytes = _json_bytes(request_body)
     request_body["note_to_self_signature"] = _sign_bytes(
@@ -2920,6 +2953,7 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         "device_id": request["device_id"],
         "team_device_public_key": request["team_device_public_key"],
         "x3dh_prekey_bundle": request["x3dh_prekey_bundle"],
+        "device_prekey_bundle": request["device_prekey_bundle"],
     }
     request_bytes = _json_bytes(request_body)
     bootstrap_id = bytes.fromhex(request["bootstrap_id"])
@@ -2950,6 +2984,11 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         bytes.fromhex(request["team_device_signature"]),
     ):
         raise ValueError("Join request Team X signature is invalid")
+    _verified_device_prekey_bundle(
+        json.dumps(request["device_prekey_bundle"]),
+        key_id_from_public(proposed_team_device_public_key),
+        team_id=team_id, trusted_public_key=proposed_team_device_public_key,
+    )
 
     pending = _load_pending_linked_team_bootstrap(root_dir, participant_hex, bootstrap_id)
     if pending is not None:
@@ -2978,6 +3017,7 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         team_name,
         proposed_team_device_public_key,
         origin=origin,
+        prekey_bundle=request["device_prekey_bundle"],
     )
 
     # The joining device may have no local Core clone yet. The encrypted
@@ -3359,14 +3399,20 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
                 teammate_id,
                 session_row["team_device_public_key"],
             )
-            _publish_local_device_prekey_bundle(
-                root_dir,
-                participant_hex,
-                team_name,
-                conn=conn,
-                team_id=team_id,
-                team_device_public_key=session_row["team_device_public_key"],
-            )
+            # A Core cloned from the sibling already holds this device's bundle.
+            _ensure_device_prekey_bundle_table(conn)
+            if conn.execute(
+                text("SELECT 1 FROM device_prekey_bundle WHERE device_key_id = :device_key_id"),
+                {"device_key_id": expected_sender_device_key_id},
+            ).fetchone() is None:
+                signed_bundle = _first_device_prekey_bundle(
+                    root_dir, participant_hex, team_id=team_id,
+                    public_key=session_row["team_device_public_key"], private_key=team_device_private_key,
+                )
+                _upsert_device_prekey_bundle(
+                    conn, device_key_id=expected_sender_device_key_id, signed_bundle=signed_bundle,
+                    published_at=signed_bundle["payload"]["published_at"],
+                )
     finally:
         engine.dispose()
     if cert_inserted:
@@ -4349,24 +4395,12 @@ def acceptance_prekey_bundle(root_dir, participant_hex, team_name) -> dict:
     With it, the devices of teammates who take the inviter's Core can send
     this device their sender keys before they have read its own Core. The
     device publishes the same prekey itself when it imports the admission
-    package. The bundle carries the prekey's stored date, so exporting again
-    gives the same bytes.
+    package.
     """
     team_id, _teammate_id = _team_row(root_dir, participant_hex, team_name)
     private_key, public_key = get_current_team_device_key(root_dir, participant_hex, team_name)
-    device_key_id = key_id_from_public(public_key)
-    identity, signed_prekey, _signed_prekey_private_key = _ensure_redistribution_prekey_material(
-        root_dir, participant_hex, team_id=team_id,
-    )
-    return _signed_device_prekey_bundle(
-        team_id=team_id, device_key_id=device_key_id,
-        prekey_bundle=build_prekey_bundle(
-            participant_id=device_key_id, identity=identity,
-            signed_prekey=signed_prekey, one_time_prekeys=[],
-        ),
-        private_key=private_key,
-        published_at=_redistribution_prekey_state_row(root_dir, participant_hex, team_id)["published_at"],
-        generation=1,
+    return _first_device_prekey_bundle(
+        root_dir, participant_hex, team_id=team_id, public_key=public_key, private_key=private_key,
     )
 
 
@@ -5664,7 +5698,8 @@ def issue_device_link_for_teammate(root_dir, participant_hex, team_name, linked_
     return cert
 
 
-def _issue_device_link(root_dir, participant_hex, team_name, linked_device_public_key, *, origin):
+def _issue_device_link(root_dir, participant_hex, team_name, linked_device_public_key, *, origin,
+                       prekey_bundle=None):
     if isinstance(linked_device_public_key, str):
         linked_device_public_key = bytes.fromhex(linked_device_public_key)
 
@@ -5713,6 +5748,11 @@ def _issue_device_link(root_dir, participant_hex, team_name, linked_device_publi
                 teammate_id,
                 linked_device_public_key,
             )
+            if prekey_bundle is not None:
+                _upsert_device_prekey_bundle(
+                    conn, device_key_id=key_id_from_public(linked_device_public_key),
+                    signed_bundle=prekey_bundle, published_at=prekey_bundle["payload"]["published_at"],
+                )
     finally:
         engine.dispose()
 
