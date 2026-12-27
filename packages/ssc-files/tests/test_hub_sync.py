@@ -13,6 +13,7 @@ from cod_sync.protocol import (
     PublicationOutcomeUnresolvedError,
     PublicationRetryableError,
 )
+from cod_sync.store import PeerSenderKeyUnavailableError
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 from ssc_files import sync, files
@@ -576,6 +577,125 @@ def test_hub_push_pull_refreshes_checkout(playground_dir, minio_server_gen, monk
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
     anyio.run(functools.partial(sync.pull_via_hub, bob_files_root, env["bob_hex"], "ProjectX", "docs", env["alice_teammate_id_hex"], _http_client=http))
     assert (bob_checkout / "notes.txt").read_text() == "v2\n"
+
+
+def _replace_sender_key_and_edit(env, monkeypatch, *, bob_collects_first_key):
+    """Alice replaces her sender key twice, as when she removes two people, and publishes after each.
+
+    Bob always collects the second key.
+    Returns the arguments that make Bob fetch her "docs" niche.
+    """
+    root, http, alice_hex, bob_hex = env["root"], env["http"], env["alice_hex"], env["bob_hex"]
+    alice_files_root, bob_files_root = str(root / "files-alice"), str(root / "files-bob")
+    files.init_files(alice_files_root, alice_hex)
+    files.init_files(bob_files_root, bob_hex)
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
+    login = anyio.run(functools.partial(sync.login_team, alice_files_root, "ProjectX", alice_hex, _http_client=http, pin_reader=lambda _: ""))
+    context = files.materialization_context_from_session_info(login.session_info)
+    signer = local_files_signer(context)
+    checkout = root / "alice-checkout"
+    files.create_niche(alice_files_root, alice_hex, context, "docs", signer=signer)
+    files.add_checkout(alice_files_root, alice_hex, context, "docs", str(checkout))
+
+    for text, bob_collects in (("v1\n", bob_collects_first_key), ("v2\n", True)):
+        Provisioning.rotate_team_sender_key(root, alice_hex, "ProjectX")
+        (artifact,) = Provisioning.redistribute_sender_key(root, alice_hex, "ProjectX")["artifacts"]
+        if bob_collects:
+            Provisioning.receive_sender_key_distribution(
+                root, bob_hex, "ProjectX", artifact["distribution_payload"],
+                expected_teammate_id=bytes.fromhex(env["alice_teammate_id_hex"]))
+        (checkout / "notes.txt").write_text(text)
+        files.publish(alice_files_root, alice_hex, context, "docs", str(checkout), message=text, signer=signer)
+        anyio.run(functools.partial(sync.push_via_hub, alice_files_root, alice_hex, "ProjectX", "docs", _http_client=http))
+
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
+    anyio.run(functools.partial(sync.login_team, bob_files_root, "ProjectX", bob_hex, _http_client=http, pin_reader=lambda _: ""))
+    return bob_files_root, bob_hex, "ProjectX", "docs", env["alice_teammate_id_hex"]
+
+
+@pytest.mark.parametrize("bob_collects_first_key", [True, False])
+def test_files_stay_readable_after_the_sender_key_is_replaced(
+    bob_collects_first_key, playground_dir, minio_server_gen, monkeypatch
+):
+    """Bob can fetch Alice's latest files even if he never got the key she replaced."""
+    env = _setup_two_teammate_team(playground_dir, minio_server_gen)
+    fetch = _replace_sender_key_and_edit(env, monkeypatch, bob_collects_first_key=bob_collects_first_key)
+    anyio.run(functools.partial(sync.fetch_via_hub, *fetch, _http_client=env["http"]))
+    bob_context = sync.resolve_team_context(*fetch[:3])
+    bob_checkout = env["root"] / "bob-checkout"
+    files.add_checkout(*fetch[:2], bob_context, "docs", str(bob_checkout))
+    anyio.run(functools.partial(sync.merge_via_hub, *fetch, _http_client=env["http"]))
+    assert (bob_checkout / "notes.txt").read_text() == "v2\n"
+
+
+def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
+    playground_dir, minio_server_gen, monkeypatch
+):
+    """Pushing one niche makes Alice's others readable again, except one with changes she hasn't pushed."""
+    env = _setup_two_teammate_team(playground_dir, minio_server_gen)
+    root, http, alice_hex, bob_hex = env["root"], env["http"], env["alice_hex"], env["bob_hex"]
+    alice_files_root, bob_files_root = str(root / "files-alice"), str(root / "files-bob")
+    files.init_files(alice_files_root, alice_hex)
+    files.init_files(bob_files_root, bob_hex)
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
+    login = anyio.run(functools.partial(sync.login_team, alice_files_root, "ProjectX", alice_hex, _http_client=http, pin_reader=lambda _: ""))
+    context = files.materialization_context_from_session_info(login.session_info)
+    signer = local_files_signer(context)
+
+    def edit(niche, text):
+        (root / niche / "notes.txt").write_text(text)
+        files.publish(alice_files_root, alice_hex, context, niche, str(root / niche), message=text, signer=signer)
+
+    def push(niche):
+        anyio.run(functools.partial(sync.push_via_hub, alice_files_root, alice_hex, "ProjectX", niche, _http_client=http))
+
+    def replace_key():
+        Provisioning.rotate_team_sender_key(root, alice_hex, "ProjectX")
+        return Provisioning.redistribute_sender_key(root, alice_hex, "ProjectX")["artifacts"][0]
+
+    replace_key()  # Bob never gets this one.
+    for niche in ("docs", "drafts", "photos", "plans"):
+        files.create_niche(alice_files_root, alice_hex, context, niche, signer=signer)
+        files.add_checkout(alice_files_root, alice_hex, context, niche, str(root / niche))
+        edit(niche, "v1")
+        push(niche)
+    with pytest.raises(sync.NothingToPushError):
+        push("docs")
+
+    Provisioning.receive_sender_key_distribution(
+        root, bob_hex, "ProjectX", replace_key()["distribution_payload"],
+        expected_teammate_id=bytes.fromhex(env["alice_teammate_id_hex"]))
+    edit("drafts", "not ready")
+    # Files already selected both photos and plans when the next edit arrives.
+    original_push = files.push_niche
+
+    async def edit_during_refresh(*args, **kwargs):
+        if args[3] == "photos":
+            edit("plans", "private draft")
+        return await original_push(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "push_niche", edit_during_refresh)
+        push("docs")  # Nothing in docs has changed, but Bob can't open it.
+    with pytest.raises(sync.NothingToPushError):
+        push("docs")
+
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
+    anyio.run(functools.partial(sync.login_team, bob_files_root, "ProjectX", bob_hex, _http_client=http, pin_reader=lambda _: ""))
+
+    def fetch(niche):
+        return anyio.run(functools.partial(sync.fetch_via_hub, bob_files_root, bob_hex, "ProjectX", niche, env["alice_teammate_id_hex"], _http_client=http))
+
+    assert fetch("docs").niche_sha
+    assert fetch("photos").niche_sha
+    for niche in ("drafts", "plans"):
+        with pytest.raises(PeerSenderKeyUnavailableError):
+            fetch(niche)
+
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
+    push("drafts")
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
+    assert fetch("drafts").niche_sha
 
 
 def test_hub_pull_conflict_reports_paths(playground_dir, minio_server_gen, monkeypatch):

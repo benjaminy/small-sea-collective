@@ -4,7 +4,6 @@
 # using FastAPI's TestClient (in-process, no subprocess needed for the hub).
 
 import base64
-import json
 import pathlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -232,7 +231,7 @@ def test_upload_and_download(test_env):
 
     raw = _read_bucket_object(minio, bucket_name, "greeting.txt")
     assert new_content not in raw
-    assert json.loads(raw)["format"] == "small-sea/epoch-publication/1"
+    assert raw.startswith(b"small-sea/epoch-publication/2\n")
 
 
 def test_upload_cas_failure_returns_a_structured_conflict(test_env, monkeypatch):
@@ -344,10 +343,8 @@ def test_non_files_team_path_uses_encryption(test_env):
     assert resp.status_code == 200
 
     raw = _read_bucket_object(minio, bucket_name, "greeting.txt")
-    assert raw != plaintext
-    payload = raw.decode("utf-8")
-    assert "\"ciphertext\"" in payload
-    assert "\"signature\"" in payload
+    assert plaintext not in raw
+    assert raw.startswith(b"small-sea/group-publication/2\n")
 
 
 def test_team_cloud_file_requires_storage_announcement(test_env):

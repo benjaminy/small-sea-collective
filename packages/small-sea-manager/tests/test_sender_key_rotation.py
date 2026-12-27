@@ -427,6 +427,25 @@ def test_remove_teammate_purges_local_receiver_state_but_preserves_evidence(play
     )
 
 
+def test_a_removal_replaces_the_sender_key_only_once(playground_dir):
+    """The next reconciliation keeps the key that remove_teammate made.
+
+    A second replacement would leave everything published in between under a key
+    that no one is ever sent.
+    """
+    state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
+    args = (state["alice_root"], state["alice_hex"], "ProjectX")
+    provisioning.reconcile_runtime_state(*args)
+
+    provisioning.remove_teammate(*args, state["bob_teammate_id"])
+    replaced = load_team_sender_key(device_local_db_path(*args[:2]), state["team_id"]).chain_id
+    assert replaced != state["alice_sender"].chain_id
+
+    result = provisioning.reconcile_runtime_state(*args)
+    assert result["rotated"] is False
+    assert result["sender_chain_id_hex"] == replaced.hex()
+
+
 def test_redistribute_sender_key_includes_same_teammate_linked_devices(playground_dir):
     root = pathlib.Path(playground_dir)
     alice_hex = create_new_participant(root, "Alice")

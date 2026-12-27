@@ -8,12 +8,12 @@ location, context and expiry from that attempt. The provider is a dict standing 
 bucket's public read URL; the decryption is real.
 """
 
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import boto3
 import pytest
+from cuttlefish.envelope import pack, unpack
 import small_sea_hub.backend as backend_module
 from small_sea_hub.backend import (
     SmallSeaBackend,
@@ -21,6 +21,7 @@ from small_sea_hub.backend import (
     SmallSeaNotFoundExn,
 )
 from small_sea_hub.crypto import (
+    EPOCH_ENVELOPE_FORMAT,
     EpochKeyUnavailableExn,
     PublicationNotAuthenticExn,
     encrypt_epoch_payload,
@@ -118,9 +119,9 @@ def test_a_decrypting_session_refuses_raw_bytes(env):
 
 def test_a_decrypting_session_without_the_staged_key_is_pending(env):
     _publish(env, PATH, b"Alice's link")
-    envelope = json.loads(env.objects[(REMOTE["url"], REMOTE["bucket"], PATH)])
-    envelope["key_id"] = "00" * 16
-    _put(env, PATH, json.dumps(envelope).encode())
+    header, ciphertext = unpack(EPOCH_ENVELOPE_FORMAT, env.objects[(REMOTE["url"], REMOTE["bucket"], PATH)])
+    header["key_id"] = "00" * 16
+    _put(env, PATH, pack(EPOCH_ENVELOPE_FORMAT, header, ciphertext))
 
     with pytest.raises(EpochKeyUnavailableExn):
         env.backend.bootstrap_cloud_file(_session(env), PATH)

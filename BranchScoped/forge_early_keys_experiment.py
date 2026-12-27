@@ -142,7 +142,7 @@ class Peers(Run):
         names = dict(self.berth_names(person))
         print(f"  ??  Everything {cap(person)}'s device encrypted")
         for call in self.traffic.since(0, "PutObject"):
-            if call.hub == person.name and b"small-sea/group-publication/1" in call.body:
+            if call.hub == person.name and b"small-sea/group-publication/2" in call.body:
                 message = deserialize_group_message(call.body)
                 print(f"        message {message.iteration}: {names[json.loads(message.context)[3]]} {call.key}")
 
@@ -170,7 +170,7 @@ def one_team(name, root, monkeypatch, stack, traffic):
                 if c.hub in ("alice", "bob") and c.key.startswith("runtime/redistribution/")]
 
     encrypted = [f"{c.hub}: {c.key}" for c in traffic.since(0, "PutObject")
-                 if c.hub in ("alice", "bob") and b"small-sea/group-publication/1" in c.body]
+                 if c.hub in ("alice", "bob") and b"small-sea/group-publication/2" in c.body]
     check("neither invitee has encrypted anything or sent anyone a sender key yet", not encrypted and not sent_keys())
     for reader, writer in run.pairs:
         check(f"{cap(reader)}'s Core lists the storage of {cap(writer)}'s Core", run.knows_route(reader, writer, "SmallSeaCollectiveCore"))

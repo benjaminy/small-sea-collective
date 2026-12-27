@@ -26,6 +26,7 @@ from cod_sync.store import (
     ObjectNotFoundError,
     PeerSenderKeyUnavailableError,
     PeerStorageUnknownError,
+    PublicationNotAuthenticError,
     PublicationOutcomeUnknownError,
     PublicationPendingError,
     StoreAuthenticationError,
@@ -174,6 +175,13 @@ async def test_a_peer_prerequisite_409_is_not_a_provider_failure(error_code, exp
     with pytest.raises(expected) as exc:
         await store.get_latest_link()
     assert not isinstance(exc.value, StoreProviderError)
+
+
+async def test_an_inauthentic_publication_is_distinct_from_a_provider_outage():
+    refusal = {"error": "publication_not_authentic", "reason": "bad_signature", "detail": "refused"}
+    store = PeerSmallSeaStore("session", "aa" * 16, hub(answer(502, refusal)))
+    with pytest.raises(PublicationNotAuthenticError, match="bad_signature"):
+        await store.get_latest_link()
 
 
 async def test_an_unrecognized_peer_409_stays_a_provider_failure():

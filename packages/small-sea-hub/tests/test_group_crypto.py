@@ -7,13 +7,13 @@ ownership — because that is what decides whether bytes are an acceptable
 publication.
 """
 
-import json
 import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from cuttlefish.envelope import serialize_group_message
 from cuttlefish.group import _derive_message_key, create_sender_key, group_encrypt
 from small_sea_hub import crypto
 from small_sea_hub.crypto import (
@@ -29,7 +29,6 @@ from small_sea_hub.crypto import (
     deserialize_group_message,
     prepare_encrypted_upload,
     publication_context,
-    serialize_group_message,
 )
 from small_sea_manager.provisioning import (
     create_new_participant,
@@ -322,11 +321,10 @@ def test_a_refused_read_changes_no_receiver_state(reader, iteration_position):
 def test_an_unbound_envelope_is_refused_rather_than_read(reader):
     env = reader
     payload = publish(env, "alice_d", b"published")
-    unbound = json.loads(payload.decode("utf-8"))
-    del unbound["format"]
+    _format, unbound = payload.split(b"\n", 1)
 
     with pytest.raises(PublicationNotAuthenticExn) as refused:
-        accept(env, json.dumps(unbound).encode("utf-8"))
+        accept(env, unbound)
     assert refused.value.reason == "unreadable_envelope"
 
 

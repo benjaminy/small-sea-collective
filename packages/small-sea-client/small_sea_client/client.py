@@ -312,6 +312,15 @@ class SmallSeaSession:
         result = await self._get("/session/peers")
         return result.get("peers", [])
 
+    async def readers_marker(self) -> str | None:
+        """Return an opaque value that changes when someone may be unable to open earlier uploads.
+
+        Read it before uploading, and keep it once a complete upload succeeds.
+        If it differs later, decide which histories to upload again.
+        None means this session has nothing to track.
+        """
+        return (await self._get("/session/readers_marker"))["readers_marker"]
+
     async def list_sessions(self) -> list[dict]:
         """List this participant's confirmed Hub sessions, without tokens.
 

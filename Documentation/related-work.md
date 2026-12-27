@@ -1,33 +1,81 @@
 # Related Work
 
-A working list of projects whose contributors might reasonably say "we have been doing local-first teams for years," and how Small Sea positions itself relative to each.
-This doc exists because Small Sea is not the first project in this neighborhood, and engaging the closest neighbors directly is a prerequisite both for design honesty and for not getting blindsided in public venues.
+Two questions guide the comparison.
 
-The orienting question for each entry: **if a contributor to this project saw a Small Sea talk or pitch, what would they say?**
-Followed by: what is the honest, specific differentiation that survives that pushback?
+- Can a team keep its identity and history as it changes applications, providers and eventually every founding member?
+- Can teammates use different services they already subscribe to and still find working together as easy as joining a hosted application?
 
-Small Sea is local-first infrastructure for human-scale institutions: a team can outlive its apps and members while retaining inspectable history, without a team server or forced global state.
+Small Sea bets that it can do both without asking anyone to operate an application server.
+The Constitution preserves evidence of common ancestry even if people disagree about who continues the team.
+The ordinary aim is [agreement on the shared parts of each app](../architecture.md#what-teammates-aim-to-agree-on).
+A split is an exceptional outcome.
+
+## What to study next
+
+### Can people bring their own infrastructure?
+
+Start with **Delta Chat and Webxdc**.
+[Webxdc](https://webxdc.org/docs/) lets people use an app together in a chat.
+The messenger supplies identity and carries updates, much as the Hub does for Small Sea apps.
+Try a shared checklist, then have someone leave the group and edit it.
+The [update API](https://webxdc.org/docs/spec/sendUpdate.html) describes cases where the app can call it but the messenger sends nothing.
+What could the app honestly tell the person who made the edit?
+
+Delta Chat works across email providers, yet its [provider guide](https://providers.delta.chat/) recommends Chatmail relays.
+Its [account of the change](https://delta.chat/en/2024-05-31-instant-onboarding) explains what purpose-built email configurations bought in signup time and delivery speed.
+Which conveniences can we deliver when neither teammate changes providers?
+
+[Unhosted](https://unhosted.org/book/) and [remoteStorage.js](https://github.com/remotestorage/remotestorage.js) start with a person's choice of storage.
+The library can sync app data with Dropbox or Google Drive.
+Small Sea also needs Alice on Drive and Bob on Dropbox to read each other's work.
+Our [four-device runs](../Experiments/real_providers/README.md) showed that this works.
+One timed run took 455 seconds and 1,532 provider calls.
+That measures a scripted sequence, including device setup.
+Watch two people connect their own accounts unaided and measure how long each waits to see the other's first edit.
+
+[Sandstorm's Powerbox](https://docs.sandstorm.io/en/latest/developing/powerbox/) offers a related lesson about the app interface.
+Study how an app asks for a resource and the user chooses what to grant.
+In Small Sea the Manager makes allocation decisions and the Hub mediates access.
+
+### What should happen when teammates disagree?
+
+Start with [Local-first Auth](https://github.com/local-first-web/auth), formerly Taco.
+It derives team membership, roles and device information from signed actions.
+Compare two ways of reaching agreement after concurrent changes.
+[p2panda](https://docs.rs/p2panda-auth/latest/p2panda_auth/) lets developers choose rules for invalidating conflicting operations and defaults to strong removal.
+[Aranya](https://aranya-project.github.io/core-concepts/graph) puts commands in a deterministic order before applying policy.
+
+Try the [Constitution spine scenario](../packages/small-sea-manager/small_sea_manager/spine/README.md) in each model.
+Alice removes Bob while Bob adds a device.
+Carol has already accepted the device when she learns of the removal.
+Can she tell what changed, who decided and which work can continue while she considers the evidence?
+Compare the cost of waiting for Carol with the consequences of automatically reversing a decision she has acted on.
+
+### Can the team carry on after the founder leaves?
+
+[Keybase Teams](https://book.keybase.io/teams) gives people experience of one team across chat, files and Git.
+Study what a successor needs to take over those activities.
+[Radicle](#3-radicle) addresses who can speak for a project.
+[git-annex](https://git-annex.branchable.com/copies/) addresses who still has its contents.
+Its [rules for dropping copies](https://git-annex.branchable.com/git-annex-mincopies/) are especially relevant when two keepers might delete their copies concurrently.
+
+In the [encrypted restore experiment](../BranchScoped/forge-hub-restore-results.md), Carol recovered Alice's release from Bob's storage after Alice's storage disappeared.
+Carol's device already held the keys.
+The [clone experiment](../BranchScoped/forge-history-recovery-results.md) showed how a newcomer could find a missing piece of history in a teammate's copy.
+Try the whole succession with two apps and a new teammate.
+Can they establish which release the team accepted, find a surviving copy and read it without help from the founder?
+
+## Earlier comparisons
+
+The following April 2026 notes ask how contributors to other projects might challenge Small Sea's claims.
+The numbers identify entries in that survey, without ranking today's research priorities.
 
 Terminology is not settled.
 This document uses **Team** in the repository's current protocol sense, but a deferred design direction may generalize that substrate to **constitutional groups** and reserve **Team** for the UI treatment of groups with durable social identity.
 The comparisons below should not be read as a decision against that direction.
 
-The novelty claim is not that groups or longevity are new to local-first software.
-The sharpest defensible position is the conjunction of three constraints:
-
-- **No bespoke services in the stack, not even sync servers.**
-  Apps run only on generic infrastructure users already pay for (cloud storage, notification services, VPN-style transports).
-- **The team is the continuity boundary.**
-  A team is not an ACL, current roster, or app-owned account.
-  It carries per-team-scoped identities and app berths, and may outlive its apps and persist through complete membership turnover.
-- **Provable ancestry without canonical social identity.**
-  The Constitution preserves signed events and visible concurrency but does not select a True Inheritor.
-  Shared technical origin and ancestry prove common history, not unique continuation; people make local, revisable decisions about which histories to integrate and recognize.
-
 Small Sea can expose observed equivocation but cannot prove the absence of a hidden fork or provide global uniqueness for rivalrous state without additional authority or consensus.
 Its wager is that human-scale teams already resolve continuity and legitimacy by spending social capital, so the protocol should preserve evidence and ambiguity rather than counterfeit consensus.
-
-What follows is the prior art, organized by how directly each project contests that ground.
 
 ---
 
@@ -124,9 +172,11 @@ We have been doing local-first peer-to-peer team collaboration on Git for years.
   That is a useful separation between technical origin and current recognized continuation, even though Small Sea declines Radicle's delegate-selected canonical state.
   Reference: <https://radicle.dev/guides/protocol>
 
-**Risk.**
-Lower than Jazz or Earthstar.
-Different domain, but the team is visible and respected; cite them rather than ignore them.
+**What the forge work changes.**
+Radicle is now a close comparison for how a team maintains a shared project while each person publishes independently.
+Compare its [patch revisions](https://radicle.dev/guides/user) with our [review walkthrough](../BranchScoped/forge-review.md) when Alice rebases code Bob is reviewing.
+Its [canonical references](https://radicle.dev/2025/08/12/canonical-references) give delegates a way to agree on a default branch.
+Which decisions need that much coordination, and which branches can each teammate follow independently?
 
 ---
 
@@ -185,17 +235,3 @@ These projects are part of the surrounding conversation but do not directly cont
 For how Signal, Matrix, MLS, Keybase, Secure Scuttlebutt, p2panda and Keyhive let new members read history encrypted before they joined, see [history-access-prior-art.md](history-access-prior-art.md).
 - **OrbitDB, Berty, Holepunch/Pears.**
   Each lives in the decentralized-collaboration neighborhood with various group concepts; none clearly contests the team-as-primitive framing.
-
----
-
-## How to Use This Doc
-
-- **Before any public talk or written pitch**, scan the top four entries and make sure the framing does not implicitly erase Jazz, Earthstar, Radicle, or Spritely.
-  Engaging the strongest comparisons up front signals confidence; ignoring them signals incomplete homework.
-- **When making architectural decisions**, the differentiations listed are load-bearing claims about Small Sea's identity.
-  Decisions that erode any of the three constraints (no bespoke services / the team as continuity boundary / provable ancestry without a canonical continuation) shrink the gap with Jazz in particular and weaken the case for Small Sea existing at all.
-- **When describing novelty**, do not claim that groups or longevity are new to local-first software.
-  Claim the conjunction above.
-- **Treat this list as living.**
-  Update entries as projects shift, and add new entries when the local-first landscape grows.
-  The status snapshots here are accurate as of late April 2026 and will date.

@@ -54,6 +54,12 @@ async def test_session_peers():
     assert requests[0].method == "GET" and requests[0].url.path == "/session/peers"
 
 
+async def test_readers_marker():
+    s, requests = session(lambda r: httpx.Response(200, json={"readers_marker": "ab"}))
+    assert await s.readers_marker() == "ab"
+    assert requests[0].method == "GET" and requests[0].url.path == "/session/readers_marker"
+
+
 async def test_verify_history_decodes_view(tmp_path):
     s, requests = session(lambda r: httpx.Response(200, json={"view_identifier": "AH8", "commits": []}))
     result = await s.verify_history(tmp_path / ".git", "abc123")

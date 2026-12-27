@@ -1,4 +1,16 @@
-# When can Alice close her laptop?
+# Can Alice just save the file and leave?
+
+**Next up for [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322) is [opt-in automatic sync in Files](#next-files-handoff).**
+Alice saves in her usual editor.
+When she opens the same folder on another computer, she expects her work to be there.
+On a good day she never reaches for a sync control.
+When something needs her attention, Files should tell her which work is waiting and what she can do.
+
+Try automatic exchange as a candidate for the everyday default.
+For this experiment Alice chooses it on each device.
+Keep manual operation available for work she wants to send or review deliberately.
+
+## When can Alice close her laptop?
 
 Alice edits the garden plan at home and wants to use it on her phone at the garden.
 Can she tell when the laptop has done its part, even if the phone is still offline?
@@ -8,17 +20,162 @@ On the first edit, the phone still needed two more steps from the newly linked l
 On the next edit, the phone could finish on its own.
 Can we help Alice decide when to leave without interrupting her on every save?
 
-For [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322), build a two-device Files demo and try the same task with automatic and manual exchange.
-Use a small team's private Git forge as a second design case.
-It gives us a reason to ask when people want work to **stay put** even though both devices can exchange it.
+We have two working Files demos.
+The [handoff comparison](files-handoff-comparison.md) shows what Alice can see in automatic and manual modes.
+The [automatic folder demo](files-auto-sync.md) moves real edits between checkouts and pauses on overlapping changes.
+So far the comparison used scripted choices.
+On 2026-12-23 we repeated the scripted `upload` stop.
+The phone still lacked a sender key on the first edit and could apply the second edit after the upload alone.
+We still don't know when a person would actually leave.
 
-## Next Files handoff — automatic sync for one folder
+**The [forge exploration](forge-retrospective.md) is complete for now.**
+It gave us a reason to separate receiving a change from applying it.
+It also gave Files a way to notice when someone may need a fresh upload.
+That readers marker cannot tell Alice whether her phone can use this edit.
+
+## Next Files handoff
+
+### Put automatic sync in Files
+
+**Implementation teammate, start here.**
+Give Alice a way to turn on automatic sync for one existing folder on each of her two computers.
+Let her use it for a while, interrupt it, and start it again.
+Find out which parts of an ordinary day still force her to think about synchronization.
+
+Start with a foreground command in the [Files CLI](../packages/ssc-files/ssc_files/cli.py).
+For example, Alice could watch the garden plans with this command.
+
+```sh
+ssc-files watch TEAM plans
+```
+
+Run it independently on both devices, using the same configuration and overrides as `push`.
+Starting the command opts this device into automatic saving, sending, fetching and applying for this checkout until Ctrl-C.
+Stopping it leaves the folder, pending work and manual commands usable.
+Starting Files normally, logging in or running the web app changes nothing about which folders sync.
+Defer stored preferences, startup at login and a background service until we have used this version.
+
+### What Alice is agreeing to
+
+- Print the team, the resolved checkout path and what will happen before the first exchange.
+  Include existing edits, pending commits, new files and deletions in the explanation.
+  Use disposable folders and local MinIO for this first run.
+- Sync this participant’s own history between devices.
+  A push still publishes to team storage where teammates may read it.
+  Explain that distinction at startup.
+  Leave fetching and integrating other teammates’ histories manual.
+- Keep other folders manual, including when the readers marker changes.
+  [`push_via_hub`](../packages/ssc-files/ssc_files/sync.py) normally refreshes other previously uploaded folders too.
+  Give the watcher a way to limit that push to the selected folder and the shared registry.
+  Preserve normal manual push behavior and explain that the registry can reveal other folder names.
+- Require an attached checkout and a valid Files session for that team and participant.
+  Stop if the checkout disappears, is reassigned or points elsewhere.
+  Never treat a missing directory as a request to delete its contents on the other computer.
+
+### Move the working loop into the app
+
+1. Start with [`AutoSync` in the demo](files_auto_sync_demo.py).
+   Put the decisions for one device in [the Files package](../packages/ssc-files/ssc_files).
+   Have the CLI and the old demo exercise the same code.
+   Keep temporary homes, switching between A and B, injected signers, outage controls and provider measurements in the harness.
+   A running Files process knows only its own checkout, local history and what its Hub tells it.
+2. Poll and let a save settle before calling [`files.publish`](../packages/ssc-files/ssc_files/files.py) with the normal Files signer.
+   This makes a signed local commit even when storage is down, provided the local Hub can sign.
+   If the Hub itself is unavailable, leave the edit in the checkout and explain that Files has yet to commit it.
+   Avoid a stream of commits while an editor writes or while a manual merge is in progress.
+3. Use `fetch_self_via_hub` and `self_conflict_status` to compare the registry and folder with local history.
+   Preserve parked heads and distinguish an absent head from a failed or refused read.
+   Apply verified updates to a clean checkout with `merge_self(refuse_conflicts=True)`.
+   If an edit arrived during the fetch, save it first and reconsider the incoming work.
+   Send local advances and clean merges through the normal Hub push path.
+4. On restart, work out what remains from durable local history, publication records and the store.
+   A clean checkout can hold an unsent commit.
+   The folder upload can also succeed before the registry upload fails.
+   Check whether a changed readers marker calls for refreshing an unchanged publication.
+   Avoid pushing every idle poll or repeating someone else’s publication.
+5. Retry temporary storage failures without requiring another edit.
+   If an upload loses a race, look again before deciding what to merge.
+   Pause on conflicting edits, missing authority or a decision that needs a person.
+   Preserve both histories and explain how to inspect them.
+   Leave an in-progress manual merge alone and show how to resume after resolution.
+   Never accept a signature on the user’s behalf.
+
+Print a line when the state changes.
+Useful examples include “Saved here. Waiting for a connection.”, “Uploaded.” and “Both computers edited beds.txt. Both versions are here.”
+Keep commit IDs and provider traffic available for diagnostics.
+Avoid “Ready on your phone” without evidence from the phone.
+Check the [limits of the existing demo](files-auto-sync.md#limits) before drawing conclusions about editor races.
+
+### Prove it works outside the demo
+
+Start with the [two-device setup](../packages/ssc-files/Documentation/two-devices-one-participant.md) and an ordinary folder that both devices have already edited and verified.
+Document every setup step that drove Core or key exchange by hand.
+Give the next person repeatable commands to start two independent Files processes against their own Hubs, edit with an ordinary editor and shut everything down.
+Use the real CLI, cached sessions and signing path for at least one end-to-end run.
+The harness may start services and observe outcomes.
+It must not make exchange decisions for either process.
+
+| Try this | Evidence to bring back |
+| --- | --- |
+| Save on B, edit the result on A, then delete a test file. | Both directions work without a sync command. Check exact commits and bytes, time to arrival and absence of echo commits. |
+| Stop B after a local commit while its storage is down. Restore storage and restart the command. | A gets that commit without another edit. Repeat after interrupting the push between folder and registry. |
+| Leave another folder manual, then change the readers marker. | The watched folder refreshes when needed. No automatic commit, upload or checkout change in the manual folder. Check object paths as well as contents. |
+| Edit different files offline, then edit the same line offline. | Compatible changes combine. Overlap preserves both versions without writing conflict markers. Show the manual resolution and restart. |
+| Edit during a fetch, lose the local Hub, or detach the checkout. | Show which operations wait or stop and verify that local edits survive. |
+| Leave both computers alone, then stop the watchers. | Count requests and bytes per idle minute. Check that heads stay still and the commands exit cleanly. |
+
+Finally, try the **first edit on a newly linked laptop** without the demo’s warm-up exchange.
+Let the Hub and Manager do whatever they ordinarily do.
+Record the first point where the handoff stalls, what each device says and what action gets it moving again.
+A reproducible stall is a useful result.
+Files must never drive the Hub watcher, open Core databases or push Core to make this pass.
+
+**Hand back** the opt-in command, updated [Files spec](../packages/ssc-files/spec.md), focused micro tests and a short dated run sheet in BranchScoped.
+Cover the decisions most likely to lose or share work unintentionally, including a dirty checkout during fetch, a restart with an unsent commit and a manual folder beside a watched one.
+Include the commands, results, anything the harness simulated and the first moment Alice needed a sync control.
+Recommend one change that would remove that interruption or explain why it should stay.
+Leave a general framework scheduler, real-provider tuning and changing the default out of this handoff.
+
+## After the first Files run
+
+Use what happened in the actual app to choose the moment worth testing with people.
+The original comparison is available for isolating the laptop decision.
+
+**Run the existing comparison with people before adding another status or control.**
+Give one person automatic exchange and another manual exchange.
+Use the [facilitator script](files-handoff-demo.md#session-script) with local MinIO and the `upload` stop.
+Keep the phone out of sight while the person decides what to do on the laptop.
+If the same person tries both, record the order and treat the second run as practice with the failure already known.
+
+| Moment | What to record before showing the outcome |
+| --- | --- |
+| Back online with a local edit | Does the person expect the laptop to send it? What do they do next? |
+| First “Uploaded” | Would they close the laptop? What do they expect to find on the phone? |
+| The phone cannot open the update | Which device do they turn to? Can they find a way to recover without a hint? |
+| Second “Uploaded” | Has their prediction changed? What evidence did they use? |
+
+Keep the person's words separate from what the driver observed.
+Record any use of **History** or **Continue on my phone** and whether it changed the decision.
+If they leave before sending, preserve that outcome.
+Do not coach them into the planned failure.
+
+Append the observations to [the comparison](files-handoff-comparison.md).
+Pick one moment where a prediction mattered.
+If wording alone might help, try it on paper first.
+If people need a fact the laptop lacks, identify the device that could supply it and test the smallest useful claim against the [evidence below](#what-can-the-framework-tell-an-app).
+If people can already make the decision, leave the controls alone.
+
+Keep one separate follow-up for automatic exchange.
+When one computer pauses on a conflict, can the person using the other computer tell that help is needed?
+The [automatic run](files-auto-sync.md#the-smallest-change-worth-trying-next) explains how to reproduce that problem.
+
+## Completed Files demo — automatic sync for one folder
 
 **First run complete on 2026-12-21.**
 The [run sheet](files-auto-sync.md) has the command, the observations and the smallest change worth trying next.
 The handoff as written follows.
 
-**Implementation teammate, start here.**
+**Original task.**
 Alice edits a file in an ordinary editor on her laptop.
 The edit appears in a second directory representing her other computer.
 She edits it there and the change comes back.
@@ -147,7 +304,7 @@ The in-process Hub clients never started a background watch loop.
 The provider spy saw no MinIO traffic during either commit and only A's Hub contacted MinIO while A fetched.
 The micro test separately covers restarting B and putting its stores out of reach.
 
-## Second Files handoff — implementation teammate
+## Completed Files demo — automatic and manual handoff
 
 Extend [the driver](files_handoff_driver.py) and [its instructions](files-handoff-demo.md).
 Give Alice two ways to do the same task in a terminal.
@@ -256,7 +413,13 @@ Defer a separate driver micro test while the interaction is changing.
 Revisit adding the second edit to the existing micro test once the experiment settles.
 Leave production scheduling, new framework APIs, rotation and new-device runs for later.
 
-## Forge exploration — three walkthroughs
+## Forge exploration — closed
+
+Read the [retrospective](forge-retrospective.md) for the conclusions and limits.
+The walkthroughs and handoffs below record how we got there.
+There is no further forge implementation scheduled.
+
+### Three walkthroughs
 
 The [walkthrough](forge-review.md) follows Alice’s draft through Bob’s merge and Carol’s independent check.
 The [second walkthrough](forge-positions.md) follows three developers for a week as their avatars move through the project history.
@@ -311,12 +474,27 @@ Both ran on 2026-12-22 with local MinIO.
    The acceptance now carries the invitee's prekey, and the inviter's Core passes it on.
    With both, Alice and Bob keep reading each other's Core changes after Carol is gone, even if she never read either of their Cores.
 
-### Next forge experiment
+### Shared copies and full publications
 
 [Can one copy serve the team?](forge-reusable-copies.md)
 Give Alice and Bob two possible keepers, Carol and Dave.
 Start with an ordinary fresh publication from Alice and try one reusable snapshot before adding discovery or per-reader offers.
 Measure who has to be online, how much they upload and where a person has to step in.
+[Results](forge-reusable-copies-results.md): one copy serves everyone on the team when it is made, but not the next person to join.
+After someone joins, any teammate who has the older work can share it with one click.
+The per-reader copies and signed offers can go, and the copy's location should not contain the commit ID.
+The same location [works for the Manager's Core](forge-reusable-copies-results.md#the-same-location-for-the-managers-core), with a different check on who signed.
+A teammate's own Core already relays the signed records.
+The copy let Bob fetch future updates directly from Alice.
+When a newer bad copy hid a good one, Carol had to share again for ordinary lookup to succeed.
+
+[Can Alice make her next update readable by everyone?](forge-fresh-chain.md)
+Try one full publication at Alice's usual location, then resume incremental updates.
+Measure what Bob gains and how much extra Dave downloads before deciding whether to keep the copy search.
+[Results for Core](forge-fresh-chain-results.md): yes, with an ordinary fetch and no help from a teammate, for about 24 KB more upload.
+The Manager now does this by itself the first time it publishes after someone joins, or after its sender key is replaced.
+Alice has to come back with something new to publish, so a copy is still the way out if she never does.
+The forge comparison with the 2 MB photo has not been run.
 
 ### Original handoff
 
@@ -371,12 +549,15 @@ The [Manager](../packages/small-sea-manager/small_sea_manager/provisioning.py) r
 An earlier upload for B's old chain or a different recipient would answer the wrong question.
 Leave rotation and a newly added recipient as follow-up cases if the unchanged-chain run supports this idea.
 
-Compare the laptop’s claim with “Bob published a branch containing A.”
-What evidence can both apps use, and which conclusions depend on what the app means by “ready” or “merged”?
+A signed device receipt could tell Alice that her phone fetched the edit after it came online.
+It would arrive too late to help her leave while the phone was offline.
+Test whether the laptop can say something useful about its own remaining work in that case.
 
 ## Where to stop
 
-Leave a repeatable Files demo, the forge walkthrough, examples of wording people understood or misread, and a short list of facts the apps needed but could not obtain.
-Recommend the smallest useful framework change and show which message it would support.
-Keep shared helpers optional.
-Leave sync schedules, protocols and vocabulary to the apps, and defer redesigning key distribution.
+Stop the first implementation pass when someone can use the opt-in Files command on two disposable checkouts and repeat the interruption checks.
+Keep both demos runnable.
+Use the results to decide what still stands in the way of making automatic sync the default.
+The participant comparison can follow separately.
+Identify any claim the app still cannot justify.
+Leave scheduling and wording to the app, and defer a new framework API until we know which decision it would help someone make.

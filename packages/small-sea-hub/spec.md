@@ -53,6 +53,15 @@ That field may be exposed in a future API or wrapped by an app-home helper, but 
 `GET /session/peers` lists the other teammates, including removed ones, so an app can still name the author of old work.
 Each has a `status` of `active`, `removed` or `disputed`, which the Manager decides.
 
+`GET /session/readers_marker` returns an opaque `readers_marker` that changes whenever someone may be unable to open what this device has already uploaded.
+It changes when a teammate or device joins or leaves, and when this device's sender key is replaced.
+An app reads the marker before it uploads, and keeps it once a complete upload succeeds.
+When the marker changes, the app decides which histories to send again and when.
+The marker cannot tell whether a particular device collected a key or read an update.
+If the marker changes during an upload, the app will detect the difference on its next check.
+The marker is null in a NoteToSelf session and in one that doesn't encrypt.
+[Files](../ssc-files/spec.md#when-someone-may-be-unable-to-open-earlier-uploads) checks the marker on every push.
+
 `POST /session/verify` judges every commit reachable from a head, and names the teammate who signed each authorized one.
 A commit signed by a removed teammate is still `authorized` if this Hub judged it so before it learned of the removal.
 Otherwise the result is `needs_decision`: the app asks its user, then sends the exact commit IDs they accepted to `POST /session/accept_commits`.
@@ -536,8 +545,10 @@ A reader must present the same string.
 The context, the full sender header (device key id, chain id, iteration), the IV and the ciphertext are bound together by the sender signature under a domain-separated transcript, and the context and header are also the AEAD associated data.
 Signature and header verification precede all iteration-driven key derivation, including the Hub's retained-key calculation, so an attacker-chosen iteration cannot drive work before authentication.
 
-The envelope carries `"format": "small-sea/group-publication/1"`.
-Any other value is refused; there is no fallback to an older unbound envelope.
+A stored object is three parts separated by newlines: the format name `small-sea/group-publication/2`, one line of JSON with the header, context, IV and signature, and then the ciphertext as raw bytes.
+Any other format is refused; there is no fallback to an older envelope.
+Version 1 held the ciphertext as hexadecimal text inside the JSON, which doubled the size of every upload.
+[Cuttlefish](../cuttlefish/cuttlefish/envelope.py) defines the layout for both the Hub and the Manager.
 
 ### Publishing before sender keys reach teammates
 
@@ -621,7 +632,7 @@ Instead, all of a participant's devices share one NoteToSelf key, which does not
 The key lives in each device's device-local database; a new device receives it in the signed welcome bundle when it joins.
 
 - **Writes.** The Hub seals each NoteToSelf sync payload with AES-GCM under the current key.
-  The envelope exposes the format (`small-sea/epoch-publication/1`), key ID and publication context (team ID, berth ID and exact object path).
+  The envelope exposes the format (`small-sea/epoch-publication/2`, laid out in the same three parts), key ID and publication context (team ID, berth ID and exact object path).
   The Hub authenticates all three as associated data.
   If the device lacks the key, the Hub returns 409 `epoch_key_unavailable` before writing the object.
 - **Passthrough writes are refused.** The Hub returns 403 `note_to_self_requires_encryption` before a passthrough NoteToSelf upload reaches storage.

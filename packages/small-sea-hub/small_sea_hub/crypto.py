@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cuttlefish import envelope
 from cuttlefish.group import (_advance_chain_key, _derive_message_key, ContextMismatch,
                               GroupMessage, InvalidIteration, MessageKeyUnavailable,
                               SenderHeaderMismatch, group_decrypt, group_encrypt)
@@ -137,8 +138,6 @@ class UnexpectedPublisherExn(PublicationNotAuthenticExn):
 PUBLICATION_CONTEXT_PURPOSE = "small-sea/object-publication"
 PUBLICATION_CONTEXT_VERSION = 1
 
-ENVELOPE_FORMAT = "small-sea/group-publication/1"
-
 
 def publication_context(team_id: bytes, berth_id: bytes, path: str) -> bytes:
     """The authenticated logical coordinates of one published object.
@@ -162,22 +161,6 @@ def publication_context(team_id: bytes, berth_id: bytes, path: str) -> bytes:
     ).encode("utf-8")
 
 
-def serialize_group_message(message: GroupMessage) -> bytes:
-    return json.dumps(
-        {
-            "format": ENVELOPE_FORMAT,
-            "sender_device_key_id": message.sender_device_key_id.hex(),
-            "sender_chain_id": message.sender_chain_id.hex(),
-            "iteration": message.iteration,
-            "context": message.context.hex(),
-            "iv": message.iv.hex(),
-            "ciphertext": message.ciphertext.hex(),
-            "signature": message.signature.hex(),
-        },
-        sort_keys=True,
-    ).encode("utf-8")
-
-
 def deserialize_group_message(payload: bytes) -> GroupMessage:
     """Parse an envelope, rejecting anything that is not this bound format.
 
@@ -186,20 +169,7 @@ def deserialize_group_message(payload: bytes) -> GroupMessage:
     closes.
     """
     try:
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Envelope is not a JSON object")
-        if data.get("format") != ENVELOPE_FORMAT:
-            raise ValueError(f"Unsupported publication format: {data.get('format')!r}")
-        return GroupMessage(
-            sender_device_key_id=bytes.fromhex(data["sender_device_key_id"]),
-            sender_chain_id=bytes.fromhex(data["sender_chain_id"]),
-            iteration=int(data["iteration"]),
-            context=bytes.fromhex(data["context"]),
-            iv=bytes.fromhex(data["iv"]),
-            ciphertext=bytes.fromhex(data["ciphertext"]),
-            signature=bytes.fromhex(data["signature"]),
-        )
+        return envelope.deserialize_group_message(payload)
     except Exception as exn:
         raise PublicationNotAuthenticExn(
             "unreadable_envelope", f"Not a readable publication envelope: {exn}"
@@ -247,7 +217,7 @@ def prepare_encrypted_upload(
     replayable_keys = dict(next_sender_key.skipped_message_keys)
     replayable_keys[message.iteration] = _derive_message_key(sender_key.chain_key)
     next_sender_key = replace(next_sender_key, skipped_message_keys=replayable_keys)
-    return next_sender_key, serialize_group_message(message)
+    return next_sender_key, envelope.serialize_group_message(message)
 
 
 def commit_encrypted_upload(ss_session, next_sender_key) -> None:
@@ -257,7 +227,7 @@ def commit_encrypted_upload(ss_session, next_sender_key) -> None:
     save_team_sender_key(user_db_path, ss_session.team_id, next_sender_key)
 
 
-EPOCH_ENVELOPE_FORMAT = "small-sea/epoch-publication/1"
+EPOCH_ENVELOPE_FORMAT = "small-sea/epoch-publication/2"
 EPOCH_NONCE_BYTES = 12
 
 
@@ -280,30 +250,20 @@ def encrypt_epoch_payload(local_db_path, plaintext: bytes, context: bytes) -> by
     key_id, key = current
     nonce = os.urandom(EPOCH_NONCE_BYTES)
     ciphertext = AESGCM(key).encrypt(nonce, plaintext, _epoch_associated_data(key_id, context))
-    return json.dumps(
-        {
-            "format": EPOCH_ENVELOPE_FORMAT,
-            "key_id": key_id.hex(),
-            "context": context.hex(),
-            "nonce": nonce.hex(),
-            "ciphertext": ciphertext.hex(),
-        },
-        sort_keys=True,
-    ).encode("utf-8")
+    return envelope.pack(
+        EPOCH_ENVELOPE_FORMAT,
+        {"key_id": key_id.hex(), "context": context.hex(), "nonce": nonce.hex()},
+        ciphertext,
+    )
 
 
 def decrypt_epoch_payload(local_db_path, payload: bytes, *, expected_context: bytes) -> bytes:
     """Open one NoteToSelf publication, or refuse it."""
     try:
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Envelope is not a JSON object")
-        if data.get("format") != EPOCH_ENVELOPE_FORMAT:
-            raise ValueError(f"Unsupported publication format: {data.get('format')!r}")
-        key_id = bytes.fromhex(data["key_id"])
-        context = bytes.fromhex(data["context"])
-        nonce = bytes.fromhex(data["nonce"])
-        ciphertext = bytes.fromhex(data["ciphertext"])
+        header, ciphertext = envelope.unpack(EPOCH_ENVELOPE_FORMAT, payload)
+        key_id = bytes.fromhex(header["key_id"])
+        context = bytes.fromhex(header["context"])
+        nonce = bytes.fromhex(header["nonce"])
         if len(key_id) != EPOCH_KEY_ID_BYTES:
             raise ValueError(f"Key id is {len(key_id)} bytes, not {EPOCH_KEY_ID_BYTES}")
         if len(nonce) != EPOCH_NONCE_BYTES:

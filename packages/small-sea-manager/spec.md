@@ -1369,6 +1369,11 @@ This outgoing state is tracked independently of the incoming state above; neithe
 
 **Push (user-initiated):** Commits outstanding Manager-owned `core.db` state, opens a Hub session for the relevant berth (e.g. `{Team}/SmallSeaCollectiveCore`), then triggers a Cod Sync push via the Hub.
 The Hub handles the actual cloud I/O.
+The first publication after a device joins the team carries the full Core history, because that device can't open what was encrypted before it joined.
+So does the first one after this device's sender key is replaced, because a teammate may never have collected the old key.
+The Manager uses the same [readers marker](../small-sea-hub/spec.md) calculation as the Hub.
+It saves the marker alongside the local push status only when it confirms its own full publication reached storage.
+Later publications carry only what is new until the marker changes again.
 Preparing `core.db` is purely local, so a publication with nothing new to send is reported as such without opening a session.
 A Hub `cloud_storage_required` refusal is reported as the same route reason the Core storage section speaks, with the matching repair, rather than as the Hub's response body.
 A valid session never implies a current published storage route: the Manager presents session authorization and current Core-route state as separate signals, and the per-team session indicator speaks only for the session.

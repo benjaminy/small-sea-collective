@@ -159,6 +159,71 @@ async def test_second_publication_is_incremental(alice):
     assert len(list(pathlib.Path(store.path).glob("B-*.bundle"))) == 2
 
 
+async def test_full_history_replaces_the_head_and_needs_nothing_older(alice, scratch_dir):
+    repo, store = alice
+    first = await make_cod_sync(repo, store).publish()
+    second_head = commit_file(repo, "notes.txt", "more\n")
+    full = await make_cod_sync(repo, store).publish(full_history=True)
+
+    assert full.disposition == "published"
+    assert full.predecessor_head == first.observed_head
+    link = await latest(store)
+    assert (link.head, link.previous) == (second_head, None)
+    assert repo.bundle_prerequisites(pathlib.Path(store.path) / f"B-{link.bundle_id}.bundle") == set()
+
+    third_head = commit_file(repo, "notes.txt", "still more\n")
+    await make_cod_sync(repo, store).publish()
+    increment = await latest(store)
+    assert (increment.previous.link_id, increment.previous.head) == (link.link_id, second_head)
+
+    counting = CountingStore(store)
+    reader = make_repo(pathlib.Path(scratch_dir) / "reader", "bob")
+    result = await make_cod_sync(reader, counting).fetch()
+    assert result.observed_head == third_head
+    assert counting.link_reads == [link.link_id]
+    assert counting.bundle_reads == [increment.bundle_id, link.bundle_id]
+
+
+async def test_full_history_uploads_an_unchanged_head_again_only_if_asked(alice, scratch_dir):
+    repo, store = alice
+    await make_cod_sync(repo, store).publish()
+    head = commit_file(repo, "notes.txt", "more\n")
+    await make_cod_sync(repo, store).publish()
+    current = make_repo(pathlib.Path(scratch_dir) / "current", "bob")
+    await make_cod_sync(current, store).fetch()
+
+    stored = await store.get_latest_link()
+    assert (await make_cod_sync(repo, store).publish(full_history=True)).disposition == "already_present"
+    assert await store.get_latest_link() == stored
+
+    previous = await latest(store)
+    result = await make_cod_sync(repo, store).publish(full_history=True, refresh_link_uid=previous.link_id)
+    assert result.disposition == "published"
+    link = await latest(store)
+    assert (link.link_id, link.head, link.previous) == (result.attempted_link_uid, head, None)
+    # A second device that remembers the older link must leave this one alone.
+    stale = await make_cod_sync(repo, store).publish(full_history=True, refresh_link_uid=previous.link_id)
+    assert stale.disposition == "already_present"
+    assert await latest(store) == link
+    # A reader who was already up to date can still fetch, and so can a new one.
+    for reader in (current, make_repo(pathlib.Path(scratch_dir) / "new", "carol")):
+        assert (await make_cod_sync(reader, store).fetch()).observed_head == head
+
+
+async def test_full_history_adds_nothing_when_the_store_is_ahead(alice):
+    repo, store = alice
+    first = commit_file(repo, "notes.txt", "more\n")
+    commit_file(repo, "notes.txt", "still more\n")
+    await make_cod_sync(repo, store).publish()
+    before = await store.get_latest_link()
+
+    repo._run(["update-ref", "refs/heads/main", first])
+    previous = await latest(store)
+    result = await make_cod_sync(repo, store).publish(full_history=True, refresh_link_uid=previous.link_id)
+    assert result.disposition == "already_present"
+    assert await store.get_latest_link() == before
+
+
 async def test_publishing_an_unchanged_head_uploads_nothing(alice):
     repo, store = alice
     first = await make_cod_sync(repo, store).publish()
@@ -727,6 +792,22 @@ async def diverging_race(scratch):
     competing = commit_file(alice, "a2.txt", "alice again\n")
     await make_cod_sync(alice, store).publish()
     return bob, publication, competing, base, stale
+
+
+async def test_full_history_that_loses_the_race_leaves_the_winner_alone(alice):
+    """The winner holds the same commit but not the full bundle, and the result shows that."""
+    repo, store, _first = await ready_to_extend(alice)
+    stale = await store.get_latest_link()
+    winner = await make_cod_sync(repo, store).publish()
+    stored = await store.get_latest_link()
+
+    scripted = ScriptedStore(store, reads=[frozen(stale)])
+    result = await make_cod_sync(repo, scripted).publish(full_history=True)
+    assert result.disposition == "already_present"
+    assert result.observed_link_uid == winner.observed_link_uid != result.attempted_link_uid
+    assert await store.get_latest_link() == stored
+    assert (await latest(store)).previous is not None
+    assert_within_envelope(scripted)
 
 
 async def test_divergence_under_a_closed_write_is_integration_required(scratch_dir):

@@ -13,6 +13,7 @@ from typing import Awaitable, Callable, Optional
 import httpx
 from cod_sync.store import PeerSmallSeaStore, SmallSeaStore
 from cod_sync.protocol import (
+    LocalHeadChangedError,
     NoPublishedHeadError,
     PublicationFailedError,
     PublicationIntegrationRequiredError,
@@ -652,41 +653,69 @@ async def push_via_hub(
     prove the registry is published — an earlier push could have moved the
     niche and then failed on the registry — so the registry is published
     whenever the niche publication finished, and "nothing to push" is decided
-    afterwards from both results.
+    afterwards from every result.
+
+    When the Hub's readers marker has changed, someone may be unable to open
+    what this device uploaded before. The push then sends full history, and
+    also uploads again the other niches this device pushed, unless they have
+    changes nobody has asked to push.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
-    merge_hint = f"`ssc-files merge --from-self {team_name} {niche_name}`"
     async with hub_http(hub_port, _http_client) as http:
         session = SmallSeaSession(http, signer.session_token)
         await session.ensure_cloud_ready()
-        niche_result = await _publish(
-            "niche",
-            merge_hint,
-            files.push_niche(
-                files_root,
-                participant_hex,
-                context,
-                niche_name,
-                make_niche_remote(niche_name, session),
-                signer=signer,
-            ),
-        )
-        registry_result = await _publish(
-            "registry",
-            merge_hint,
-            files.push_registry(
-                files_root,
-                participant_hex,
-                context,
-                make_registry_remote(session),
-                signer=signer,
-            ),
-        )
-    if (
-        niche_result.disposition == "already_present"
-        and registry_result.disposition == "already_present"
-    ):
+        # Read before any upload: if it changes meanwhile, we record the older
+        # value, and the next push sends full history again.
+        marker = await session.readers_marker()
+
+        async def push(scope, name, hint_niche, selected=None):
+            """Publish one niche, or the registry if name is None. Return whether anything was uploaded."""
+            last = selected or files.last_upload(files_root, participant_hex, context, name)
+            last_marker = last["readers_marker"] if last else None
+            full = marker is not None and marker != last_marker
+            # Unchanged work that another device uploaded is for it to upload
+            # again. Doing it here would lock out anyone without our key.
+            options = dict(signer=signer, full_history=full, refresh_link_uid=last["link_uid"] if last else None)
+            if selected is not None:
+                options["expected_head"] = selected["head"]
+            if name is None:
+                publishing = files.push_registry(
+                    files_root, participant_hex, context, make_registry_remote(session), **options)
+            else:
+                publishing = files.push_niche(
+                    files_root, participant_hex, context, name, make_niche_remote(name, session),
+                    **options)
+            result = await _publish(
+                scope, f"`ssc-files merge --from-self {team_name} {hint_niche}`", publishing)
+            # Another device's upload may be the one stored. Then we still owe
+            # a full one, if this device has uploaded before.
+            ours = result.observed_link_uid == result.attempted_link_uid
+            if ours:
+                files.record_upload(
+                    files_root, participant_hex, context, name, result.attempted_head,
+                    result.observed_link_uid, marker)
+            return ours
+
+        uploaded = [
+            await push("niche", niche_name, niche_name),
+            await push("registry", None, niche_name),
+        ]
+        if marker is not None:
+            for selected in files.niches_to_upload_again(files_root, participant_hex, context, marker):
+                name = selected["niche_name"]
+                if name == niche_name:
+                    continue
+                try:
+                    uploaded.append(await push(f"niche {name!r}", name, name, selected))
+                except LocalHeadChangedError:
+                    # Someone committed a draft while another folder was uploading.
+                    continue
+                except PushConflictError:
+                    # Another device's work has to be merged first, as pushing
+                    # this niche itself will say.
+                    pass
+    if not any(uploaded):
         raise NothingToPushError(
             f"No new commits to push for niche {niche_name!r}."
         )

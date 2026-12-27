@@ -144,6 +144,10 @@ class NoPublishedHeadError(CodSyncError):
     """The store holds no chain, so there is nothing to fetch."""
 
 
+class LocalHeadChangedError(CodSyncError):
+    """The caller selected a different local commit for publication."""
+
+
 class NoLocalHeadError(CodSyncError):
     """The local repository has no `main` to publish."""
 
@@ -405,9 +409,18 @@ class CodSync:
     # ------------------------------------------------------------------ #
 
     async def publish(
-        self, signing_key=None, teammate_id=None, device_public_key=None
+        self, signing_key=None, teammate_id=None, device_public_key=None, full_history=False,
+        refresh_link_uid=None, expected_head=None,
     ) -> PublishResult:
         """Extend the store's chain with local `main`.
+
+        With full_history, the upload holds everything up to `main` and names
+        no predecessor, so a reader needs no older link or bundle. For an
+        unchanged head, only replace the exact link named by refresh_link_uid.
+        Pass expected_head to limit this push to a previously selected commit.
+        The write still depends on the head observed here. Under "already_present" the
+        stored head can be an ordinary increment instead: this upload is the
+        one stored only if observed_link_uid equals attempted_link_uid.
 
         The invocation gets a fixed envelope: at most one head write and at
         most two validated observation passes. The first pass runs before any
@@ -422,6 +435,8 @@ class CodSync:
         PublicationFailedError subclass for the three that need attention.
         """
         attempted_head = await self.repo.resolve_ref(MAIN_REF)
+        if expected_head is not None and attempted_head != expected_head:
+            raise LocalHeadChangedError(f"{MAIN_REF} no longer points to {expected_head}")
         if attempted_head is None:
             raise NoLocalHeadError(f"{MAIN_REF} does not resolve; nothing to publish")
 
@@ -449,7 +464,11 @@ class CodSync:
                 )
             else:
                 state = await self._git_state(observed.head, attempted_head)
-                if state == "contains":
+                upload_again = (
+                    full_history and refresh_link_uid == observed.link_uid
+                    and observed.head == attempted_head
+                )
+                if state == "contains" and not upload_again:
                     # No head write has been attempted, so none can be open.
                     return PublishResult(
                         disposition="already_present",
@@ -484,7 +503,7 @@ class CodSync:
                     link_id=new_uid(),
                     head=attempted_head,
                     bundle_id=new_uid(),
-                    previous=Predecessor(
+                    previous=None if full_history else Predecessor(
                         link_id=observed.link_uid, head=observed.head
                     ),
                 )
@@ -493,7 +512,7 @@ class CodSync:
             await self.repo.create_bundle_from_head(
                 bundle_path,
                 attempted_head,
-                predecessor_head=observed.head,
+                predecessor_head=None if link.previous is None else observed.head,
             )
             await self._require_bundle_matches(link, bundle_path)
             return await self._upload(

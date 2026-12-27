@@ -98,7 +98,7 @@ class Run:
         """The readable header of the last object written to this key: (iteration, berth)."""
         body = [c.body for c in self.traffic.calls
                 if (c.operation, c.storage, c.key) == ("PutObject", storage, key)][-1]
-        if b"small-sea/group-publication/1" not in body:
+        if b"small-sea/group-publication/2" not in body:
             return None
         message = deserialize_group_message(body)
         return message.iteration, json.loads(message.context)[3]
@@ -349,7 +349,7 @@ class Run:
             (core,) = [row for row in self.berth_names(person) if row[1] == "SmallSeaCollectiveCore"]
             sent = []
             for call in self.traffic.since(0, "PutObject"):
-                if call.hub == person.name and b"small-sea/group-publication/1" in call.body:
+                if call.hub == person.name and b"small-sea/group-publication/2" in call.body:
                     message = deserialize_group_message(call.body)
                     if json.loads(message.context)[3] == core[0]:
                         sent.append(f"{message.iteration}: {call.key}")

@@ -53,6 +53,9 @@ Use fresh teams to prevent one comparison from supplying history to another.
 For the last two, try one convention for locating a full snapshot under the publisher’s own storage.
 Use a fresh Cod Sync chain whose location depends on the repository, original writer and head.
 Leave out the reader ID.
+End the location with a number that goes up each time the keeper shares that head again: `copies/{writer}/{repository}/{head}/1`, then `/2`.
+Without the number a keeper cannot share the same head twice: Cod Sync finds it already stored and uploads nothing, so someone who joined since the first upload still cannot open it.
+A reader tries the numbers in order, skips copies its device cannot open, and stops at the first number that is not there.
 The [experimental Core copy](forge_history_recovery_experiment.py) already uses an exact commit ID for lookup.
 Start without an offer list, a new database, a server or a new Hub endpoint.
 A lookup that misses a later snapshot containing A2 is an acceptable limitation to measure.
@@ -71,6 +74,8 @@ Bob should fetch A4 without either keeper and send a signed device receipt.
 | Two readers | Carol publishes A2 once after Bob’s key exchange. Dave starts with A1 and Bob starts empty | Both recover from the same stored objects. Count Carol’s uploads and check there was no second publication. |
 | Already stored | Carol published A2 before Bob joined. She participates in admission and key exchange but never republishes the snapshot | Can Bob open it? Compare Dave, who was already a teammate. |
 | Stale first | Bob tries Dave, who kept A1, before Carol, who kept A2 | An unsuccessful lookup leaves Bob free to try Carol. Reverse the order in another run. |
+| Wrong history | Dave puts a commit of his own, with the same files, where A2 belongs | Bob refuses it, keeps nothing from it, and takes Carol's copy. |
+| Location without the head | Carol has fetched A3 before she shares, and shares once at each kind of location | Bob asks for A2. Dave cannot reach Alice's storage, so he does not know which commit to ask for. Which location serves them? |
 | Laptop closed | Stop driving Carol’s device after sharing, leaving her server up | Can Bob finish without any further action by Carol? |
 | Store gone | Stop Carol’s server too. Dave still has only A1 | Preserve Bob’s draft and pins. Show what he can do, then let one person share the needed snapshot and retry. |
 | Other keeper | Give Dave A2 as well, then take Carol’s storage away | Can a keeper who did not found the team supply the same history? |
@@ -79,7 +84,8 @@ For Two readers, take Alice’s store offline while Dave retrieves Carol’s sna
 Dave already belonged to the club when Alice published A2, so he could otherwise fetch it directly.
 Restore Alice’s store for the direct retry.
 
-For Already stored, do not equate knowing the path with being able to decrypt the bytes.
+For Already stored, first use a location without the number, to confirm that sharing again uploads nothing.
+Do not equate knowing the path with being able to decrypt the bytes.
 If Dave can read them and Bob cannot, try a single fresh publication after Bob joins.
 Measure its cost and whether it also serves Dave.
 Report separately whether one copy serves today’s teammates and whether it survives the next admission.

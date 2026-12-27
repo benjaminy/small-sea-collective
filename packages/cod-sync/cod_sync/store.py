@@ -135,6 +135,10 @@ class PeerStorageUnknownError(StoreError):
     """
 
 
+class PublicationNotAuthenticError(StoreError):
+    """The Hub rejected the publication's authenticity."""
+
+
 class PublicationPendingError(StoreError):
     """Local evidence is missing or ambiguous; `reason` identifies what to resolve.
 
@@ -468,6 +472,9 @@ class _HubStore:
             error_code = body.get("error")
         except Exception:
             body, error_code = {}, None
+        if resp.status_code == 502 and error_code == "publication_not_authentic":
+            reason = body.get("reason") or error_code
+            return PublicationNotAuthenticError(f"{cloud_path}: {reason}: {detail}")
         if resp.status_code == 409 and error_code == "sender_key_unavailable":
             return PeerSenderKeyUnavailableError(
                 f"{cloud_path}: {detail}",

@@ -282,6 +282,35 @@ def test_a_sender_key_prepared_after_publication_still_covers_it(teams, monkeypa
     assert fetched.observed_head_sha == _team_repo(root, teams["bob_hex"], _ALICE_TEAM).head()
 
 
+def test_full_history_goes_out_again_after_the_sender_key_is_replaced(teams):
+    """Bob's key for Alice is replaced before she collects it, as when he removes someone.
+
+    She never gets the key that opens his earlier uploads, so his next one must
+    not depend on them.
+    """
+    root, alice, bob = teams["root"], teams["alice"], teams["bob"]
+    assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
+    db = root / "Participants" / teams["alice_hex"] / _ALICE_TEAM / "Sync" / "core.db"
+    with sqlite3.connect(str(db)) as conn:
+        ids = [row[0].hex() for row in conn.execute("SELECT id FROM teammate")]
+    (bob_id,) = [i for i in ids if i != teams["alice_teammate_id"]]
+    anyio.run(bob.push_team, _ALICE_TEAM)
+
+    Provisioning.rotate_team_sender_key(root, teams["bob_hex"], _ALICE_TEAM)
+    (artifact,) = bob.reconcile_runtime_state(_ALICE_TEAM)["redistribution_artifacts"]
+    repo = bob._signing_team_repo(_ALICE_TEAM)
+    (repo.work_tree / "note.txt").write_text("Something new.\n")
+    repo.stage(["note.txt"])
+    head = repo.commit("Something new")
+    anyio.run(bob.push_team, _ALICE_TEAM)
+
+    Provisioning.receive_sender_key_distribution(
+        root, teams["alice_hex"], _ALICE_TEAM, artifact["distribution_payload"],
+        expected_teammate_id=bytes.fromhex(bob_id),
+    )
+    assert anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id).observed_head_sha == head
+
+
 def _bob_sender_keys_held_by_alice(teams):
     _private, bob_device_public = Provisioning.get_current_team_device_key(
         teams["root"], teams["bob_hex"], _ALICE_TEAM

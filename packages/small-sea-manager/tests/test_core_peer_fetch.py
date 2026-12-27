@@ -27,6 +27,7 @@ from cod_sync.protocol import PARKED_REF_PREFIX
 from cod_sync.repo import RefAdvanceContendedError, Repo, RepoError
 from cod_sync.store import (
     PeerSenderKeyUnavailableError as StorePeerSenderKeyUnavailableError,
+    PublicationNotAuthenticError,
     PublicationPendingError as StorePublicationPendingError,
     PeerStorageUnknownError as StorePeerStorageUnknownError,
     StoreProviderError,
@@ -360,6 +361,7 @@ def test_a_teammate_that_has_not_published_is_its_own_failure(env):
         (StorePublicationPendingError("device_ownership_ambiguous", "two owners"), CorePublicationPendingError),
         (StorePublicationPendingError("ownership_projection_absent", "no projection"), CorePublicationPendingError),
         (StorePublicationPendingError("expected_publisher_unknown", "no publisher"), CorePublicationPendingError),
+        (PublicationNotAuthenticError("bad signature"), InvalidCoreChainError),
         (StoreProviderError("provider is down"), CoreFetchRemoteError),
     ],
 )

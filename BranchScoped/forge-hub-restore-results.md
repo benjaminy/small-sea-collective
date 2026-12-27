@@ -151,6 +151,7 @@ The [folder-based run](forge-restore-results.md#what-it-costs) moved the same fi
 
 **Encryption doubles the size of every large file.**
 The Hub writes encrypted bytes as hexadecimal text, which takes two characters for each byte.
+**Update, 2026-12-23: fixed.** It now stores them as they are; the sizes here are from before that change.
 The records grow more, because each small object also carries its own signature and headers.
 
 Setting up the team moved another 2.1 MB down and 0.5 MB up, for everyone's Core, keys and signals.

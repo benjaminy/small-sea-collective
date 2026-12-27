@@ -4,10 +4,10 @@ Each test holds the key fixed and changes one thing, so a refusal comes from
 the publication context or the key id, never from a different key.
 """
 
-import json
-
 import pytest
+from cuttlefish.envelope import pack, unpack
 from small_sea_hub.crypto import (
+    EPOCH_ENVELOPE_FORMAT,
     EpochKeyUnavailableExn,
     PublicationNotAuthenticExn,
     decrypt_epoch_payload,
@@ -70,11 +70,11 @@ def test_rewriting_the_envelope_context_does_not_move_a_publication(tmp_path, ke
     a = _device(tmp_path, "a", key)
     payload = encrypt_epoch_payload(a, b"Alice's teams", publication_context(TEAM, BERTH, PATH))
     other = publication_context(TEAM, BERTH, "chains/other-link.yaml")
-    envelope = json.loads(payload)
-    envelope["context"] = other.hex()
+    header, ciphertext = unpack(EPOCH_ENVELOPE_FORMAT, payload)
+    header["context"] = other.hex()
 
     with pytest.raises(PublicationNotAuthenticExn) as refused:
-        decrypt_epoch_payload(a, json.dumps(envelope).encode(), expected_context=other)
+        decrypt_epoch_payload(a, pack(EPOCH_ENVELOPE_FORMAT, header, ciphertext), expected_context=other)
     assert refused.value.reason == "ciphertext_invalid"
 
 
@@ -86,7 +86,8 @@ def test_a_publication_names_the_key_that_encrypted_it(tmp_path, key):
     save_epoch_key(a, generate_epoch_key())
     new = encrypt_epoch_payload(a, b"after", context)
 
-    assert json.loads(old)["key_id"] != json.loads(new)["key_id"]
+    old_key, new_key = (unpack(EPOCH_ENVELOPE_FORMAT, p)[0]["key_id"] for p in (old, new))
+    assert old_key != new_key
     assert decrypt_epoch_payload(a, old, expected_context=context) == b"before"
     assert decrypt_epoch_payload(a, new, expected_context=context) == b"after"
 
@@ -101,9 +102,9 @@ def test_a_malformed_field_is_a_refusal_not_a_pending_read(tmp_path, key, field,
     """Only a well-formed key id the device lacks is pending."""
     a = _device(tmp_path, "a", key)
     context = publication_context(TEAM, BERTH, PATH)
-    envelope = json.loads(encrypt_epoch_payload(a, b"Alice's teams", context))
-    envelope[field] = value
+    header, ciphertext = unpack(EPOCH_ENVELOPE_FORMAT, encrypt_epoch_payload(a, b"Alice's teams", context))
+    header[field] = value
 
     with pytest.raises(PublicationNotAuthenticExn) as refused:
-        decrypt_epoch_payload(a, json.dumps(envelope).encode(), expected_context=context)
+        decrypt_epoch_payload(a, pack(EPOCH_ENVELOPE_FORMAT, header, ciphertext), expected_context=context)
     assert refused.value.reason == "unreadable_envelope"

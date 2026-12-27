@@ -182,6 +182,14 @@ CREATE TABLE peer_signal_watermark (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (team_id, teammate_id)
 );
+CREATE TABLE last_upload (              -- niche_name is '' for the registry
+    berth_id       TEXT NOT NULL,
+    niche_name     TEXT NOT NULL,
+    head           TEXT NOT NULL,
+    link_uid       TEXT,                -- the link this device stored
+    readers_marker TEXT,                -- from our last upload of full history
+    PRIMARY KEY (berth_id, niche_name)
+);
 ```
 
 The `schema_version` table holds a single row. On version mismatch the
@@ -194,6 +202,27 @@ Files currently uses `registry/` for the registry chain and
 `niches/{niche_name}/` for each niche chain.
 Those keys intentionally omit both friendly `team_name` and opaque Files
 `berth_id`; the Hub session supplies the storage boundary.
+
+### When someone may be unable to open earlier uploads
+
+A push normally uploads only what is new.
+If someone has joined since the last push, or the sender key was replaced before a teammate collected it, they can't open the earlier uploads that it builds on.
+The Hub's [readers marker](../small-sea-hub/spec.md) changes in both cases, and Files keeps the marker under which it last uploaded each niche and the registry in full.
+
+When the marker has changed, `push_via_hub` uploads the niche and the registry with their full history, even if neither has changed.
+For unchanged work, Cod Sync checks that the current stored link is the one this device last wrote.
+Another device can publish the very same Git commit under a different key.
+Files leaves that publication alone, even if this device uploaded the folder in the past.
+Older local records without a link ID cannot establish who wrote the current link.
+Files then checks the other niches this device has pushed.
+Files skips a niche with newer local commits because the user hasn't asked to push them.
+When the user pushes that niche, Files sends its full history if the marker has changed.
+Cod Sync checks the selected head again before publishing and uses that exact commit throughout the upload.
+Files also skips a niche whose stored copy has to be merged first.
+If a write loses its response, observing the attempted link in storage counts as a successful upload.
+
+A full upload can be slow for a large team folder.
+A reader still needs the sending device's key and signing authority.
 
 ---
 

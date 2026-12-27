@@ -399,8 +399,14 @@ class Person(capstone._Device):
         self.forge = forge
 
 
-def start_team(root, monkeypatch, stack, traffic, names=("carol", "alice", "bob")):
-    """Give each person a home, a Hub and a storage server, and let Carol create the team."""
+def start_team(root, monkeypatch, stack, traffic, names=("carol", "alice", "bob"), automatic=False):
+    """Give each person a home, a Hub and a storage server, and let Carol create the team.
+
+    Managers now send their full Core history after someone joins. These
+    experiments measured what happens without that, so it is off unless automatic.
+    """
+    if not automatic:
+        monkeypatch.setattr(TeamManager, "_changed_readers_marker", lambda self, team: None)
     print(f"\n{len(names)} homes, one team")
     for name in names:
         add_person(name, root, monkeypatch, stack, traffic)
@@ -520,7 +526,7 @@ def probe(traffic, writer, readers):
     check(f"{name}'s Hub uploads it to {name}'s storage and nowhere else",
           uploads and {(c.hub, c.storage) for c in uploads} == {(writer.name, writer.name)})
     check("the storage server receives the encrypted form, not a Git bundle",
-          all(b"small-sea/group-publication/1" in c.body and b"git bundle" not in c.body for c in uploads))
+          all(b"small-sea/group-publication/2" in c.body and b"git bundle" not in c.body for c in uploads))
 
     for reader in readers:
         who = reader.name.capitalize()
@@ -676,7 +682,7 @@ def publish_and_keep(traffic, carol, alice, bob, keep_installer):
     check("Carol has read no one's source",
           not [k for k in forge_calls if k.hub == "carol" and k.key.startswith("source/")])
     check("every release upload reached storage encrypted",
-          all(b"small-sea/group-publication/1" in k.body for k in forge_calls if k.operation == "PutObject"))
+          all(b"small-sea/group-publication/2" in k.body for k in forge_calls if k.operation == "PutObject"))
     return SimpleNamespace(
         release=release, base=base, installer=installer, kept_installer=keep_installer, simulator=simulator,
         commit=git(a.project, "cat-file", "commit", release_commit),

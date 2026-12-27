@@ -70,6 +70,7 @@ from cuttlefish import (
     sign_welcome_bundle,
     verify_welcome_bundle_signature,
 )
+from cuttlefish.envelope import deserialize_group_message
 from cuttlefish.group import (
     GroupMessage,
     _advance_chain_key,
@@ -4611,6 +4612,22 @@ def save_distribution_starts(root_dir, participant_hex, team_name) -> None:
                 )
 
 
+def readers_marker(root_dir, participant_hex, team_name) -> str:
+    """An opaque value that changes whenever someone may be unable to open what we have published.
+
+    That happens when a device joins, since we encrypted earlier work before it
+    had our key, and when our sender key is replaced, since any device may not
+    have collected the old one.
+    """
+    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
+    sender = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
+    recipients = get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name)
+    return hashlib.sha256(_json_bytes([
+        sender.chain_id.hex() if sender else None,
+        sorted(key.hex() for keys in recipients.values() for key in keys),
+    ])).hexdigest()
+
+
 def _receipt_exists(
     root_dir,
     participant_hex: str,
@@ -5290,6 +5307,22 @@ def remove_teammate(root_dir, participant_hex, team_name, teammate):
         removed_device_key_ids,
     )
     rotated = rotate_team_sender_key(root_dir, participant_hex, team_name)
+    # Otherwise the next reconciliation notices the removal and rotates again,
+    # and no one ever gets the key for what we publish before that.
+    state_row = _runtime_reconciliation_state_row(root_dir, participant_hex, team_id)
+    if state_row is not None:
+        _store_runtime_reconciliation_state(
+            root_dir,
+            participant_hex,
+            team_id=team_id,
+            trusted_teammate_ids_hex=[
+                teammate_id for teammate_id in json.loads(state_row["trusted_teammate_ids_json"])
+                if teammate_id != removed_teammate_id.hex()
+            ],
+            trusted_device_key_ids_hex=json.loads(state_row["trusted_device_key_ids_json"]),
+            last_sender_device_key_id=state_row["last_sender_device_key_id"],
+            last_sender_chain_id=state_row["last_sender_chain_id"],
+        )
     redistribution = redistribute_sender_key(root_dir, participant_hex, team_name)
     return {
         "team_id_hex": team_id.hex(),
@@ -5643,19 +5676,6 @@ def _generate_initial_team_device_key(
     }
 
 
-def _deserialize_group_message(payload: bytes) -> GroupMessage:
-    data = json.loads(payload.decode("utf-8"))
-    return GroupMessage(
-        sender_device_key_id=bytes.fromhex(data["sender_device_key_id"]),
-        sender_chain_id=bytes.fromhex(data["sender_chain_id"]),
-        iteration=int(data["iteration"]),
-        context=bytes.fromhex(data["context"]),
-        iv=bytes.fromhex(data["iv"]),
-        ciphertext=bytes.fromhex(data["ciphertext"]),
-        signature=bytes.fromhex(data["signature"]),
-    )
-
-
 def _message_key_for(message: GroupMessage, sender_key) -> bytes:
     target_iteration = message.iteration
 
@@ -5686,7 +5706,7 @@ def decrypt_invitation_bootstrap_payload(
     unchanged so the invitation flow can consume either representation.
     """
     try:
-        message = _deserialize_group_message(payload)
+        message = deserialize_group_message(payload)
     except Exception:
         return inviter_sender_key, payload
 

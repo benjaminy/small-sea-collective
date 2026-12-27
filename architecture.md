@@ -1,6 +1,10 @@
 # Small Sea Collective Architecture
 
-Small Sea Collective is a framework for building collaborative team applications on top of general-purpose cloud services (like Dropbox for storage or ntfy for notifications). It brings the local-first paradigm to team collaboration, ensuring that users own their data and do not depend on application-specific backend services.
+Small Sea is a framework for local-first, end-to-end encrypted team applications.
+Its aim is for a team to keep its history and continue its work as members, applications and service providers change.
+The team chooses which applications to use.
+Each teammate can bring their own general-purpose services.
+The Hub gives apps a common interface to those services so that, for example, Alice can use Google Drive and Bob can use Dropbox without either running a sync server.
 
 ## Core Concepts
 
@@ -44,6 +48,28 @@ Likewise, automatic integration, proposal-only integration, endorsement threshol
 Local Hub authorization is different and real.
 A participant's Hub enforces which client software may act in which berth on that device, protects provider credentials, and mediates Small Sea internet traffic.
 Authorization language in this document refers to an enforced local boundary unless a passage explicitly says otherwise.
+
+### What teammates aim to agree on
+
+By default, teammates aim for eventual agreement on the parts of an app's data they rely on together.
+Call those parts the **spine**.
+A useful test for an optional **leaf** is whether one teammate can ignore it without changing what the team has agreed to.
+
+For example, teammates should agree on which revision they released as 1.1.
+Each can choose which experimental branches to follow.
+Even someone who agrees on the release can wait to download the installer.
+Keeping enough copies for future readers is a separate responsibility.
+
+A device may simply be behind while its owner works offline.
+Teammates can also refuse a change or leave a conflict unresolved, so the protocol cannot guarantee eventual agreement.
+When the app detects changes to the spine that it cannot safely reconcile, it should preserve the alternatives and show what still needs a decision.
+It must never present a known disagreement as settled.
+A device that has seen no conflict can report what it checked, but cannot vouch for unseen histories.
+If people deliberately part ways, make that choice explicit.
+
+This is a design default for apps.
+The Manager's [Constitution spine](packages/small-sea-manager/small_sea_manager/spine/README.md) illustrates how people can resolve a disagreement about membership.
+Apps [ask the Hub](#what-apps-need-to-know-about-teams) for team facts.
 
 ### Signed Constitutional Event DAG
 

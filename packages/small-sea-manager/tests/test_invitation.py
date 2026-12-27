@@ -20,7 +20,7 @@ from cuttlefish.group import (
     process_sender_key_distribution,
 )
 from fastapi.testclient import TestClient
-from small_sea_hub.crypto import serialize_group_message
+from cuttlefish.envelope import serialize_group_message
 from small_sea_hub.server import app
 from small_sea_manager.manager import (
     TeamManager,

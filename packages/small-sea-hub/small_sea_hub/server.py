@@ -1234,6 +1234,21 @@ async def session_peers(session_hex: str = Depends(_require_session)):
     return {"peers": peers}
 
 
+@app.get("/session/readers_marker")
+async def session_readers_marker(session_hex: str = Depends(_require_session)):
+    """Return an opaque value that changes when someone may be unable to open earlier uploads.
+
+    Null if the session doesn't encrypt with a team sender key.
+    """
+    backend = app.state.backend
+    ss_session = backend._lookup_session(session_hex)
+    if ss_session.team_name == "NoteToSelf" or ss_session.mode != "encrypted":
+        return {"readers_marker": None}
+    return {"readers_marker": Provisioning.readers_marker(
+        backend.root_dir, ss_session.participant_id.hex(), ss_session.team_name
+    )}
+
+
 # ---- Cloud storage ----
 
 

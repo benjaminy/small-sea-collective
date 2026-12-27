@@ -292,5 +292,5 @@ def test_sandbox_tooling_labels_the_device_it_creates(playground_dir):
 
     participant = workspace.add_participant("Alice")
 
-    labels = _device_labels(workspace_dir, participant.hex)
+    labels = _device_labels(workspace.participant_root(participant), participant.hex)
     assert labels == ["Sandbox device"]

@@ -6,6 +6,7 @@ commit-after-push implementation cannot pass them. That requires MinIO — the
 Hub has no localfolder storage adapter, so no Hub-backed push test can avoid it.
 """
 
+import dataclasses
 import pathlib
 import sqlite3
 
@@ -14,6 +15,7 @@ import httpx
 import pytest
 import small_sea_hub.backend as SmallSea
 import small_sea_manager.provisioning as Provisioning
+from cod_sync.format import decode_link
 from cod_sync.protocol import CodSync as AsyncCodSync
 from cod_sync.store import SmallSeaStore as AsyncSmallSeaStore
 from cod_sync.protocol import (
@@ -251,6 +253,57 @@ def test_marker_names_the_head_cod_sync_published_when_main_moves_during_setup(
     assert published_sha == env.repo.head()
     assert env.marker.read_text().strip() == published_sha
     assert env.manager.get_team_sync_status(_TEAM) == "synced"
+
+
+def test_a_new_reader_gets_full_history_once_it_is_really_stored(env, monkeypatch):
+    """A failed upload, or one that another writer beat, leaves the full history still to send."""
+    def stored_link():
+        async def read():
+            data, _etag = await AsyncSmallSeaStore(
+                _open_session(env.http, _TEAM), async_hub_client(env.http)).get_latest_link()
+            return decode_link(data)
+        return anyio.run(read)
+
+    def push_a_change():
+        (env.repo.work_tree / "note.txt").write_text(f"{env.repo.head()}\n")
+        env.manager._signing_team_repo(_TEAM).stage(["note.txt"])
+        env.manager._signing_team_repo(_TEAM).commit("A change")
+        return anyio.run(env.manager.push_team, _TEAM)
+
+    env.announce_storage()
+    assert anyio.run(env.manager.push_team, _TEAM) == "published"
+    assert push_a_change() == "published"
+    assert stored_link().previous is not None
+
+    recipients = Provisioning.get_current_recipient_device_keys_by_teammate
+    monkeypatch.setattr(
+        Provisioning, "get_current_recipient_device_keys_by_teammate",
+        lambda *args: {**recipients(*args), b"bob": [b"bob's device key".ljust(32)]})
+
+    publish = AsyncCodSync.publish
+    asked = []
+
+    async def fails(self, **how):
+        asked.append(how)
+        raise PublicationRetryableError("the upload failed", attempted_head="unused")
+
+    async def is_beaten(self, **how):
+        asked.append(how)
+        return dataclasses.replace(await publish(self), disposition="already_present", attempted_link_uid="ours")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncCodSync, "publish", fails)
+        with pytest.raises(PublicationRetryableError):
+            push_a_change()
+        patch.setattr(AsyncCodSync, "publish", is_beaten)
+        assert push_a_change() == "already_present"
+    assert asked == [{"full_history": True}] * 2
+    assert stored_link().previous is not None
+
+    assert push_a_change() == "published"
+    assert stored_link().previous is None
+    assert push_a_change() == "published"
+    assert stored_link().previous is not None
 
 
 def test_concurrent_pushes_for_one_team_do_not_collide(env):

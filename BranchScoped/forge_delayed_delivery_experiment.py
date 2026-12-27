@@ -229,7 +229,7 @@ def one_team(name, root, monkeypatch, stack, traffic):
         alice.push_core()
     run.original = alice.manager._last_published_head(TEAM)
     sent = [(deserialize_group_message(c.body).iteration, c.key) for c in run.alices_uploads(mark)
-            if b"small-sea/group-publication/1" in c.body]
+            if b"small-sea/group-publication/2" in c.body]
     run.first_objects = sorted(sent)
     print(f"  ??  Alice published {run.original[:12]} as " + ", ".join(f"message {n}: {key}" for n, key in run.first_objects))
     check("it took messages 0, 1 and 2", [n for n, _ in run.first_objects] == [0, 1, 2])
@@ -285,7 +285,7 @@ def one_team(name, root, monkeypatch, stack, traffic):
     if original:
         original = run.integrated(bob, "Original Core", alice)
         check("Bob's Manager now lists the storage of Alice's forge", run.knows_route(bob, alice))
-    encrypted = [c.key for c in run.alices_uploads(mark) if b"small-sea/group-publication/1" in c.body]
+    encrypted = [c.key for c in run.alices_uploads(mark) if b"small-sea/group-publication/2" in c.body]
     check("Alice has published nothing else since", len(encrypted) == 3)
     if name == "uncollected":
         check("Alice's Hub made no storage call from her publication to Bob's integration",

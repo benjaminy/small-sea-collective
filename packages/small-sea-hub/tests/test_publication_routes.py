@@ -13,7 +13,6 @@ publisher, and that a refusal reaches the client as a refusal.
 import anyio
 import base64
 import functools
-import json
 import os
 import sqlite3
 import sys
@@ -25,6 +24,7 @@ import pytest
 from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
 from cod_sync.store import PublicationPendingError
+from cuttlefish.envelope import deserialize_group_message, serialize_group_message
 from fastapi.testclient import TestClient
 
 from small_sea_hub.backend import SmallSeaBackend
@@ -36,6 +36,7 @@ from small_sea_note_to_self.sender_keys import (
     load_team_sender_key,
     save_peer_sender_key,
 )
+from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 from test_support import announce_core_route, async_hub_client, fetch_main, publish_main
 
 OBJECT_PATH = "chains/latest-link.yaml"
@@ -228,12 +229,11 @@ def test_invalid_iteration_is_a_publication_rejection(routed, iteration):
     assert put(env, token, OBJECT_PATH, b"control").status_code == 200
     assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
     original = env.stored[OBJECT_PATH]
-    message = json.loads(original)
-    device_id = bytes.fromhex(message["sender_device_key_id"])
+    message = deserialize_group_message(original)
+    device_id = message.sender_device_key_id
     local_db = device_local_db_path(env.root, env.alice)
-    before = load_peer_sender_key(local_db, env.team_id, device_id, bytes.fromhex(message["sender_chain_id"]))
-    message["iteration"] = iteration
-    env.stored[OBJECT_PATH] = json.dumps(message).encode()
+    before = load_peer_sender_key(local_db, env.team_id, device_id, message.sender_chain_id)
+    env.stored[OBJECT_PATH] = serialize_group_message(replace(message, iteration=iteration))
 
     response = get(env, token, "/cloud_file", path=OBJECT_PATH)
 
@@ -241,7 +241,7 @@ def test_invalid_iteration_is_a_publication_rejection(routed, iteration):
     assert response.json()["error"] == "publication_not_authentic"
     assert response.json()["reason"] == "invalid_iteration"
     assert "data" not in response.json()
-    assert load_peer_sender_key(local_db, env.team_id, device_id, bytes.fromhex(message["sender_chain_id"])) == before
+    assert load_peer_sender_key(local_db, env.team_id, device_id, message.sender_chain_id) == before
     env.stored[OBJECT_PATH] = original
     assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
 
@@ -438,7 +438,7 @@ def test_note_to_self_reaches_storage_only_as_ciphertext(routed):
 
     stored = env.stored[OBJECT_PATH]
     assert b"ProjectX" not in stored
-    assert json.loads(stored)["format"] == "small-sea/epoch-publication/1"
+    assert stored.startswith(b"small-sea/epoch-publication/2\n")
     response = get(env, token, "/cloud_file", path=OBJECT_PATH)
     assert response.status_code == 200
     assert response.content == secret
@@ -563,3 +563,31 @@ def test_a_newcomers_cod_sync_fetch_fails_on_a_link_published_before_it_joined(r
     # fine; the fetch stops at the archived pre-join link.
     assert env.requested[0] == "latest-link.yaml"
     assert env.requested[-1].startswith("L-")
+
+
+def test_the_readers_marker_changes_when_someone_may_miss_earlier_uploads(routed):
+    """An ordinary app can tell when to upload everything again without seeing keys or devices."""
+    env = routed
+
+    def marker(token):
+        resp = get(env, token, "/session/readers_marker")
+        assert resp.status_code == 200, resp.text
+        return resp.json()["readers_marker"]
+
+    token = open_session(env, "Alice", app_name="OtherApp")
+    seen = [marker(token)]
+    assert put(env, token, OBJECT_PATH, b"something new").status_code == 200
+    assert marker(token) == seen[0]
+
+    linked = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
+    p.issue_device_link_for_teammate(env.root, env.alice, "ProjectX", linked)
+    seen.append(marker(token))
+    p.rotate_team_sender_key(env.root, env.alice, "ProjectX")
+    seen.append(marker(token))
+    p.remove_teammate(env.root, env.alice, "ProjectX", env.bob_teammate.hex())
+    seen.append(marker(token))
+    assert len(set(seen)) == 4
+    assert marker(token) == seen[-1]
+
+    assert marker(open_session(env, "Alice", app_name="OtherApp", mode="passthrough")) is None
+    assert marker(open_session(env, "Alice", team_name="NoteToSelf")) is None
