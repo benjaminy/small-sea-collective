@@ -481,7 +481,7 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
     assert nts_writes.assert_only_ciphertext_reached_the_provider() == ["signals.yaml"]
 
     return SimpleNamespace(
-        a=a, b=b, spy=spy, db_guard=db_guard, alice_hex=alice_hex,
+        a=a, b=b, minio=minio, spy=spy, db_guard=db_guard, alice_hex=alice_hex,
         manager_a=manager_a, manager_b=manager_b, ctx_a=ctx_a, ctx_b=ctx_b,
         checkout_a=checkout_a, checkout_b=checkout_b, original=original, niche=niche,
     )

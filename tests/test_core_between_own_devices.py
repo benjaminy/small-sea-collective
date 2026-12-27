@@ -13,7 +13,7 @@ import pytest
 from cod_sync.protocol import LocalHeadChangedError, PublicationIntegrationRequiredError
 from small_sea_manager import provisioning
 from small_sea_client.client import SmallSeaSession
-from small_sea_manager.manager import TeamManager
+from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
 from ssc_files import files, sync
 from ssc_files.sync import HUB_APP_NAME
 from test_files_two_device_capstone import TEAM, _Device, _two_devices_until_b_has_files
@@ -256,6 +256,57 @@ def test_a_decision_made_during_an_automatic_push_is_not_sent_with_it(linked, mo
     with pytest.raises(LocalHeadChangedError):
         _exchange(a)
     assert not any(key == "latest-link.yaml" for _device, _bucket, key, _body in linked.spy.puts[puts:])
+
+
+def _link_third_device(linked, tmp_path, monkeypatch, through):
+    """Link another of the person's computers, using one they already have."""
+    device = _Device("C", tmp_path / "device-c", monkeypatch)
+    linked.spy.devices.append(device)
+    request = create_identity_join_request(device.root)
+    welcome = anyio.run(through.authorize_identity_join, request["join_request_artifact"], request["auth_string"])
+    anyio.run(functools.partial(
+        bootstrap_existing_identity, device.root, welcome["welcome_bundle"], _http_client=device.http))
+    manager = TeamManager(device.root, linked.alice_hex, _http_client=device.http)
+    (account,) = manager.list_cloud_storage()
+    manager.connect_cloud_storage_credentials(
+        account["id"], access_key=linked.minio["access_key"], secret_key=linked.minio["secret_key"])
+    anyio.run(manager.refresh_note_to_self)
+    prepared = manager.prepare_linked_device_team_join(TEAM)
+    created = through.create_linked_device_bootstrap(TEAM, prepared["join_request_bundle"])
+    manager.finalize_linked_device_bootstrap(TEAM, created["bootstrap_bundle"])
+    return device, manager
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="#319: integration doesn't copy spine_object, so the computer that "
+                          "didn't link the third one can't combine Core")
+@pytest.mark.parametrize("through_b", [False, True], ids=["through_a", "through_b"])
+def test_a_third_device_joins_and_all_three_settle(linked, tmp_path, monkeypatch, through_b):
+    a, b = linked.manager_a, linked.manager_b
+    assert _exchange(b) == "published"
+    linked.a.watcher_pass()
+    assert _exchange(a) == "up_to_date"
+
+    linking, other = (b, a) if through_b else (a, b)
+    device_c, c = _link_third_device(linked, tmp_path, monkeypatch, linking)
+    managers = (a, b, c)
+    exchanges = []
+    for _round in range(2):
+        exchanges.append([_exchange(m) for m in (linking, other, c)])
+        for device in (linked.a, linked.b, device_c):
+            device.watcher_pass()
+    assert exchanges[-1] == ["up_to_date"] * 3, exchanges
+
+    for table in ("spine_object", "workhorse_delegation"):
+        assert len({frozenset(_rows(m, table)) for m in managers}) == 1, table
+    assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [3] * 3
+
+    # The computer that didn't do the linking can still push a decision, and the others take it in.
+    assert anyio.run(other.reconcile_team_route, TEAM)["route"] == "ready"
+    other.create_invitation(TEAM, invitee_label="Bob")
+    assert anyio.run(other.push_team, TEAM) == "published"
+    assert _exchange(linking) == _exchange(c) == "up_to_date"
+    assert _rows(linking, "admission_proposal") == _rows(c, "admission_proposal") == _rows(other, "admission_proposal") != []
 
 
 def test_one_device_has_nothing_to_exchange(playground_root):
