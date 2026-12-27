@@ -1,5 +1,6 @@
 """Session history verification micro tests with real git signatures."""
 
+import dataclasses
 import pathlib
 import subprocess
 
@@ -12,7 +13,7 @@ from cod_sync.work_context import WorkContext, commit_message_with_context
 from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.server import app
 import small_sea_manager.provisioning as provisioning
-from small_sea_manager.berth_authority import MissingAuthorityAnchor
+from small_sea_manager.berth_authority import MissingAuthorityAnchor, sign_workhorse_delegation
 
 
 @pytest.fixture()
@@ -84,7 +85,79 @@ def test_verify_authorized_history(verify_env):
     assert {row["result"] for row in result.json()["commits"]} == {"authorized"}
     authority = client.get("/session/authority_view", headers={"Authorization": f"Bearer {token}"})
     assert result.json()["view_identifier"] == authority.json()["authority_view"]
-    assert all(row["delegation_ids"] for row in result.json()["commits"])
+    (delegation,) = view.delegations
+    assert {row["teammate_id"] for row in result.json()["commits"]} == {
+        delegation.delegator_teammate_id.hex()}
+
+
+def test_verify_names_no_one_when_a_removed_teammate_vouched_for_the_same_key(verify_env, monkeypatch):
+    _backend, client, token, session, view, repo = verify_env
+    head = _commit(repo, session, view, "first")
+    removed = sign_workhorse_delegation(
+        team_id=session.team_id, berth_id=session.berth_id,
+        workhorse_public_key=view.delegations[0].workhorse_public_key,
+        delegator_teammate_id=b"r" * 16,
+        delegator_private_key=Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()))
+    with_removed = dataclasses.replace(view, delegations=(*view.delegations, removed))
+    monkeypatch.setattr(provisioning, "load_transitional_authority_view",
+                        lambda *args, ignore_removals=False: with_removed if ignore_removals else view)
+    (row,) = _verify(client, token, repo, head).json()["commits"]
+    assert (row["result"], row["teammate_id"]) == ("authorized", None)
+
+
+def _remove_signer(monkeypatch, view):
+    current = dataclasses.replace(view, delegations=())
+    monkeypatch.setattr(provisioning, "load_transitional_authority_view",
+                        lambda *args, ignore_removals=False: view if ignore_removals else current)
+
+
+def _results(response):
+    assert response.status_code == 200, response.text
+    return {row["commit"]: row["result"] for row in response.json()["commits"]}
+
+
+def test_unseen_commit_by_removed_teammate_needs_a_decision(verify_env, monkeypatch):
+    _backend, client, token, session, view, repo = verify_env
+    before = _commit(repo, session, view, "before")
+    assert _results(_verify(client, token, repo, before)) == {before: "authorized"}
+    _remove_signer(monkeypatch, view)
+    late = _commit(repo, session, view, "late")
+    response = _verify(client, token, repo, late)
+    assert _results(response) == {before: "authorized", late: "needs_decision"}
+    assert {row["teammate_id"] for row in response.json()["commits"]} == {
+        view.delegations[0].delegator_teammate_id.hex()}
+    # Asking is not accepting.
+    assert _results(_verify(client, token, repo, late))[late] == "needs_decision"
+
+
+def test_accepting_covers_only_the_named_commits(verify_env, monkeypatch):
+    _backend, client, token, session, view, repo = verify_env
+    _remove_signer(monkeypatch, view)
+    late = _commit(repo, session, view, "late")
+    later = _commit(repo, session, view, "later")
+    accept = lambda commits: client.post(
+        "/session/accept_commits", headers={"Authorization": f"Bearer {token}"}, json={"commits": commits})
+    assert accept(["main"]).status_code == 422
+    assert accept([late]).status_code == 409
+    assert _results(_verify(client, token, repo, late))[late] == "needs_decision"
+    other = _backend.open_session("alice", "SmallSeaCollectiveFiles", "ProjectX", "Smoke Tests").hex()
+    assert client.post("/session/accept_commits", headers={"Authorization": f"Bearer {other}"},
+                       json={"commits": [late]}).status_code == 409
+    assert accept([late, later]).status_code == 409
+    assert accept([late]).status_code == 200
+    assert accept([late]).status_code == 409
+    assert _results(_verify(client, token, repo, later)) == {late: "authorized", later: "needs_decision"}
+
+
+def test_accepting_does_not_authorize_a_refused_commit(verify_env):
+    _backend, client, token, session, view, repo = verify_env
+    unsigned = _commit(repo, session, view, "unsigned", sign=False)
+    assert _results(_verify(client, token, repo, unsigned)) == {unsigned: "bad_signature"}
+    response = client.post("/session/accept_commits", headers={"Authorization": f"Bearer {token}"},
+                           json={"commits": [unsigned]})
+    assert response.status_code == 409
+    assert _results(_verify(client, token, repo, unsigned)) == {unsigned: "bad_signature"}
 
 
 def test_verify_reports_unsigned_and_bad(verify_env, tmp_path):
@@ -97,6 +170,7 @@ def test_verify_reports_unsigned_and_bad(verify_env, tmp_path):
     assert response.status_code == 200, response.text
     results = {row["commit"]: row["result"] for row in response.json()["commits"]}
     assert results == {unsigned: "bad_signature", head: "missing_authority"}
+    assert {row["teammate_id"] for row in response.json()["commits"]} == {None}
 
 
 def test_verify_wrong_scope(verify_env):

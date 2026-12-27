@@ -1,6 +1,7 @@
 """FastAPI + Jinja2 + htmx web UI for Small Sea Files."""
 
 import pathlib
+import secrets
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -26,6 +27,8 @@ def create_app(
     app.state.hub_port = hub_port
     app.state.http_client = _http_client
     app.state.pending_sessions = {}
+    # Only the latest review for this folder and session can be submitted.
+    reviews = {}
 
     def _vr(request: Request) -> str:
         return request.app.state.files_root
@@ -161,11 +164,24 @@ def create_app(
         sync_error: str | None = None,
         from_teammate_id: str = "",
         load_peers: bool = True,
+        waiting: list[dict] = (),
+        review_source: str = "",
     ):
         vr, ph = _vr(request), _ph(request)
         context = _team_context(request, team_name)
         team_session_status = _session_state(request, team_name)
+        load_peers = load_peers or bool(waiting)
         peers = await _build_peers(request, team_name, niche_name) if load_peers else None
+        labels = {peer["teammate_id"]: peer["label"] for peer in peers or []}
+        review_id = None
+        if waiting:
+            review_id = secrets.token_urlsafe()
+            reviews[team_name, niche_name] = (
+                review_id, sync.cached_session_token(team_name), [row["commit"] for row in waiting]
+            )
+            if from_teammate_id:
+                label = labels.get(from_teammate_id, "Teammate")
+                review_source = f"Changes received from {label} ({from_teammate_id[:12]})"
         checkout = files.get_checkout(vr, ph, context, niche_name)
         checkout_status = (
             files.status(vr, ph, context, niche_name, checkout)
@@ -188,7 +204,14 @@ def create_app(
                 "commits": commits,
                 "self_conflict": self_conflict,
                 "sync_notice": sync_notice,
-                "sync_error": sync_error,
+                # The prompt says what is wrong, so the error would only repeat it.
+                "sync_error": None if waiting else sync_error,
+                "review_id": review_id,
+                "review_source": review_source,
+                "waiting": [
+                    {**commit, "signer": labels.get(commit["teammate_id"], "A removed teammate")}
+                    for commit in waiting
+                ],
                 "from_teammate_id": from_teammate_id,
                 "team_session_status": team_session_status,
                 "peers": peers,
@@ -443,6 +466,7 @@ def create_app(
             _hub_port(request),
             _http_client(request),
         )
+        waiting = []
         try:
             await sync.push_via_hub(
                 vr, ph, team_name, niche_name, hub_port=hub_port, _http_client=http_client
@@ -461,12 +485,15 @@ def create_app(
         except sync.FilesSyncError as exc:
             notice = None
             error = str(exc)
+            waiting = getattr(exc, "waiting", [])
         return await _niche_detail_response(
             request,
             team_name,
             niche_name,
             sync_notice=notice,
             sync_error=error,
+            waiting=waiting,
+            review_source="Local history checked during push",
         )
 
     @app.post(
@@ -485,6 +512,7 @@ def create_app(
             _http_client(request),
         )
         teammate_id = from_teammate_id.strip()
+        waiting = []
         try:
             await sync.fetch_via_hub(
                 vr,
@@ -512,13 +540,41 @@ def create_app(
         except sync.FilesSyncError as exc:
             notice = None
             error = str(exc)
+            waiting = getattr(exc, "waiting", [])
         return await _niche_detail_response(
             request,
             team_name,
             niche_name,
             sync_notice=notice,
             sync_error=error,
+            waiting=waiting,
             from_teammate_id=teammate_id,
+        )
+
+    @app.post(
+        "/teams/{team_name}/niches/{niche_name}/accept", response_class=HTMLResponse
+    )
+    async def accept_waiting(
+        request: Request,
+        team_name: str,
+        niche_name: str,
+        review_id: str = Form(...),
+    ):
+        """Accept exactly the commits that the person was shown."""
+        try:
+            review = reviews.get((team_name, niche_name))
+            if not review or review[:2] != (review_id, sync.cached_session_token(team_name)):
+                raise sync.FilesSyncError("This review is no longer current. Repeat the step to review again.")
+            _, _, commits = reviews.pop((team_name, niche_name))
+            await sync.accept_commits(
+                team_name, commits, _hub_port(request), _http_client=_http_client(request)
+            )
+            notice = f"Accepted {len(commits)} commit(s). Now repeat the step that stopped."
+            error = None
+        except (sync.FilesSyncError, hub_client.SmallSeaError) as exc:
+            notice, error = None, str(exc)
+        return await _niche_detail_response(
+            request, team_name, niche_name, sync_notice=notice, sync_error=error
         )
 
     @app.post(
@@ -533,6 +589,7 @@ def create_app(
         afterwards.
         """
         vr, ph = _vr(request), _ph(request)
+        waiting = []
         try:
             result = await sync.merge_self(
                 vr, ph, team_name, niche_name,
@@ -549,12 +606,15 @@ def create_app(
         except sync.FilesSyncError as exc:
             notice = None
             error = _merge_error_message(exc)
+            waiting = getattr(exc, "waiting", [])
         return await _niche_detail_response(
             request,
             team_name,
             niche_name,
             sync_notice=notice,
             sync_error=error,
+            waiting=waiting,
+            review_source="Changes from your own storage",
             load_peers=False,
         )
 
@@ -574,6 +634,7 @@ def create_app(
             _http_client(request),
         )
         teammate_id = from_teammate_id.strip()
+        waiting = []
         try:
             await sync.merge_via_hub(
                 vr,
@@ -589,12 +650,14 @@ def create_app(
         except sync.FilesSyncError as exc:
             notice = None
             error = _merge_error_message(exc)
+            waiting = getattr(exc, "waiting", [])
         return await _niche_detail_response(
             request,
             team_name,
             niche_name,
             sync_notice=notice,
             sync_error=error,
+            waiting=waiting,
             from_teammate_id=teammate_id,
         )
 

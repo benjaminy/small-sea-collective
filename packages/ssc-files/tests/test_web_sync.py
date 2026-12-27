@@ -387,6 +387,13 @@ def test_peer_panel_fragment_active_session(playground_dir, minio_server_gen, mo
     assert resp.status_code == 200
     # Active session with a known peer → Check For Updates present
     assert "Check For Updates" in resp.text
+    assert "removed from team" not in resp.text
+
+    Provisioning.remove_teammate(env["root"], env["alice_hex"], "ProjectX", env["bob_teammate_id_hex"])
+    resp = client.get("/teams/ProjectX/niches/docs/peer_panel")
+    assert "removed from team" in resp.text
+    assert "Check For Updates" not in resp.text
+    assert "can no longer read their storage" in resp.text
 
 
 def test_unfetched_hint_appears_after_peer_push_and_clears_after_fetch(

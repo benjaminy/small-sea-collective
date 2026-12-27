@@ -8,9 +8,10 @@ Then Alice publishes a release, Bob keeps a copy, and Carol keeps the record of 
 Alice's storage goes away, Bob goes offline, and Carol starts her forge with nothing.
 The ciphertext case stops after the small records, and serves Carol a copy of
 Alice's encrypted record when she asks for Bob's.
+The late case also stops there: Carol removes Alice, who then publishes something new.
 
 `Forge` is the part an ordinary app would own.
-It holds a Hub session, its own Git repositories and the name its owner typed.
+It holds a Hub session, its own Git repositories and its teammate ID from the Hub.
 Everything else is the harness: it plays each person's Manager, runs the Hubs'
 watchers by hand, and watches the storage traffic.
 
@@ -18,8 +19,8 @@ Run from the repository root with local MinIO installed:
 
     .venv/bin/python BranchScoped/forge_hub_restore_experiment.py
 
-That runs all four cases side by side, each with its own team.
-Name one, `outage`, `removal`, `installer` or `ciphertext`, to run it alone.
+That runs all six cases side by side, each with its own team.
+Name one, `outage`, `removal`, `installer`, `ciphertext`, `keepers` or `late`, to run it alone.
 It exits nonzero at the first step or check that fails, and keeps the three
 homes so the evidence can be inspected.
 """
@@ -57,7 +58,9 @@ from cod_sync.async_repo import Repo as AsyncRepo  # noqa: E402
 from cod_sync.git import signing_git_env  # noqa: E402
 from cod_sync.protocol import CodSync, CodSyncError  # noqa: E402
 from cod_sync.repo import Repo  # noqa: E402
-from cod_sync.store import PeerSmallSeaStore, SmallSeaStore, StoreError  # noqa: E402
+from cod_sync.store import (  # noqa: E402
+    PeerSenderKeyUnavailableError, PeerSmallSeaStore, SmallSeaStore, StoreError,
+)
 from cod_sync.work_context import WorkContext, commit_message_with_context  # noqa: E402
 from forge_embedding_experiment import check, checks, commit, git, text  # noqa: E402
 from forge_restore_experiment import (  # noqa: E402
@@ -74,7 +77,7 @@ TEAM = "Garden"
 APP = "ForgeDemo"
 PURPOSE = f"{APP}/records"
 PROBE = "probe/"
-CASES = ("outage", "removal", "installer", "ciphertext")
+CASES = ("outage", "removal", "installer", "ciphertext", "late", "keepers")
 PROJECT, VERSION = "garden-report", "1.1"
 
 # What a forge sees when someone's storage cannot be reached. BotoCoreError is
@@ -96,14 +99,11 @@ class NotAuthorized(Exception):
 
 
 class Forge:
-    """One person's forge: a directory, a Hub session, and the name its owner typed.
+    """One person's forge, identified by the teammate ID in the Hub session."""
 
-    The name is typed because the Hub's session does not say which teammate
-    the session belongs to. A person's records go under their own name.
-    """
-
-    def __init__(self, root, me, hub, token, signing_env):
-        self.root, self.me, self.hub, self.token, self.signing_env = root, me, hub, token, signing_env
+    def __init__(self, root, hub, token, signing_env):
+        self.root, self.hub, self.token, self.signing_env = root, hub, token, signing_env
+        self.me = self.ask("session_info")["teammate_id"]
         self.project = root / "project"
 
     @contextlib.asynccontextmanager
@@ -143,7 +143,10 @@ class Forge:
     def commit(self, repo, chain, files):
         for name, data in files.items():
             (repo.work_tree / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo.work_tree / name).write_bytes(data)
+            if data is None:
+                (repo.work_tree / name).unlink()
+            else:
+                (repo.work_tree / name).write_bytes(data)
         info = self.ask("session_info")
         context = WorkContext("commit", info["team_id"], info["berth_id"], PURPOSE,
                               self.ask("authority_view"))
@@ -189,13 +192,17 @@ class Forge:
         come from someone other than its author.
         """
         repo = self.root / "records"
+        verdicts = self.ask("verify_history", self.repo("records").git_dir, head)["commits"]
+        authors = {v["commit"]: v["teammate_id"] for v in verdicts if v["result"] == "authorized"}
         found = []
         for path in text(repo, "ls-tree", "-r", "--name-only", head).splitlines():
-            if path.split("/")[1] != kind:
+            if path.split("/")[1:2] != [kind]:
                 continue
             touched = text(repo, "log", "--format=%H", head, "--", path).split()
             if len(touched) != 1:
                 raise NotTrusted(f"{path} was written {len(touched)} times")
+            if authors.get(touched[0]) != path.split("/")[0]:
+                raise NotTrusted(f"{path} was not signed by its owner")
             found.append((path, touched[0], json.loads(self.read("records", head, path))))
         return found
 
@@ -224,8 +231,12 @@ class Forge:
     def take_copy(self, who, offer, release):
         """Fetch who's source and return (commit, files) for the parts that match the release."""
         head = self.fetch(who, "source")
+        present = set(text(self.root / "source", "ls-tree", "-r", "--name-only", head).splitlines())
         supplied = set()
         for item in offer["bundles"]:
+            if item["path"] not in present:
+                # Later bundles in this chain depend on the earlier ones.
+                break
             path = self.root / "import.bundle"
             path.write_bytes(self.read("source", head, item["path"]))
             git(self.project, "fetch", "-q", "--no-tags", "--no-write-fetch-head", str(path),
@@ -233,7 +244,7 @@ class Forge:
             supplied.add(text(self.project, "rev-parse", f"refs/imported/{item['commit']}"))
         files = {}
         for name, digest in release["files"].items():
-            if digest in offer["files"]:
+            if offer["files"].get(digest) in present:
                 data = self.read("source", head, offer["files"][digest])
                 if sha256(data) != digest:
                     raise NotTrusted(f"{name} does not match the release")
@@ -242,20 +253,28 @@ class Forge:
 
     def restore(self):
         """Recover the release from whichever teammate offers a copy and can be reached."""
-        result = SimpleNamespace(unreachable=[], source=None, commit=None, files={}, missing=[], offered_by=None)
+        result = SimpleNamespace(unreachable=[], source_from=None, commit=None, files={},
+                                 files_from={}, offered_by=set())
         self.start_project()
         head = self.fetch(None, "records")
         path, result.release_commit, result.release = self.find_release(head)
+        result.published_by = path.split("/")[0]
         for peer in self.ask("session_peers"):
+            who = peer["teammate_id"]
             try:
-                head = self.fetch(peer["teammate_id"], "records")
+                head = self.fetch(who, "records")
+                for offer_path, _commit, offer in self.records(head, "copies"):
+                    if offer_path.split("/")[0] != who or offer["release"] != path:
+                        continue
+                    result.offered_by.add(who)
+                    commit, files = self.take_copy(who, offer, result.release)
+                    if commit and result.commit is None:
+                        result.commit, result.source_from = commit, who
+                    for name, data in files.items():
+                        if name not in result.files:
+                            result.files[name], result.files_from[name] = data, who
             except UNREACHABLE as exc:
-                result.unreachable.append((peer["name"], type(exc).__name__))
-                continue
-            for offer_path, _commit, offer in self.records(head, "copies"):
-                if offer_path.split("/")[0] == peer["name"].lower() and offer["release"] == path:
-                    result.offered_by = peer["name"]
-                    result.commit, result.files = self.take_copy(peer["teammate_id"], offer, result.release)
+                result.unreachable.append((who, type(exc).__name__))
         result.missing = sorted(result.release["files"].keys() - result.files.keys())
         return result
 
@@ -363,7 +382,7 @@ class Person(capstone._Device):
             "client": "forge-hub-restore", "mode": "encrypted"})
         answer.raise_for_status()
         token = answer.json()["token"]
-        forge = Forge(directory, self.name, self.http, token, None)
+        forge = Forge(directory, self.http, token, None)
         key_path = self.root.parent / "forge-signing-key"
         key_path.touch(mode=0o600)
         key_path.write_bytes(Ed25519PrivateKey.from_private_bytes(self.backend.signing_key(token)).private_bytes(
@@ -461,7 +480,7 @@ def set_up_team(root, monkeypatch, stack, traffic):
 def probe(traffic, writer, readers):
     name = writer.name.capitalize()
     print(f"\n{name} publishes one small record")
-    path = f"{writer.name}/note.txt"
+    path = f"{writer.forge.me}/note.txt"
     record = f"A small record from {name}, for the {TEAM} team only.\n".encode()
     chain = PROBE.rstrip("/")
     mark = len(traffic.calls)
@@ -474,7 +493,7 @@ def probe(traffic, writer, readers):
 
     for reader in readers:
         who = reader.name.capitalize()
-        (peer,) = [p for p in reader.forge.ask("session_peers") if p["name"] == name]
+        (peer,) = [p for p in reader.forge.ask("session_peers") if p["teammate_id"] == writer.teammate_id]
         mark = len(traffic.calls)
         found = reader.forge.fetch(peer["teammate_id"], chain)
         downloads = traffic.since(mark, "GetObject")
@@ -489,51 +508,95 @@ def probe(traffic, writer, readers):
 
 def who_signed(people, verdicts):
     """Compare what the forge is told about a signature with what the harness knows."""
+    carol, alice, bob = people
     print("\nWho signed it?")
-    carol = people[0]
-    told = {name: v["delegation_ids"] for name, v in verdicts.items()}
-    check("Carol's Hub names a different signing permission for Alice than for Bob",
-          told["alice"] and told["bob"] and not set(told["alice"]) & set(told["bob"]))
-    answers = str([carol.forge.ask("session_info"), carol.forge.ask("session_peers")])
-    named = [i for ids in told.values() for i in ids if i in answers]
-    print(f"  ??  permissions that the session or peer list ties to a person: {len(named)} of "
-          f"{sum(map(len, told.values()))}")
-    print(f"  ??  what a verdict says: {sorted(verdicts['bob'])}")
+    check("Carol's Hub names Alice and Bob as the signers of their own records",
+          verdicts["alice"]["teammate_id"] == alice.teammate_id
+          and verdicts["bob"]["teammate_id"] == bob.teammate_id)
+    check("each forge can ask which teammate it belongs to",
+          all(p.forge.ask("session_info")["teammate_id"] == p.teammate_id for p in people))
 
 
 def copied_ciphertext(traffic, carol, alice, bob):
     """Bob's storage answers Carol with Alice's encrypted record, copied byte for byte."""
     print("\nBob's storage serves a copy of Alice's encrypted record")
     chain = PROBE.rstrip("/")
-    ids = {name: listed_id(carol, name) for name in ("Alice", "Bob")}
-    genuine = carol.forge.fetch(ids["Bob"], chain)
+    genuine = carol.forge.fetch(bob.teammate_id, chain)
     uploads = {k.key: k.body for k in traffic.calls if (k.operation, k.hub) == ("PutObject", "alice")
                and k.key.startswith(PROBE)}
 
     # The same bytes at the same path are offered twice. Only the name Carol asks for differs.
     traffic.replay = {("alice", key): body for key, body in uploads.items()}
-    head = carol.forge.fetch(ids["Alice"], chain)
+    head = carol.forge.fetch(alice.teammate_id, chain)
     check("asked for Alice's record, Carol's Hub accepts the copied bytes",
-          traffic.replayed and b"from Alice" in carol.forge.read(chain, head, "alice/note.txt"))
+          traffic.replayed and b"from Alice" in carol.forge.read(chain, head, f"{alice.teammate_id}/note.txt"))
 
     traffic.replay = {("bob", key): body for key, body in uploads.items()}
     mark, before = len(traffic.calls), traffic.replayed
     try:
-        carol.forge.fetch(ids["Bob"], chain)
+        carol.forge.fetch(bob.teammate_id, chain)
         refusal = None
     except StoreError as exc:
         refusal = exc
     (asked,) = traffic.since(mark, "GetObject")
     check("asked for Bob's record, Carol's forge gets an error instead of the copied bytes",
           refusal is not None and traffic.replayed == before + 1)
-    answer = carol.http.get("/peer_cloud_file", params={"teammate_id": ids["Bob"], "path": asked.key},
+    answer = carol.http.get("/peer_cloud_file", params={"teammate_id": bob.teammate_id, "path": asked.key},
                             headers={"Authorization": f"Bearer {carol.forge.token}"})
     print(f"  ??  the Hub's answer: {answer.status_code} {answer.text}")
     check("her Hub refuses because the publisher is not Bob",
           answer.status_code == 502 and answer.json().get("reason") == "unexpected_publisher")
 
     traffic.replay = {}
-    check("Bob's genuine record can still be read afterwards", carol.forge.fetch(ids["Bob"], chain) == genuine)
+    check("Bob's genuine record can still be read afterwards", carol.forge.fetch(bob.teammate_id, chain) == genuine)
+
+
+def late_work(carol, alice, bob):
+    """Alice signs and publishes records after Carol has removed her."""
+    def no_key(chain):
+        try:
+            carol.forge.fetch(alice.teammate_id, chain)
+        except PeerSenderKeyUnavailableError:
+            return True
+        return False
+
+    remove_alice(carol, alice, bob)
+    print("\nAlice keeps publishing")
+    check("Carol can no longer read Alice's storage, even the record from before the removal",
+          no_key(PROBE.rstrip("/")))
+    path, record = f"{alice.teammate_id}/late.txt", b"Signed after Carol removed me.\n"
+    late = alice.forge.publish("records", {path: record})
+    check("nor can she read the new record there", no_key("records"))
+    for person in (alice, carol, alice, carol):
+        person.watcher_pass()
+    check("two more rounds of both Hubs' watchers do not change that", no_key("records"))
+
+    harness("Bob's Manager has not taken in the removal, and his forge republishes Alice's record")
+    bob.forge.adopt_records(bob.forge.fetch(alice.teammate_id, "records"))
+    built_on = bob.forge.publish("records", {f"{bob.teammate_id}/note.txt": b"Built on Alice's record.\n"})
+
+    def waiting_for():
+        """The commits that Carol's forge must ask her about before it takes Bob's records."""
+        try:
+            carol.forge.fetch(bob.teammate_id, "records")
+        except NotAuthorized as exc:
+            (refused,) = exc.args
+            assert {(v["result"], v["teammate_id"]) for v in refused} == {("needs_decision", alice.teammate_id)}
+            return [v["commit"] for v in refused]
+        return []
+
+    check("Carol's Hub says Alice's late record needs a decision, and Bob's work on top of it waits too",
+          waiting_for() == [late])
+    carol.forge.ask("accept_commits", [late])
+    head = carol.forge.fetch(bob.teammate_id, "records")
+    check("once Carol accepts that commit, she gets both", head == built_on
+          and carol.forge.read("records", head, path) == record)
+
+    alice.forge.adopt_records(alice.forge.fetch(bob.teammate_id, "records"))
+    later = alice.forge.publish("records", {f"{alice.teammate_id}/later.txt": b"And again.\n"})
+    bob.forge.adopt_records(bob.forge.fetch(alice.teammate_id, "records"))
+    bob.forge.publish("records", {})
+    check("the next record Alice signs needs its own decision", waiting_for() == [later])
 
 
 @contextlib.contextmanager
@@ -559,7 +622,7 @@ def publish_and_keep(traffic, carol, alice, bob, keep_installer):
     installer = rng.randbytes(INSTALLER_BYTES)
     release = {"name": PROJECT, "version": VERSION, "commit": release_commit,
                "files": {INSTALLER: sha256(installer)}}
-    path = f"alice/releases/{PROJECT}-{VERSION}.json"
+    path = f"{a.me}/releases/{PROJECT}-{VERSION}.json"
     a.publish("source", {f"bundles/{base}.bundle": a.bundle(base)})
     a.publish("source", {f"bundles/{simulator}.bundle": a.bundle(simulator, base)})
     a.publish("records", {path: json.dumps(release, indent=2).encode()})
@@ -584,9 +647,66 @@ def publish_and_keep(traffic, carol, alice, bob, keep_installer):
     check("every release upload reached storage encrypted",
           all(b"small-sea/group-publication/1" in k.body for k in forge_calls if k.operation == "PutObject"))
     return SimpleNamespace(
-        release=release, installer=installer if keep_installer else None, simulator=simulator,
+        release=release, base=base, installer=installer, kept_installer=keep_installer, simulator=simulator,
         commit=git(a.project, "cat-file", "commit", release_commit),
         history=text(a.project, "rev-list", "--objects", release_commit).splitlines())
+
+
+def split_copies(root, traffic, carol, alice, bob):
+    """Exercise stale offers and split copies with indistinguishable display names."""
+    expected = publish_and_keep(traffic, carol, alice, bob, keep_installer=False)
+    a, b = alice.teammate_id, bob.teammate_id
+    release = expected.release["commit"]
+    installer = "files/" + expected.release["files"][INSTALLER]
+    alice.forge.publish("source", {f"bundles/{expected.base}.bundle": None})
+
+    def fresh(name, order):
+        carol.open_forge(root / "carol" / name)
+        forge = carol.forge
+        ask = forge.ask
+        peers = {p["teammate_id"]: dict(p, name="Sam") for p in ask("session_peers")}
+        forge.ask = lambda method, *args: ([peers[t] for t in order] if method == "session_peers"
+                                           else ask(method, *args))
+        return forge
+
+    for name, order in (("alice-first", [a, b]), ("bob-first", [b, a])):
+        result = fresh(name, order).restore()
+        check(f"{name} recovers Bob's source and Alice's installer with both peers named Sam",
+              result.published_by == a and result.offered_by == {a, b}
+              and result.commit == release and result.source_from == b
+              and result.files == {INSTALLER: expected.installer} and result.files_from == {INSTALLER: a})
+
+    alice.forge.publish("source", {installer: b"wrong installer"})
+    with pytest.raises(NotTrusted) as refusal:
+        fresh("wrong", [a, b]).restore()
+    check("a wrong installer is refused", str(refusal.value) == f"{INSTALLER} does not match the release")
+    alice.forge.publish("source", {installer: None})
+    result = fresh("stale", [b, a]).restore()
+    check("a stale installer offer leaves the source intact and the installer missing",
+          result.commit == release and result.source_from == b and not result.files
+          and result.missing == [INSTALLER] and not result.unreachable)
+
+    forge = fresh("interrupted", [a, b])
+    fetch = forge.fetch
+
+    def interrupt(who, chain):
+        if who == a and chain == "source":
+            alice.storage.close()
+        return fetch(who, chain)
+
+    forge.fetch = interrupt
+    result = forge.restore()
+    check("Alice goes offline after her offer and Carol still gets Bob's source",
+          result.offered_by == {a, b} and [who for who, _ in result.unreachable] == [a]
+          and result.commit == release and result.source_from == b)
+
+    for kind in ("copies", "releases"):
+        bob.forge.publish("records", {f"{a}/{kind}/false.json": b"{}"})
+        head = forge.fetch(b, "records")
+        with pytest.raises(NotTrusted) as refusal:
+            forge.records(head, kind)
+        check(f"Carol refuses a record Bob signed under Alice's {kind}",
+              str(refusal.value) == f"{a}/{kind}/false.json was not signed by its owner")
 
 
 def pull_the_plug(root, carol, alice, bob):
@@ -600,7 +720,7 @@ def pull_the_plug(root, carol, alice, bob):
     check("Carol's new forge starts with nothing", not carol.forge.root.exists())
 
 
-def remove_alice(carol, alice):
+def remove_alice(carol, alice, bob):
     print("\nCarol removes Alice from the team")
     outcome = carol.manager.remove_teammate(TEAM, alice.teammate_id)
     check("Carol's Manager removes Alice and deletes her device's sender key",
@@ -608,32 +728,29 @@ def remove_alice(carol, alice):
           and carol.sender_key_owners() == {"carol", "bob"})
     print(f"  ??  new sender keys prepared for other devices: {len(outcome['redistribution_artifacts'])}")
     listed = {t["id"] for t in carol.manager.list_teammates(TEAM)}
-    check("Carol's Manager no longer lists Alice", listed == {carol.teammate_id, listed_id(carol, "Bob")})
-    check("known gap: Carol's Hub still lists Alice to the forge",
-          alice.teammate_id == listed_id(carol, "Alice"))
+    check("Carol's Manager no longer lists Alice", listed == {carol.teammate_id, bob.teammate_id})
+    status = {p["teammate_id"]: p["status"] for p in carol.forge.ask("session_peers")}
+    check("Carol's Hub tells the forge that Alice was removed and Bob was not",
+          status == {alice.teammate_id: "removed", bob.teammate_id: "active"})
 
 
-def listed_id(person, name):
-    """The teammate ID that the Hub's peer list gives for a name, or None."""
-    return next((p["teammate_id"] for p in person.forge.ask("session_peers") if p["name"] == name), None)
-
-
-def restore(traffic, carol, expected, alice_permissions):
+def restore(traffic, carol, expected, alice, bob):
     print("\nCarol restores 1.1")
     mark = len(traffic.calls)
     result = carol.forge.restore()
     calls = traffic.calls[mark:]
     project = carol.forge.project
     check("Carol's own storage still has Alice's release record, unchanged", result.release == expected.release)
-    check("Carol's forge finds Bob's offer without being told about him", result.offered_by == "Bob")
+    check("Carol's forge finds Bob's offer without being told about him", result.offered_by == {bob.teammate_id})
+    check("her forge can say that Alice published the release", result.published_by == alice.teammate_id)
     check("she recovers the exact release commit and its whole history",
-          result.commit == expected.release["commit"]
+          result.source_from == bob.teammate_id and result.commit == expected.release["commit"]
           and git(project, "cat-file", "commit", result.commit) == expected.commit
           and text(project, "rev-list", "--objects", result.commit).splitlines() == expected.history)
     git(project, "fsck", "--full", "--strict")
-    if expected.installer:
+    if expected.kept_installer:
         check("she recovers the exact installer",
-              result.files == {INSTALLER: expected.installer} and result.missing == [])
+              result.files_from == {INSTALLER: bob.teammate_id} and result.files == {INSTALLER: expected.installer} and result.missing == [])
     else:
         check("her forge names the missing installer and claims no copy of it",
               result.missing == [INSTALLER] and result.files == {})
@@ -643,13 +760,13 @@ def restore(traffic, carol, expected, alice_permissions):
     check("only Carol's Hub asked, and only her storage and Bob's answered",
           {k.hub for k in calls} == {"carol"} and served == {"carol", "bob"})
     check("her forge tried Alice's storage, failed and went on",
-          [name for name, _ in result.unreachable] == ["Alice"] and "alice" in {k.storage for k in calls})
+          [who for who, _ in result.unreachable] == [alice.teammate_id] and "alice" in {k.storage for k in calls})
 
     verdicts = carol.forge.ask("verify_history", carol.forge.repo("records").git_dir, result.release_commit)
     (verdict,) = [v for v in verdicts["commits"] if v["commit"] == result.release_commit]
     check("Carol's Hub still judges the commit that wrote the release authorized", verdict["result"] == "authorized")
-    check("the harness, which knows whose permission is whose, confirms Alice signed it",
-          verdict["delegation_ids"] == alice_permissions)
+    check("the harness, which knows everyone's teammate ID, confirms the Hub named Alice",
+          verdict["teammate_id"] == alice.teammate_id)
     return calls
 
 
@@ -688,12 +805,16 @@ def run_case(case):
             who_signed(people, {"bob": by_bob[carol], "alice": by_alice[carol]})
             if case == "ciphertext":
                 copied_ciphertext(traffic, carol, alice, bob)
+            elif case == "keepers":
+                split_copies(root, traffic, carol, alice, bob)
+            elif case == "late":
+                late_work(carol, alice, bob)
             else:
                 expected = publish_and_keep(traffic, carol, alice, bob, keep_installer=case != "installer")
                 pull_the_plug(root, carol, alice, bob)
                 if case == "removal":
-                    remove_alice(carol, alice)
-                calls = restore(traffic, carol, expected, by_alice[carol]["delegation_ids"])
+                    remove_alice(carol, alice, bob)
+                calls = restore(traffic, carol, expected, alice, bob)
                 report_bytes(traffic, calls)
     except BaseException:
         traceback.print_exc()

@@ -149,16 +149,40 @@ class WouldConflictError(FilesSyncError):
 
 
 class UnauthorizedHistoryError(FilesSyncError):
-    """A fetched head contains commits rejected by the Hub verifier."""
+    """A fetched head contains commits the Hub did not authorize.
+
+    waiting describes the commits when every one of them needs only the user's
+    decision, because a removed teammate signed it. Otherwise it is empty.
+    """
 
     def __init__(self, refusal):
         self.refusal = refusal
         self.refusals = refusal.refusals
+        self.waiting = []
+        if all(r["result"] == "needs_decision" for r in self.refusals):
+            self.waiting = [
+                {"commit": r["commit"], "teammate_id": r["teammate_id"],
+                 **files.describe_commit(refusal.git_dir, r["commit"])}
+                for r in self.refusals
+            ]
+            super().__init__(
+                f"{len(self.waiting)} commit(s) signed by a removed teammate need your decision. "
+                "Check for updates or merge on the Files web page to see and accept them."
+            )
+            return
         first = self.refusals[0]
         super().__init__(
             f"Fetched history refused for {len(self.refusals)} commit(s): "
             f"{first['result']}: {first.get('reason', '')}"
         )
+
+
+@contextlib.asynccontextmanager
+async def _surfacing_refusals():
+    try:
+        yield
+    except files.UnauthorizedHistoryError as exc:
+        raise UnauthorizedHistoryError(exc) from exc
 
 
 class DirtyCheckoutError(FilesSyncError):
@@ -540,6 +564,14 @@ async def commit_signer(team_name, hub_port=hub_client.DEFAULT_PORT, *, _http_cl
         )
 
 
+async def accept_commits(
+    team_name: str, commits: list[str], hub_port: int = hub_client.DEFAULT_PORT, *, _http_client=None
+) -> None:
+    """Tell the Hub that the user accepts exactly these commits by a removed teammate."""
+    async with hub_http(hub_port, _http_client) as http:
+        await get_team_session(team_name, http).accept_commits(commits)
+
+
 async def list_team_peers(
     team_name: str,
     hub_port: int = hub_client.DEFAULT_PORT,
@@ -667,7 +699,8 @@ async def _publish(scope: str, merge_hint: str, publish: Awaitable):
     publication is never retried here.
     """
     try:
-        return await publish
+        async with _surfacing_refusals():
+            return await publish
     except PublicationIntegrationRequiredError as exc:
         raise PushConflictError(scope, exc, merge_hint) from exc
     except PublicationOutcomeUnresolvedError as exc:
@@ -720,7 +753,7 @@ async def fetch_via_hub(
     """Fetch a registry and niche from a peer through the Hub without merging."""
     context = resolve_team_context(files_root, participant_hex, team_name)
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
-    async with hub_http(hub_port, _http_client) as http:
+    async with _surfacing_refusals(), hub_http(hub_port, _http_client) as http:
         session = SmallSeaSession(http, signer.session_token)
 
         # Observe signal_count BEFORE fetching. If the peer pushes again during
@@ -894,7 +927,7 @@ async def fetch_self_via_hub(
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
-    async with hub_http(hub_port, _http_client) as http:
+    async with _surfacing_refusals(), hub_http(hub_port, _http_client) as http:
         session = SmallSeaSession(http, signer.session_token)
         try:
             registry_sha = await files.fetch_self_registry(

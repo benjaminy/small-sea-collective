@@ -450,6 +450,12 @@ A participant's labels for their own devices belong in shared NoteToSelf state a
 Last-seen, reachability, and sync success are observations owned by the observing device or Hub, not team facts.
 Peer storage routing is teammate-and-berth state rather than an intrinsic property of the announcing device.
 
+### What Apps Need to Know About Teams
+Ordinary apps never interpret a team's Constitution, certificates, delegations or keys.
+They ask the Hub questions in their own terms, such as "who signed this?" or "who is on the team?", and the Hub answers with teammates and verdicts.
+An app may carry an opaque token from the Hub, such as a [Constitution basis](#constitution-bases), but never needs to look inside it.
+If an app needs a fact the Hub doesn't expose, that is a gap in the Hub's interface, not a reason to reach around it.
+
 ### App Bootstrap
 Apps may request Hub sessions, but they do not register themselves. If an app
 asks for a session before the participant or team has provisioned the relevant

@@ -159,6 +159,39 @@ def test_sync_merge_via_hub_surfaces_refusal(playground_dir, monkeypatch):
         anyio.run(sync.merge_via_hub, str(dest), PEER, "VerifyTeam", "docs", PARTICIPANT)
 
 
+def test_refusal_offers_a_decision_only_when_every_commit_needs_one(playground_dir):
+    _, _, _, _, _, sha = _setup(playground_dir)
+    git_dir = files._niche_git_dir(str(pathlib.Path(playground_dir) / "dest"), PEER_TEAM, "docs")
+    late = {"commit": sha, "result": "needs_decision", "reason": "late", "teammate_id": "ab"}
+    bad = {**late, "result": "bad_signature", "teammate_id": None}
+    asked = sync.UnauthorizedHistoryError(files.UnauthorizedHistoryError(git_dir, sha, [late]))
+    assert [(w["commit"], w["teammate_id"], w["paths"]) for w in asked.waiting] == [(sha, "ab", ["source.txt"])]
+    refused = sync.UnauthorizedHistoryError(files.UnauthorizedHistoryError(git_dir, sha, [late, bad]))
+    assert refused.waiting == []
+
+
+@pytest.mark.parametrize("operation", ["fetch_via_hub", "fetch_self_via_hub", "push_via_hub"])
+def test_sync_transfers_surface_refusals(monkeypatch, operation):
+    async def refuse(*_args, **_kwargs):
+        raise files.UnauthorizedHistoryError(None, "ab", [
+            {"commit": "ab", "result": "unsigned", "reason": "no signature", "teammate_id": None}])
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    async def _signer(*_args, **_kwargs):
+        return local_files_signer(PEER_TEAM)
+
+    monkeypatch.setattr(sync, "resolve_team_context", lambda *_: PEER_TEAM)
+    monkeypatch.setattr(sync, "commit_signer", _signer)
+    monkeypatch.setattr(sync.SmallSeaSession, "ensure_cloud_ready", nothing)
+    for step in ("fetch_registry", "fetch_self_registry", "push_niche"):
+        monkeypatch.setattr(files, step, refuse)
+    peer = [PARTICIPANT] if operation == "fetch_via_hub" else []
+    with pytest.raises(sync.UnauthorizedHistoryError, match="unsigned: no signature"):
+        anyio.run(getattr(sync, operation), "root", PEER, "VerifyTeam", "docs", *peer)
+
+
 @pytest.mark.parametrize("operation", ["fetch", "fetch_self", "publish"])
 @pytest.mark.parametrize("verdict", ["unsigned", "bad_signature", "missing_authority"])
 def test_files_transfer_refuses_unaccepted_history(playground_dir, operation, verdict):
@@ -304,3 +337,23 @@ def test_push_uses_the_signers_session(tmp_path, monkeypatch):
         sync.push_via_hub, str(tmp_path), PARTICIPANT, "VerifyTeam", "docs", _http_client=http))
 
     assert seen == [("/cloud/setup", "Bearer first-token")]
+
+
+def test_review_shows_what_a_merge_added(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), "-c", "user.name=T", "-c", "user.email=t@test", *args],
+            text=True,
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "--allow-empty", "-qm", "base")
+    git("checkout", "-qb", "side")
+    (tmp_path / "side.txt").write_text("from the side branch\n")
+    git("add", "side.txt")
+    git("commit", "-qm", "side")
+    git("checkout", "-q", "main")
+    git("merge", "--no-ff", "-qm", "merge", "side")
+    review = files.describe_commit(tmp_path / ".git", git("rev-parse", "HEAD"))
+    assert review["paths"] == ["side.txt"]
+    assert "+from the side branch" in review["patch"]

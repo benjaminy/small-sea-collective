@@ -2,10 +2,13 @@
 
 import functools
 import os
+import re
 import shutil
 import sqlite3
 
 import anyio
+import pytest
+from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_hub_sync import _open_session, _push_team_repo_via_hub, _setup_two_teammate_team
@@ -16,6 +19,7 @@ from small_sea_manager.manager import TeamManager, _CORE_APP
 
 import small_sea_manager.provisioning as Provisioning
 from ssc_files import files, sync
+from ssc_files.web import create_app
 
 
 async def _hub_signer(team_name, hub_port=11437, *, _http_client=None, tmp_dir):
@@ -46,7 +50,8 @@ async def _hub_signer(team_name, hub_port=11437, *, _http_client=None, tmp_dir):
                               session.token)
 
 
-def test_files_history_survives_teammate_removal(playground_dir, minio_server_gen, monkeypatch, tmp_path):
+@pytest.mark.parametrize("seen", [True, False])
+def test_files_history_survives_teammate_removal(seen, playground_dir, minio_server_gen, monkeypatch, tmp_path):
     env = _setup_two_teammate_team(playground_dir, minio_server_gen)
     monkeypatch.setattr(
         sync, "commit_signer",
@@ -106,8 +111,46 @@ def test_files_history_survives_teammate_removal(playground_dir, minio_server_ge
     files.add_checkout(alice_files_root, env["alice_hex"], alice_context, "docs", str(alice_checkout))
 
     # Alice removes Bob; the Hub reads Alice's Core database, so this takes effect locally at once.
-    Provisioning.remove_teammate(root, env["alice_hex"], "ProjectX", env["bob_teammate_id_hex"])
+    def peers():
+        (peer,) = anyio.run(functools.partial(sync.list_team_peers, "ProjectX", _http_client=http))
+        return peer["teammate_id"], peer["name"], peer["status"]
 
-    # Bob's earlier commit is still in the fetched history, and it stays valid.
-    anyio.run(functools.partial(sync.merge_via_hub, alice_files_root, env["alice_hex"], "ProjectX", "docs", env["bob_teammate_id_hex"], _http_client=http))
+    bob, name, status = peers()
+    assert (bob, status) == (env["bob_teammate_id_hex"], "active")
+    Provisioning.remove_teammate(root, env["alice_hex"], "ProjectX", env["bob_teammate_id_hex"])
+    assert peers() == (bob, name, "removed")
+
+    if seen:
+        # Bob's earlier commit is still in the fetched history, and it stays valid.
+        anyio.run(functools.partial(sync.merge_via_hub, alice_files_root, env["alice_hex"], "ProjectX", "docs", env["bob_teammate_id_hex"], _http_client=http))
+        assert (alice_checkout / "notes.txt").read_text() == "from bob\n"
+        return
+
+    # Otherwise Files asks Alice about them. Forgetting them stands in for not having seen them.
+    with sqlite3.connect(app.state.backend.path_local_db) as hub_db:
+        hub_db.execute("DELETE FROM known_commit")
+    web = TestClient(create_app(alice_files_root, env["alice_hex"], _http_client=http))
+    niche_url = "/teams/ProjectX/niches/docs"
+    panel = web.get(f"{niche_url}/peer_panel").text
+    assert "Merge Changes" in panel and "Check For Updates" not in panel
+    merge = lambda: web.post(f"{niche_url}/merge", data={"from_teammate_id": bob}).text
+    # The registry and the niche are separate histories, so each asks in turn.
+    for shown in ("docs.json", "notes.txt"):
+        page = merge()
+        assert "Work from a removed teammate" in page and f"<strong>{name}</strong>" in page
+        assert shown in page
+        assert not (alice_checkout / "notes.txt").exists()
+        assert f"Changes received from {name}" in page
+        if shown == "notes.txt":
+            assert "+from bob" in page
+        review = re.search(r'name="review_id" value="([^"]+)"', page)[1]
+        accept = lambda token: web.post(f"{niche_url}/accept", data={"review_id": token}).text
+        assert web.post(f"{niche_url}/accept", data={"commits": "0" * 40}).status_code == 422
+        assert "no longer current" in accept("unknown")
+        newer = re.search(r'name="review_id" value="([^"]+)"', merge())[1]
+        assert "no longer current" in accept(review)
+        review = newer
+        assert "Accepted" in accept(review)
+        assert "no longer current" in accept(review)
+    assert "Merged parked changes" in merge()
     assert (alice_checkout / "notes.txt").read_text() == "from bob\n"

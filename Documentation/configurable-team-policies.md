@@ -25,6 +25,7 @@ These are examples of future policy choices, not a promised configuration schema
 - What evidence or human recognition permits identity recovery, and whether later team enrollment requires an additional independent endorsement.
 - Who may admit a teammate or enroll a device, with which thresholds and human comparisons.
 - How a device accepts or revisits specific work from a removed author without granting that author future authority.
+  See [What happens to work a removed teammate signed?](removed-teammate-work.md)
 - Which actions may use a previously selected authority view and which require another check before acting, especially when releasing fresh encryption keys.
 
 Each extension can define the choices it supports and explain their consequences.

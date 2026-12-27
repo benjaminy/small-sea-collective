@@ -5,7 +5,10 @@
     <div style="border:1px solid #d6d3d1; border-radius:0.75rem; padding:0.75rem; min-width:15rem">
       <div style="font-weight:600; margin-bottom:0.5rem">
         {{ peer.label }}
-        {% if peer.update_status.has_unfetched_hint and not peer.update_status.ready_to_merge and not peer.update_status.already_merged %}
+        {% if peer.status == "removed" %}
+        <span class="badge badge-none">removed from team</span>
+        {% endif %}
+        {% if peer.status != "removed" and peer.update_status.has_unfetched_hint and not peer.update_status.ready_to_merge and not peer.update_status.already_merged %}
         <span title="Has changes since your last fetch (team-scoped, approximate)"
               style="color:#b45309; margin-left:0.4rem">●</span>
         {% endif %}
@@ -18,12 +21,18 @@
       <p style="color:#57534e; font-size:0.88rem; margin-bottom:0.5rem">
         Latest fetched ({{ peer.update_status.parked_sha[:8] }}) is already merged.
       </p>
-      {% elif peer.update_status.has_unfetched_hint %}
+      {% elif peer.status != "removed" and peer.update_status.has_unfetched_hint %}
       <p style="color:#92400e; font-size:0.88rem; margin-bottom:0.5rem">
         Has changes since your last fetch.
       </p>
       {% endif %}
+      {% if peer.status == "removed" %}
+      <p style="color:#57534e; font-size:0.88rem; margin-bottom:0.5rem">
+        This computer can no longer read their storage. Their work can still arrive through other teammates.
+      </p>
+      {% endif %}
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap">
+        {% if peer.status != "removed" %}
         <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/fetch"
               hx-target="#niche-detail"
               hx-swap="innerHTML">
@@ -32,6 +41,7 @@
             Check For Updates
           </button>
         </form>
+        {% endif %}
         {% if peer.update_status.ready_to_merge %}
         <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/merge"
               hx-target="#niche-detail"

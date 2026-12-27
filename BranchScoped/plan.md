@@ -272,11 +272,16 @@ The [third walkthrough](forge-availability.md) takes Alice’s storage away too.
 It asks who keeps a release available after she leaves and compares the proposed controls with Haxy, Radicle, Gitea and GitLab.
 A [local run](forge-restore-results.md) restored a release from a teammate's copy, without the Hub or encryption.
 
-**Next forge handoff.**
+**Forge restore.**
 [Restore 1.1 through the Hub with local MinIO](forge-hub-restore.md).
 Compare losing Alice’s storage with removing her from the team on Carol’s existing device.
 Leave replacement-device setup for a separate run.
-Both cases and two controls [passed on 2026-12-22](forge-hub-restore-results.md); a replacement device has not been tried.
+The [restore results](forge-hub-restore-results.md) also exposed a dependence on Carol, who invited both writers.
+
+**Next forge handoff.**
+[Can Alice and Bob keep working after Carol disappears?](forge-independent-peers.md)
+Test signed replies in both directions and a new Manager change after Carol’s device and storage go away.
+Compare losing her before and after she passes on both teammates’ Core updates.
 
 ### Original handoff
 

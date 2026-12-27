@@ -1,0 +1,32 @@
+<div style="border:1px solid #d6d3d1; border-radius:0.75rem; padding:0.75rem; margin-bottom:0.75rem">
+  <div style="font-weight:600; margin-bottom:0.5rem">Work from a removed teammate</div>
+  <p style="font-size:0.88rem; margin-bottom:0.5rem">
+    {{ review_source }}.<br>
+    This computer had not seen these commits before it learned that the person who signed them was removed from the team.
+    They may have signed the work before or after removal.
+    Review the changes below or leave them waiting.
+  </p>
+  <ul style="font-size:0.88rem; margin:0 0 0.5rem 1.25rem; max-height:16rem; overflow:auto">
+    {% for commit in waiting %}
+    <li>
+      <strong>{{ commit.signer }}</strong> · <code>{{ commit.commit[:12] }}</code> · {{ commit.subject }}
+      {% if commit.paths %}<span style="color:#78716c">({{ commit.paths | join(", ") }})</span>{% endif %}
+      <details>
+        <summary>Show changes compared with the first parent</summary>
+        <pre style="overflow:auto">{{ commit.patch or "No file changes." }}</pre>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+  <p style="font-size:0.88rem; margin-bottom:0.5rem">
+    Accepting lets these commits, and any work built on them, into your copy of the shared history.
+    It does not mean you approve of what they contain, and you can undo their changes afterwards.
+    Until you accept them, any work built on them has to wait too.
+  </p>
+  <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/accept"
+        hx-target="#niche-detail"
+        hx-swap="innerHTML">
+    <input type="hidden" name="review_id" value="{{ review_id }}">
+    <button class="btn btn-secondary" type="submit">Accept These Commits</button>
+  </form>
+</div>

@@ -17,6 +17,9 @@
   {% if sync_error %}
   <p class="notice notice-err" style="margin-bottom:0.75rem">{{ sync_error }}</p>
   {% endif %}
+  {% if waiting %}
+  {% include "fragments/waiting_commits.html" %}
+  {% endif %}
   <div class="inline-form" style="margin-bottom:0.75rem">
     <form class="inline-form"
           hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/push"

@@ -614,7 +614,7 @@ def _refusals(error):
     """The Hub's refused-commit rows from a fetch failure, unwrapping a partial fetch."""
     if isinstance(error, sync.SelfFetchPartialError):
         error = error.niche_error
-    assert isinstance(error, files.UnauthorizedHistoryError), repr(error)
+    assert isinstance(error, (files.UnauthorizedHistoryError, sync.UnauthorizedHistoryError)), repr(error)
     return error.refusals
 
 
@@ -688,7 +688,7 @@ def test_signed_capstone_refuses_bad_history(
     head_before = _git_head(git_dir)
     content_before = (env.checkout_a / "beds.txt").read_bytes()
 
-    with pytest.raises((files.UnauthorizedHistoryError, sync.SelfFetchPartialError)) as caught:
+    with pytest.raises((sync.UnauthorizedHistoryError, sync.SelfFetchPartialError)) as caught:
         anyio.run(functools.partial(sync.fetch_self_via_hub, a.files_root, alice_hex, TEAM, niche, _http_client=a.http))
     refusals = _refusals(caught.value)
     if case != "ambiguous_authority":

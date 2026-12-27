@@ -45,9 +45,21 @@ Sessions do not expire. There is no revocation endpoint yet — killing the Hub 
 and clearing its local DB is the current escape hatch.
 
 `GET /session/info` exposes the public metadata boundary for an existing session.
-It currently returns stable hex-string IDs for `participant_hex` and `berth_id`, plus friendly `team_name` and `app_name`, client, and mode.
-Hub session rows also store an opaque technical `team_id` replay-domain identifier and an opaque `app_id` internally.
-Those fields may be exposed in a future API or wrapped by an app-home helper, but apps should not infer identity from friendly names or read Manager/Core databases directly to recover IDs.
+It currently returns stable hex-string IDs for `participant_hex`, `team_id`, `teammate_id` and `berth_id`, plus friendly `team_name` and `app_name`, client, and mode.
+`teammate_id` is the participant's own ID in the team; it is null in a NoteToSelf session.
+Hub session rows also store an opaque `app_id` internally.
+That field may be exposed in a future API or wrapped by an app-home helper, but apps should not infer identity from friendly names or read Manager/Core databases directly to recover IDs.
+
+`GET /session/peers` lists the other teammates, including removed ones, so an app can still name the author of old work.
+Each has a `status` of `active`, `removed` or `disputed`, which the Manager decides.
+
+`POST /session/verify` judges every commit reachable from a head, and names the teammate who signed each authorized one.
+A commit signed by a removed teammate is still `authorized` if this Hub judged it so before it learned of the removal.
+Otherwise the result is `needs_decision`: the app asks its user, then sends the exact commit IDs they accepted to `POST /session/accept_commits`.
+The Hub refuses the entire request with 409 unless every ID is pending from verification in this session.
+Acceptance consumes those pending decisions.
+The device remembers accepted commits across restarts, but apps must verify outstanding work again after a Hub restart.
+See [What happens to work a removed teammate signed?](../../Documentation/removed-teammate-work.md)
 
 ### Bootstrap-scoped transport
 
@@ -977,6 +989,15 @@ Sightings are local to this Hub and are not synced.
 `first_seen_at` and `last_seen_at` are written through a single canonical
 helper that uses `isoformat(timespec="microseconds")` with `+00:00`, so that
 lexicographic comparison of the column matches chronological order.
+
+**`known_commit` table** — Commits that need no decision if their signer is later removed:
+
+| Column | Type | Notes |
+|---|---|---|
+| `participant_id`, `berth_id` | BLOB | Whose session asked, and for which berth |
+| `commit_id` | TEXT | The Hub judged it authorized while its signer was on the team, or the user accepted it |
+
+If this table is lost, the Hub asks again about old work by removed teammates.
 
 ## Open Questions
 

@@ -65,7 +65,7 @@ from small_sea_note_to_self.bootstrap_status import (
 )
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
 from small_sea_note_to_self.db import attached_note_to_self_connection, device_local_db_path
-from small_sea_manager.provisioning import ensure_signing_is_set_up
+from small_sea_manager.provisioning import ensure_signing_is_set_up, list_teammates
 from cod_sync.work_context import (
     FRAMEWORK_PURPOSES, WorkContextError, context_from_commit_bytes, purpose_app,
 )
@@ -311,7 +311,7 @@ class SmallSeaBackend:
     small-sea-manager package (provisioning.py).
     """
 
-    hub_schema_version: int = 55
+    hub_schema_version: int = 56
 
     def __init__(self, root_dir, auto_approve_sessions: bool = False,
                  sandbox_mode: bool = False, log_level: str = "INFO",
@@ -335,6 +335,8 @@ class SmallSeaBackend:
         console_level = getattr(logging, log_level.upper(), logging.INFO)
         self.logger = setup_logging(log_file=log_path, console_level=console_level)
         self._initialize_small_sea_db()
+        # After a restart the app must verify again before asking for acceptance.
+        self.pending_commits: dict[bytes, set[str]] = {}
         #: The last index this Hub read for each indexed berth it writes,
         #: keyed by allocation, account and location, so a replaced
         #: allocation never sees the old one's entries.
@@ -472,6 +474,15 @@ class SmallSeaBackend:
                 cursor.execute(schema[start:schema.index(";", start) + 1])
                 user_version = 55
                 print("Hub DB migrated to v55.")
+
+            if user_version == 55:
+                schema = (
+                    pathlib.Path(__file__).parent / "sql" / "hub_local_schema.sql"
+                ).read_text()
+                start = schema.index("CREATE TABLE IF NOT EXISTS known_commit (")
+                cursor.execute(schema[start:schema.index(";", start) + 1])
+                user_version = 56
+                print("Hub DB migrated to v56.")
 
             cursor.execute(
                 f"PRAGMA user_version = {SmallSeaBackend.hub_schema_version}"
@@ -1193,6 +1204,34 @@ class SmallSeaBackend:
             raise WorkContextError("work context does not match session")
         return sign_git_commit(payload, self.signing_key(session_hex))
 
+    # ---- Commits this device knows ----
+    # If a teammate is later removed, these are the commits of theirs that need
+    # no decision: the Hub judged each one authorized while they were on the
+    # team, or its user accepted it since.
+
+    def remember_commits(self, ss_session, commit_ids):
+        conn = sqlite3.connect(self.path_local_db)
+        try:
+            with conn:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO known_commit (participant_id, berth_id, commit_id) "
+                    "VALUES (?, ?, ?)",
+                    [(ss_session.participant_id, ss_session.berth_id, c) for c in commit_ids],
+                )
+        finally:
+            conn.close()
+
+    def knows_commit(self, ss_session, commit_id):
+        conn = sqlite3.connect(self.path_local_db)
+        try:
+            return conn.execute(
+                "SELECT 1 FROM known_commit "
+                "WHERE participant_id = ? AND berth_id = ? AND commit_id = ?",
+                (ss_session.participant_id, ss_session.berth_id, commit_id),
+            ).fetchone() is not None
+        finally:
+            conn.close()
+
     @staticmethod
     def session_allows_purpose(ss_session, purpose):
         framework_purpose = "note-to-self" if ss_session.team_name == "NoteToSelf" else "core"
@@ -1784,6 +1823,8 @@ class SmallSeaBackend:
     def list_peers(self, session_hex):
         """Return peer details visible to the current team session.
 
+        Removed teammates stay in the list so an app can still name the author of
+        old work. `status` is the Manager's: active, removed, or disputed.
         Prefers the team DB's teammate.display_name when present. Falls back to
         accepted invitation labels for older team DBs.
         """
@@ -1816,6 +1857,13 @@ class SmallSeaBackend:
         finally:
             conn.close()
 
+        statuses = {
+            teammate["id"]: teammate["status"]
+            for teammate in list_teammates(
+                self.root_dir, ss_session.participant_id.hex(), ss_session.team_name,
+                include_removed=True,
+            )
+        }
         names_by_teammate = {}
         for teammate_id, invitee_label in name_rows:
             if teammate_id is None or not invitee_label:
@@ -1830,6 +1878,7 @@ class SmallSeaBackend:
                 {
                     "teammate_id": teammate_id_hex,
                     "name": display_name or names_by_teammate.get(teammate_id_hex),
+                    "status": statuses[teammate_id_hex],
                 }
             )
         return result

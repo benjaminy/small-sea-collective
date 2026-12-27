@@ -248,11 +248,15 @@ class SmallSeaSession:
         return self._token
 
     async def verify_history(self, git_dir, head: str) -> dict:
-        """Ask the Hub to judge every commit reachable from head."""
+        """Ask the Hub to judge every commit reachable from head, and name who signed each authorized one."""
         result = await self._post("/session/verify", {"git_dir": str(git_dir), "head": head})
         token = result["view_identifier"]
         result["view_identifier"] = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
         return result
+
+    async def accept_commits(self, commits: list[str]) -> None:
+        """Record that the user accepted exactly these `needs_decision` commits."""
+        await self._post("/session/accept_commits", {"commits": commits})
 
     async def ensure_cloud_ready(self) -> None:
         """Create and publish the cloud bucket for this session (S3 only).
@@ -291,7 +295,7 @@ class SmallSeaSession:
         return result["distribution_payload"]
 
     async def session_info(self) -> dict:
-        """Return metadata for this session: participant_hex, team_name, app_name, berth_id, client."""
+        """Return metadata for this session, such as team_name, berth_id and the user's own teammate_id."""
         return await self._get("/session/info")
 
     async def signing_public_key(self) -> str:
@@ -304,7 +308,7 @@ class SmallSeaSession:
         return base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
 
     async def session_peers(self) -> list[dict]:
-        """Return peers visible to this session, with best-effort labels."""
+        """Return the other teammates, with best-effort labels. Removed ones have status "removed"."""
         result = await self._get("/session/peers")
         return result.get("peers", [])
 

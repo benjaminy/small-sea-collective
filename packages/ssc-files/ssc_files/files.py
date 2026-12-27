@@ -87,7 +87,8 @@ class MergeWouldConflictError(RuntimeError):
 class UnauthorizedHistoryError(RuntimeError):
     """Raised when fetched history contains commits the Hub did not authorize."""
 
-    def __init__(self, sha, refusals):
+    def __init__(self, git_dir, sha, refusals):
+        self.git_dir = git_dir
         self.sha = sha
         self.refusals = refusals
         super().__init__(f"Fetched history at {sha} contains unauthorized commits")
@@ -894,8 +895,21 @@ async def _authorize_history(git_dir, ref, signer):
     result = await signer.verify(git_dir, sha)
     refusals = [entry for entry in result["commits"] if entry["result"] != "authorized"]
     if refusals:
-        raise UnauthorizedHistoryError(sha, refusals)
+        raise UnauthorizedHistoryError(git_dir, sha, refusals)
     return sha
+
+
+def describe_commit(git_dir, sha):
+    """Show the change from the first parent, including a merge's resolution."""
+    prefix = ["--git-dir", str(git_dir)]
+    subject = gitCmdBinary(prefix + ["show", "-s", "--format=%s", sha]).stdout
+    diff = prefix + ["diff-tree", "--no-commit-id", "--root", "--diff-merges=first-parent",
+                     "--no-ext-diff", "--no-textconv", "-r"]
+    paths = gitCmdBinary(diff + ["--name-only", "-z", sha])
+    patch = gitCmdBinary(diff + ["-p", "--no-color", sha]).stdout
+    return {"subject": subject.decode("utf-8", "replace").strip(),
+            "paths": _nul_fields(paths),
+            "patch": patch.decode("utf-8", "replace")}
 
 
 # ---------------------------------------------------------------------------

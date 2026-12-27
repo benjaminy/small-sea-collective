@@ -6,7 +6,7 @@ import functools
 import os
 import sys
 from contextlib import asynccontextmanager
-from typing import Optional, Union
+from typing import Annotated, Optional, Union
 
 import pathlib
 
@@ -990,13 +990,18 @@ async def session_info(session_hex: str = Depends(_require_session)):
 
     Allows apps to discover their berth_id and team context from a session
     token, without reading the SmallSeaCollectiveCore SQLite database directly.
+    `teammate_id` is this participant's own ID in the team, or null for NoteToSelf.
     """
-    ss_session = app.state.backend._lookup_session(session_hex)
+    backend = app.state.backend
+    ss_session = backend._lookup_session(session_hex)
+    teammate_id = (None if ss_session.team_name == "NoteToSelf"
+                   else backend._self_teammate_id_for_session(ss_session))
     return {
         "session_id": ss_session.id.hex(),
         "participant_hex": ss_session.participant_id.hex(),
         "team_name": ss_session.team_name,
         "team_id": ss_session.team_id.hex(),
+        "teammate_id": teammate_id.hex() if teammate_id else None,
         "app_name": ss_session.app_name,
         "berth_id": ss_session.berth_id.hex(),
         "client": ss_session.client,
@@ -1046,6 +1051,10 @@ class SignCommitReq(pydantic.BaseModel):
 class VerifyHistoryReq(pydantic.BaseModel):
     git_dir: str
     head: str
+
+
+class AcceptCommitsReq(pydantic.BaseModel):
+    commits: list[Annotated[str, pydantic.Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]]
 
 
 def _allowed_app_directory(path: str, root_dir: pathlib.Path) -> pathlib.Path:
@@ -1103,6 +1112,15 @@ async def session_sign(req: SignCommitReq, session_hex: str = Depends(_require_s
 
 @app.post("/session/verify")
 async def session_verify(req: VerifyHistoryReq, session_hex: str = Depends(_require_session)):
+    """Judge every commit reachable from a head, and name who signed each authorized one.
+
+    `teammate_id` is the teammate whose device vouched for the signing key. It is null
+    when the commit is refused, or when more than one teammate vouched for the key.
+
+    `needs_decision` means that a removed teammate signed the commit and this Hub had not
+    seen it before it learned of the removal. The app asks its user, then reports what
+    they accepted to /session/accept_commits.
+    """
     backend = app.state.backend
     session = backend._lookup_session(session_hex)
     git_dir = _allowed_app_directory(req.git_dir, backend.root_dir)
@@ -1115,9 +1133,10 @@ async def session_verify(req: VerifyHistoryReq, session_hex: str = Depends(_requ
     repo = Repo(git_dir)
     try:
         # Removing a teammate stops their future commits, not the ones they made
-        # before. Git order cannot show which side of the removal a commit falls on,
-        # so a key whose delegation the current view lacks gets a second look under
-        # the same records with removals ignored.
+        # before. A key whose delegation the current view lacks gets a second look
+        # under the same records with removals ignored. Git order cannot show which
+        # side of the removal a commit falls on, so a commit that passes only the
+        # second look must be one this Hub already knows.
         history_view = Provisioning.load_transitional_authority_view(
             backend.root_dir, session.participant_id.hex(), session.team_name,
             ignore_removals=True,
@@ -1126,7 +1145,7 @@ async def session_verify(req: VerifyHistoryReq, session_hex: str = Depends(_requ
         evidence_by_commit = SshCommitVerifier(keys).signature_evidence(repo, req.head)
     except VerificationUnavailableError:
         raise HTTPException(status_code=400, detail={"code": "invalid_repository"})
-    commits = []
+    commits, seen = [], []
     for commit, evidence in evidence_by_commit.items():
         try:
             context = context_from_commit(repo, commit)
@@ -1134,22 +1153,54 @@ async def session_verify(req: VerifyHistoryReq, session_hex: str = Depends(_requ
             context = None
         decision = evaluate(view, context, evidence, team_id=session.team_id,
                             berth_id=session.berth_id, purpose=context.purpose if context else "")
-        if decision.result is AuthorityResult.MISSING_AUTHORITY:
-            past = evaluate(history_view, context, evidence, team_id=session.team_id,
-                            berth_id=session.berth_id, purpose=context.purpose if context else "")
-            if past.result is AuthorityResult.AUTHORIZED:
-                decision = AuthorityDecision(past.result, view.identifier, past.reason,
-                                             past.delegation_ids)
+        past = evaluate(history_view, context, evidence, team_id=session.team_id,
+                        berth_id=session.berth_id, purpose=context.purpose if context else "")
+        by_removed = (decision.result is AuthorityResult.MISSING_AUTHORITY
+                      and past.result is AuthorityResult.AUTHORIZED)
+        if by_removed:
+            decision = AuthorityDecision(past.result, view.identifier, past.reason,
+                                         past.delegation_ids)
         # A context is trustworthy only once its signature and delegation check out.
         if (decision.result is AuthorityResult.AUTHORIZED
                 and not backend.session_allows_purpose(session, context.purpose)):
             decision = AuthorityDecision(AuthorityResult.WRONG_SCOPE, view.identifier,
                                          "work purpose belongs to another app")
-        commits.append({"commit": commit, "result": decision.result.value,
-                        "reason": decision.reason,
-                        "delegation_ids": [record_id.hex() for record_id in decision.delegation_ids]})
+        # Ignoring removals here keeps a teammate from claiming a removed teammate's work
+        # by vouching for the same key.
+        signers = {d.delegator_teammate_id for d in history_view.delegations
+                   if d.record_id in past.delegation_ids}
+        authorized = decision.result is AuthorityResult.AUTHORIZED
+        named = authorized and len(signers) == 1
+        result, reason = decision.result.value, decision.reason
+        if authorized and not by_removed:
+            seen.append(commit)
+        elif authorized and not backend.knows_commit(session, commit):
+            result = "needs_decision"
+            reason = "signed by a removed teammate, and not seen here before the removal"
+        commits.append({"commit": commit, "result": result, "reason": reason,
+                        "teammate_id": signers.pop().hex() if named else None})
+    backend.remember_commits(session, seen)
+    pending = backend.pending_commits.setdefault(session.id, set())
+    for row in commits:
+        if row["result"] == "needs_decision":
+            pending.add(row["commit"])
+        else:
+            pending.discard(row["commit"])
     return {"view_identifier": base64.urlsafe_b64encode(view.identifier).decode("ascii").rstrip("="),
             "commits": commits}
+
+
+@app.post("/session/accept_commits")
+async def session_accept_commits(req: AcceptCommitsReq, session_hex: str = Depends(_require_session)):
+    """Record that this session's user accepted exactly these commits by a removed teammate."""
+    backend = app.state.backend
+    session = backend._lookup_session(session_hex)
+    pending = backend.pending_commits.get(session.id, set())
+    if not req.commits or not pending.issuperset(req.commits):
+        raise HTTPException(status_code=409, detail="Verify these commits again before accepting them.")
+    backend.remember_commits(session, req.commits)
+    pending.difference_update(req.commits)
+    return {"ok": True}
 
 
 @app.get("/session/peers")
@@ -1168,6 +1219,7 @@ async def session_peers(session_hex: str = Depends(_require_session)):
                 "teammate_id": teammate_id_hex,
                 "name": name,
                 "label": name or f"Teammate {teammate_id_hex[:8]}...",
+                "status": peer["status"],
                 "signal_count": peer_counts.get((berth_id_hex, teammate_id_hex), 0),
             }
         )

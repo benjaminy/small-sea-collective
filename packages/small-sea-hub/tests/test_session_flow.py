@@ -198,6 +198,7 @@ def test_session_info(playground_dir):
     assert info["participant_hex"] == alice_hex
     assert info["team_name"] == "ProjectX"
     assert len(info["team_id"]) == 32
+    assert info["teammate_id"] == Provisioning._team_row(playground_dir, alice_hex, "ProjectX")[1].hex()
     assert info["app_name"] == "SmallSeaCollectiveCore"
     assert len(info["berth_id"]) == 32  # 16 bytes hex
     assert info["client"] == "Smoke Tests"
@@ -358,6 +359,7 @@ def test_session_info_via_client(playground_dir):
 
     assert info["participant_hex"] == alice_hex
     assert info["team_name"] == "NoteToSelf"
+    assert info["teammate_id"] is None
     assert len(info["berth_id"]) == 32
     assert info["mode"] == "passthrough"
 
@@ -407,6 +409,7 @@ def test_session_peers(playground_dir):
     assert peers[0]["teammate_id"] == bob_teammate_id.hex()
     assert peers[0]["name"] == "Bob"
     assert peers[0]["label"] == "Bob"
+    assert peers[0]["status"] == "active"
 
 
 def test_list_confirmed_sessions_via_note_to_self(playground_dir):

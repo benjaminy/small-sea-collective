@@ -65,3 +65,10 @@ CREATE TABLE IF NOT EXISTS granted_app (
     first_granted_at TEXT NOT NULL,
     PRIMARY KEY(participant_id, team_name, app_name)
 );
+
+CREATE TABLE IF NOT EXISTS known_commit (
+    participant_id BLOB NOT NULL,
+    berth_id BLOB NOT NULL,
+    commit_id TEXT NOT NULL,
+    PRIMARY KEY(participant_id, berth_id, commit_id)
+);

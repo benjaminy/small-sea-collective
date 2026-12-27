@@ -121,6 +121,7 @@ Change position because of a better argument, not because of who made it or when
 - **Manager Owns Management Decisions**: The Manager decides account registration, credential connect/replace/disconnect, storage allocation, app registration and activation, and membership.
    The Hub may read the `{Team}/SmallSeaCollectiveCore` berth databases directly for its framework responsibilities, and may write only the narrow set of execution results enumerated in [the Hub spec](packages/small-sea-hub/spec.md).
    All other apps must retrieve session and identity information via the Hub's API (`GET /session/info`), and open no Core database.
+- **Apps Ask, the Hub Answers**: Ordinary apps never interpret a team's Constitution, certificates, delegations or keys; if an app needs a fact about its team that the Hub doesn't expose, extend the Hub's interface ([details](architecture.md#what-apps-need-to-know-about-teams)).
 - **Local tests by default; real services on purpose.**
    Micro tests and the default runs of experiments use only local services, such as MinIO and a local ntfy, so they are fast, repeatable, and need no accounts.
    Behavior that only a real provider can show (its limits, its quirks, and whether our assumptions about it hold) needs runs against that provider.
