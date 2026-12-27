@@ -385,47 +385,40 @@ class Repo:
         )
         return result.returncode == 0
 
+    def reachable_commits(self, rev: str) -> List[str]:
+        """Return rev's commit and every commit it reaches, as signature_report walks them."""
+        return self._run_on_original_history(["rev-list", rev]).stdout.split()
+
     def signature_report(
-        self, rev: str, allowed_signers_file: Union[str, pathlib.Path]
+        self,
+        rev: str,
+        allowed_signers_file: Union[str, pathlib.Path],
+        only: Optional[List[str]] = None,
     ) -> tuple:
         """Report the signature verdict for rev and every commit it reaches.
 
+        With `only`, report on those commit IDs instead, without their ancestors.
         Returns (rows, diagnostics). Inspect original objects and require a
         complete history. Git exits 0 even for rejected signatures, so retain
         diagnostics as well as the status characters.
         """
-        if self._run(["rev-parse", "--is-shallow-repository"]).stdout.strip() == "true":
-            raise RepoError("signature verification requires a non-shallow repository")
         pathlib.Path(allowed_signers_file).read_bytes()
-        # A graft file (.git/info/grafts, or GIT_GRAFT_FILE in the caller's
-        # environment) rewrites parent links and could hide an ancestor from
-        # this traversal, so force it off.
-        env = dict(self.env) if self.env is not None else dict(os.environ)
-        env["GIT_GRAFT_FILE"] = os.devnull
-        try:
-            result = _gitCmd(
-                self._base_args()
-                + [
-                    "--no-replace-objects",
-                    "-c",
-                    "gpg.format=ssh",
-                    "-c",
-                    f"gpg.ssh.allowedSignersFile={allowed_signers_file}",
-                    # Setting GIT_GRAFT_FILE above makes Git print its graft
-                    # deprecation hint on every call, not just grafted ones;
-                    # silence that expected hint so real diagnostics still
-                    # surface in stderr.
-                    "-c",
-                    "advice.graftFileDeprecated=false",
-                    "log",
-                    "--no-show-signature",
-                    "--format=%H%x09%G?%x09%GF",
-                    rev,
-                ],
-                env=env,
-            )
-        except GitCmdFailed as exc:
-            raise RepoError(str(exc), cause=exc) from exc
+        which = [rev] if only is None else ["--no-walk=unsorted", "--stdin"]
+        result = self._run_on_original_history(
+            [
+                "log",
+                "--no-show-signature",
+                "--format=%H%x09%G?%x09%GF",
+            ]
+            + which,
+            config=[
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                f"gpg.ssh.allowedSignersFile={allowed_signers_file}",
+            ],
+            input=None if only is None else "\n".join(only) + "\n",
+        )
         rows = []
         for line in result.stdout.splitlines():
             if not line.strip():
@@ -434,6 +427,35 @@ class Repo:
             status, _, fingerprint = rest.partition("\t")
             rows.append(SignatureRow(commit, status, fingerprint))
         return rows, result.stderr
+
+    def _run_on_original_history(self, args: List[str], config=(), input=None):
+        """Run a history-reading command that nothing local can hide a commit from."""
+        if self._run(["rev-parse", "--is-shallow-repository"]).stdout.strip() == "true":
+            raise RepoError("signature verification requires a non-shallow repository")
+        # A graft file (.git/info/grafts, or GIT_GRAFT_FILE in the caller's
+        # environment) rewrites parent links and could hide an ancestor from
+        # this traversal, so force it off.
+        env = dict(self.env) if self.env is not None else dict(os.environ)
+        env["GIT_GRAFT_FILE"] = os.devnull
+        try:
+            return _gitCmd(
+                self._base_args()
+                + [
+                    "--no-replace-objects",
+                    *config,
+                    # Setting GIT_GRAFT_FILE above makes Git print its graft
+                    # deprecation hint on every call, not just grafted ones;
+                    # silence that expected hint so real diagnostics still
+                    # surface in stderr.
+                    "-c",
+                    "advice.graftFileDeprecated=false",
+                    *args,
+                ],
+                env=env,
+                input=input,
+            )
+        except GitCmdFailed as exc:
+            raise RepoError(str(exc), cause=exc) from exc
 
     def log(self, limit: int = 10) -> List[Dict[str, str]]:
         """Return up to limit log entries as list of dicts with 'sha' and 'message'."""

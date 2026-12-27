@@ -2,9 +2,14 @@
 
 import base64
 import binascii
+import collections
 import functools
+import hashlib
+import json
+import math
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated, Optional, Union
 
@@ -17,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from small_sea_manager import admission_events as AdmissionEvents
 import small_sea_manager.provisioning as Provisioning
+from small_sea_hub.adapters.ntfy import SmallSeaNtfyAdapter
 from small_sea_hub.backend import (
     SmallSeaBackendExn,
     NoteToSelfPlaintextWriteExn,
@@ -25,12 +31,14 @@ from small_sea_hub.backend import (
     SmallSeaNotFoundExn,
     SmallSeaSessionNotFoundExn,
     SigningPurposeNotAllowedError,
+    PUSH_TITLE,
 )
 from small_sea_manager.provisioning import SigningSetupRefusedError
 from small_sea_manager.berth_authority import MissingAuthorityAnchor
 from small_sea_manager.berth_authority import AuthorityDecision, AuthorityResult, evaluate
-from cod_sync.repo import Repo
-from cod_sync.verify import SshCommitVerifier, VerificationUnavailableError
+from cod_sync.repo import Repo, RepoError
+from cod_sync.verify import (
+    ACCEPTED_STATUS, SignatureEvidence, SignatureEvidenceKind, SshCommitVerifier, VerificationUnavailableError)
 from cod_sync.work_context import WorkContextError, context_from_commit
 from small_sea_hub.cloud_errors import CloudStorageRequiredExn
 from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
@@ -39,7 +47,10 @@ from small_sea_hub.config import Settings
 
 _templates = Jinja2Templates(directory=str(pathlib.Path(__file__).parent / "templates"))
 
-PEER_WATCHER_INTERVAL = 60  # seconds between poll rounds
+PEER_WATCHER_INTERVAL = 60  # seconds between poll rounds; 0 never polls
+NTFY_RECONNECT_DELAY = 5  # seconds
+# Seconds to wait before each retry of a push that could not be counted or announced.
+PUSH_RETRY_DELAYS = (1, 2, 5, 15, 30, 60)
 
 
 async def _in_thread(func, *args, **kwargs):
@@ -62,6 +73,12 @@ def _pulse_berth_event(app: FastAPI, berth_id_hex: str):
     events[berth_id_hex] = anyio.Event()
     if old_event:
         old_event.set()
+
+
+def _pulse_all_berths(app: FastAPI):
+    """Have every waiter work out whether anything it reports has changed."""
+    for berth_id_hex in list(getattr(app.state, "peer_signal_events", None) or ()):
+        _pulse_berth_event(app, berth_id_hex)
 
 
 def _refresh_session_peers(app: FastAPI, session_hex: str):
@@ -121,10 +138,27 @@ def _refresh_session_peers(app: FastAPI, session_hex: str):
         _pulse_berth_event(app, berth_id_hex)
 
 
+def _sender_already_told(app: FastAPI, ss_session, moved: dict) -> bool:
+    """Whether the teammate's own ntfy messages for these new counts reached this person's topics.
+
+    moved maps berth_id_hex to its new count. Counts don't name their sender, so
+    two teammates reaching the same count on one berth can hide one alert.
+    """
+    try:
+        adapter = app.state.backend._make_notification_adapter(ss_session)
+    except SmallSeaNotFoundExn:
+        return False
+    if not isinstance(adapter, SmallSeaNtfyAdapter):
+        return False
+    heard = getattr(app.state, "heard_pushes", {})
+    return all(count in heard.get((adapter.base_url, berth), ()) for berth, count in moved.items())
+
+
 async def _send_peer_notification(app: FastAPI, session_hex: str, berth_id_hex: str, logger):
     """Fire a push notification when a peer's signal count increases.
 
-    Silently skips if no notification service is configured for the session.
+    The sender may use a different server. Send plain text through the
+    recipient's service so this alert never starts another watcher pass.
     Errors are logged as warnings and do not affect watcher operation.
     """
     from small_sea_hub.backend import SmallSeaNotFoundExn as _NotFound
@@ -132,7 +166,7 @@ async def _send_peer_notification(app: FastAPI, session_hex: str, berth_id_hex: 
         ok, _, err = await _in_thread(
             app.state.backend.send_notification,
             session_hex,
-            "A teammate has pushed new data",
+            PUSH_TITLE,
             title="Small Sea",
         )
         if not ok:
@@ -442,30 +476,28 @@ async def _refresh_local_runtime_signal(app: FastAPI, session_hex: str):
         session_info["own_core_signal_etag"] = etag
 
 
-async def _refresh_note_to_self_self_signal(app: FastAPI, session_hex: str):
-    session_info = app.state.watched_sessions.get(session_hex)
-    if session_info is None or not session_info.get("watch_self_only"):
-        return
+def _own_count_key(ss_session):
+    """Two participants on one Hub can share a team's berth, so the berth alone is not enough."""
+    return ss_session.participant_id.hex(), ss_session.berth_id.hex()
 
-    signals, etag = await _in_thread(app.state.backend.get_local_signal, session_hex)
-    if signals is None or etag is None:
-        return
-    if etag == session_info.get("self_signal_etag"):
-        return
 
-    berth_id_hex = session_info["berth_id_hex"]
-    current_count = int(signals.get(berth_id_hex, 0))
-    previous_count = int(session_info.get("self_signal_count", 0))
-    app.state.self_signal_counts[berth_id_hex] = current_count
-    session_info["self_signal_etag"] = etag
-    session_info["self_signal_count"] = current_count
-
-    ignored_count = session_info.get("ignore_self_signal_count")
-    if ignored_count is not None and current_count >= ignored_count:
-        session_info["ignore_self_signal_count"] = None
+async def _refresh_own_count(app: FastAPI, session_hex: str, already_read: set):
+    """Learn how often this participant's devices have uploaded to the session's berth."""
+    ss_session = app.state.backend._lookup_session(session_hex)
+    key = _own_count_key(ss_session)
+    if key in already_read:
         return
-    if current_count > previous_count:
-        _pulse_berth_event(app, berth_id_hex)
+    already_read.add(key)
+    try:
+        signals, _etag = await _in_thread(app.state.backend.get_local_signal, session_hex)
+    except CloudStorageRequiredExn:
+        return  # nobody can have uploaded yet
+    if signals is None:
+        return
+    count = int(signals.get(key[1], 0))
+    if count > app.state.own_counts.get(key, 0):  # a lower one is an old copy of the file
+        app.state.own_counts[key] = count
+        _pulse_berth_event(app, key[1])
 
 
 async def _watcher_pass(app: FastAPI):
@@ -474,7 +506,7 @@ async def _watcher_pass(app: FastAPI):
     Called from both the polling loop (_peer_watcher_loop) and the ntfy push
     listener (_ntfy_listener_loop) so that a push event triggers an immediate
     signal check without waiting for the next poll interval.
-    Callers hold app.state.watcher_lock so that two passes never interleave.
+    Those callers go through _run_watcher_pass, so that two passes never interleave.
 
     Calls that reach cloud storage or a notification service run in worker
     threads, so a slow or unreachable service does not stall other requests.
@@ -482,6 +514,7 @@ async def _watcher_pass(app: FastAPI):
     """
     logger = app.state.logger
 
+    own_counts_read: set = set()
     # Refresh peer lists for all active sessions before polling signals.
     # One session's failure must not stop the others, so each gets its own
     # handler, like each peer below.
@@ -493,7 +526,7 @@ async def _watcher_pass(app: FastAPI):
                 if berth_id_hex:
                     _pulse_berth_event(app, berth_id_hex)
             await _refresh_local_runtime_signal(app, session_hex)
-            await _refresh_note_to_self_self_signal(app, session_hex)
+            await _refresh_own_count(app, session_hex, own_counts_read)
         except SmallSeaSessionNotFoundExn:
             _forget_session(app, session_hex)
             logger.info(f"Removed expired session {session_hex[:8]} from watcher")
@@ -501,10 +534,8 @@ async def _watcher_pass(app: FastAPI):
             logger.warning(f"Watcher error for session {session_hex[:8]}: {exc}")
 
     peers = getattr(app.state, "watched_peers", {})
-    # Track which berths have already received a push notification this round
-    # so we send at most one notification per berth regardless of how many
-    # sessions or peers triggered the change.
-    notified_berths: set = set()
+    # Each participant chooses a notification service, even on a shared Hub.
+    notified = set()
     for key, state in list(peers.items()):
         session_hex, teammate_id_hex = key
         berth_id_hex = state.get("berth_id_hex")
@@ -535,6 +566,8 @@ async def _watcher_pass(app: FastAPI):
                 continue
 
             changed = False
+            moved = {}
+            first_look = state.get("etag") is None  # these pushes may be old
             if etag != state.get("etag"):
                 prev = state.get("signals", {})
                 for bid, count in signals.items():
@@ -547,6 +580,7 @@ async def _watcher_pass(app: FastAPI):
                         if count > app.state.peer_counts.get(peer_key, 0):
                             app.state.peer_counts[peer_key] = count
                         changed = True
+                        moved[bid] = count
                         logger.info(
                             f"Peer {teammate_id_hex[:8]} berth {bid[:8]}: count={count}"
                         )
@@ -570,15 +604,23 @@ async def _watcher_pass(app: FastAPI):
 
             if changed and berth_id_hex:
                 _pulse_berth_event(app, berth_id_hex)
-                if berth_id_hex not in notified_berths:
-                    notified_berths.add(berth_id_hex)
+                ss_session = app.state.backend._lookup_session(session_hex)
+                recipient = _own_count_key(ss_session)
+                if not (first_look or recipient in notified or _sender_already_told(app, ss_session, moved)):
+                    notified.add(recipient)
                     await _send_peer_notification(app, session_hex, berth_id_hex, logger)
 
-        except SmallSeaNotFoundExn:
+        except SmallSeaSessionNotFoundExn:
             _forget_session(app, session_hex)
             logger.info(f"Removed expired session {session_hex[:8]} from watcher")
+        except SmallSeaNotFoundExn:
+            pass  # we have yet to learn where this teammate stores the berth
         except Exception as exc:
             logger.warning(f"Peer watcher error for {teammate_id_hex[:8]}: {exc}")
+
+    # The pass may have received keys, and the Manager may have changed the
+    # team meanwhile.
+    _pulse_all_berths(app)
 
 
 def _forget_session(app: FastAPI, session_hex: str):
@@ -589,6 +631,82 @@ def _forget_session(app: FastAPI, session_hex: str):
         app.state.watched_peers.pop(k, None)
 
 
+async def _run_watcher_pass(app: FastAPI):
+    """Return once a watcher pass that began after this call has finished.
+
+    Passes run one at a time, and callers waiting for the next one share it.
+    """
+    started_before = app.state.watcher_passes_started
+    async with app.state.watcher_lock:
+        if app.state.watcher_passes_started == started_before:
+            app.state.watcher_passes_started += 1
+            await _watcher_pass(app)
+    # A pass can deliver sender keys, which announces a push to Core.
+    _retry_announcements(app)
+
+
+def _retry_announcements(app: FastAPI):
+    """Start retrying counts this Hub could not raise and push messages ntfy did not accept, if there are any."""
+    task_group = getattr(app.state, "task_group", None)
+    if task_group is None:
+        return  # the lifespan is not running (e.g. tests that skip it)
+    backend = app.state.backend
+    if (backend.unraised_counts or backend.unsent_pushes) and not app.state.retrying_pushes:
+        app.state.retrying_pushes = True
+        task_group.start_soon(_push_retry_loop, app)
+
+
+async def _push_retry_loop(app: FastAPI):
+    """Retry until every push is announced or the delays run out.
+
+    Giving up on a message is safe when the ntfy server itself is down: teammates'
+    Hubs lose their connections too, and check for changes when they reconnect.
+    An unraised count is kept, and the next watcher pass starts this again,
+    because until it rises no Hub can tell that anything was uploaded.
+    """
+    backend = app.state.backend
+    unsent = backend.unsent_pushes
+    try:
+        for delay in PUSH_RETRY_DELAYS:
+            await anyio.sleep(delay)
+            for ss_session, session_hex in list(backend.unraised_counts.values()):
+                try:
+                    count = await _in_thread(backend._bump_berth_signal, ss_session, session_hex)
+                except Exception as exc:
+                    app.state.logger.warning(f"could not raise a push count, will retry: {exc}")
+                    continue
+                if count is not None:
+                    _own_push_counted(app, ss_session, count)
+            for destination, push in list(unsent.items()):
+                adapter, message = push
+                ok, _, _err = await _in_thread(adapter.publish, message, title=PUSH_TITLE)
+                if ok and unsent.get(destination) is push:
+                    del unsent[destination]
+            if not (backend.unraised_counts or unsent):
+                return
+        if unsent:
+            app.state.logger.warning(f"gave up on {len(unsent)} ntfy push messages")
+            unsent.clear()
+    finally:
+        app.state.retrying_pushes = False
+
+
+def _own_push_counted(app: FastAPI, ss_session, count: int):
+    """Tell this Hub's other sessions on the berth, such as a second browser tab, of an upload from here."""
+    if hasattr(app.state, "own_counts"):
+        app.state.own_counts[_own_count_key(ss_session)] = count
+        _pulse_berth_event(app, ss_session.berth_id.hex())
+
+
+def _is_push(event: dict) -> bool:
+    """Whether an ntfy event says that someone pushed, rather than being text for a person."""
+    try:
+        body = json.loads(event.get("message", ""))
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("event") == "push"
+
+
 async def _peer_watcher_loop(app: FastAPI):
     """Background task: poll registered peers' signal files for changes.
 
@@ -597,42 +715,49 @@ async def _peer_watcher_loop(app: FastAPI):
     New peers cause an immediate event pulse so any waiting long-pollers wake
     and can re-enumerate the current teammate list.
 
-    When a peer's signal count increases, updates peer_counts and pulses the
-    berth event to wake /notifications/watch waiters.
+    When a signal count changes, updates peer_counts or own_counts and pulses
+    the berth event to wake /notifications/watch waiters.
 
     The first pass runs immediately (no initial sleep) so that peer_counts is
     populated quickly after startup rather than after the full interval.
+    An interval of 0 stops after that pass, leaving only the ntfy listeners.
     """
-    first_pass = True
     while True:
-        if not first_pass:
-            await anyio.sleep(getattr(app.state, "watcher_interval", PEER_WATCHER_INTERVAL))
-        first_pass = False
-        async with app.state.watcher_lock:
-            await _watcher_pass(app)
+        await _run_watcher_pass(app)
+        interval = getattr(app.state, "watcher_interval", PEER_WATCHER_INTERVAL)
+        if not interval:
+            return
+        await anyio.sleep(interval)
 
 
 async def _ntfy_listener_loop(app: FastAPI, ntfy_url: str, berth_id_hex: str):
     """Async task: subscribe to ntfy SSE for a berth and trigger watcher passes on push.
 
-    Reconnects automatically on error with a 5-second back-off. Runs until
-    cancelled (e.g. on Hub shutdown).
+    Also runs a pass each time it connects, for pushes announced while it was
+    not listening. Reconnects after NTFY_RECONNECT_DELAY if the connection ends,
+    fails or falls silent. Runs until cancelled (e.g. on Hub shutdown).
     """
-    from small_sea_hub.adapters.ntfy import SmallSeaNtfyAdapter
-
     logger = app.state.logger
     topic = f"ss-{berth_id_hex}"
     logger.info(f"ntfy listener starting: {ntfy_url}/{topic}")
     adapter = SmallSeaNtfyAdapter(ntfy_url, topic)
     while True:
         try:
-            async for _msg in adapter.subscribe():
-                logger.debug(f"ntfy push received on {topic}, running watcher pass")
-                async with app.state.watcher_lock:
-                    await _watcher_pass(app)
+            async for event in adapter.subscribe():
+                if event["event"] == "open":
+                    logger.debug(f"ntfy listening on {topic}, running watcher pass")
+                elif _is_push(event):
+                    logger.debug(f"ntfy push received on {topic}, running watcher pass")
+                    app.state.heard_pushes.setdefault(
+                        (ntfy_url, berth_id_hex), collections.deque(maxlen=100)
+                    ).append(json.loads(event["message"]).get("count"))
+                else:
+                    continue
+                await _run_watcher_pass(app)
+            logger.info(f"ntfy closed the connection ({topic}), reconnecting")
         except Exception as exc:
-            logger.warning(f"ntfy listener error ({topic}), reconnecting in 5s: {exc}")
-            await anyio.sleep(5)
+            logger.warning(f"ntfy listener error ({topic}), reconnecting: {exc!r}")
+        await anyio.sleep(NTFY_RECONNECT_DELAY)
 
 
 @asynccontextmanager
@@ -651,16 +776,22 @@ async def lifespan(app: FastAPI):
         app.state.watched_peers = {}      # (session_hex, teammate_id_hex) → state
     if not hasattr(app.state, "peer_counts"):
         app.state.peer_counts = {}        # (berth_id_hex, teammate_id_hex) → int
-    if not hasattr(app.state, "self_signal_counts"):
-        app.state.self_signal_counts = {}  # berth_id_hex → int
+    if not hasattr(app.state, "own_counts"):
+        app.state.own_counts = {}         # (participant_hex, berth_id_hex) → int
     if not hasattr(app.state, "peer_signal_events"):
         app.state.peer_signal_events = {}  # berth_id_hex → anyio.Event
     if not hasattr(app.state, "watcher_interval"):
         app.state.watcher_interval = Settings().watcher_interval
+    if not hasattr(app.state, "look_interval"):
+        app.state.look_interval = Settings().look_interval
+    app.state.started_at = time.time()  # the wall clock, because the other one may stop while a computer sleeps
     # Berths with an ntfy listener running. Fresh each startup, because the
     # listeners stop with the task group below.
     app.state.ntfy_listener_berths = set()
+    app.state.heard_pushes = {}  # (server, berth_id_hex) → counts recently announced there
     app.state.watcher_lock = anyio.Lock()
+    app.state.watcher_passes_started = 0
+    app.state.retrying_pushes = False
     app.state.logger = app.state.backend.logger
     logger = app.state.backend.logger
     logger.info("Starting up...")
@@ -764,15 +895,17 @@ def _maybe_start_ntfy_listener(app: FastAPI, ss_session, berth_id_hex: str):
     task_group = getattr(app.state, "task_group", None)
     if task_group is None:
         return  # the lifespan is not running (e.g. tests that skip it)
-    if berth_id_hex in app.state.ntfy_listener_berths:
-        return  # already running for this berth
     try:
         adapter = app.state.backend._make_notification_adapter(ss_session)
-        ntfy_url = adapter.base_url
     except Exception:
         return  # no ntfy configured — polling only
-    task_group.start_soon(_ntfy_listener_loop, app, ntfy_url, berth_id_hex)
-    app.state.ntfy_listener_berths.add(berth_id_hex)
+    if not isinstance(adapter, SmallSeaNtfyAdapter):
+        return
+    subscription = (adapter.base_url, berth_id_hex)
+    if subscription in app.state.ntfy_listener_berths:
+        return
+    task_group.start_soon(_ntfy_listener_loop, app, *subscription)
+    app.state.ntfy_listener_berths.add(subscription)
     app.state.logger.info(f"ntfy listener task started for berth {berth_id_hex[:8]}")
 
 
@@ -791,20 +924,18 @@ def _register_session_peers(session_hex: str):
         ss_session = app.state.backend._lookup_session(session_hex)
         berth_id_hex = ss_session.berth_id.hex()
         if ss_session.team_name == "NoteToSelf":
-            signals, etag = app.state.backend.get_local_signal(session_hex)
-            current_count = 0
-            if signals is not None:
-                current_count = int(signals.get(berth_id_hex, 0))
-            app.state.self_signal_counts[berth_id_hex] = current_count
+            # The Manager asks for this count as soon as it has a session.
+            try:
+                signals, _etag = app.state.backend.get_local_signal(session_hex)
+            except CloudStorageRequiredExn:
+                signals = None  # storage isn't set up yet; later passes look again
+            app.state.own_counts[_own_count_key(ss_session)] = int((signals or {}).get(berth_id_hex, 0))
             watched_sessions[session_hex] = {
                 "berth_id_hex": berth_id_hex,
                 "team_db_path": None,
                 "team_db_revision": None,
                 "linked_device_notification_revision": None,
                 "linked_device_notification_retry_needed": False,
-                "self_signal_etag": etag,
-                "self_signal_count": current_count,
-                "ignore_self_signal_count": None,
                 "watch_self_only": True,
             }
             app.state.peer_signal_events.setdefault(berth_id_hex, anyio.Event())
@@ -833,8 +964,11 @@ def _register_session_peers(session_hex: str):
         # Do an immediate peer refresh so watched_peers is populated now rather
         # than waiting for the first watcher round.
         _refresh_session_peers(app, session_hex)
-        # Start an ntfy listener for this berth if one isn't already running.
+        # Start ntfy listeners for this berth, and for Core, where teammates
+        # deliver sender keys, unless they are already running.
         _maybe_start_ntfy_listener(app, ss_session, berth_id_hex)
+        core_view = app.state.backend._core_berth_view(ss_session)
+        _maybe_start_ntfy_listener(app, core_view, core_view.berth_id.hex())
     except Exception as exc:
         logger = getattr(app.state, "logger", None)
         if logger:
@@ -1096,6 +1230,7 @@ async def session_signing_key(session_hex: str = Depends(_require_session)):
         private_bytes = app.state.backend.signing_key(session_hex)
     except SigningSetupRefusedError as exc:
         raise HTTPException(status_code=409, detail={"code": exc.code})
+    _pulse_all_berths(app)  # as in session_sign
     from cod_sync.sshsig import public_key_from_private
     return {"public_key": public_key_from_private(private_bytes)}
 
@@ -1127,7 +1262,43 @@ async def session_sign(req: SignCommitReq, session_hex: str = Depends(_require_s
         raise HTTPException(status_code=400, detail={"code": "invalid_commit"})
     except SigningSetupRefusedError as exc:
         raise HTTPException(status_code=409, detail={"code": exc.code})
+    # The first signature on a berth adds this device's key to Core, and the
+    # Manager waits to hear of that so it can publish the key.
+    _pulse_all_berths(app)
     return {"signature": signature, "public_key": public_key}
+
+
+def _signed_history(signed_commits, repo, head, verifier):
+    """Return (commit, signature evidence, signed context) for every commit head reaches.
+
+    Git runs several processes to check one commit, so each commit signed by
+    one of the verifier's keys goes into signed_commits and is not checked again.
+    """
+    commits = repo.reachable_commits(head)
+    if not commits:
+        raise VerificationUnavailableError("no commits to judge", commit=head)
+
+    def remembered(commit):
+        fingerprint, _context = signed_commits.get(commit, (None, None))
+        return fingerprint in verifier.fingerprints
+
+    unchecked = [commit for commit in commits if not remembered(commit)]
+    checked = verifier.signature_evidence(repo, head, unchecked) if unchecked else {}
+    history = []
+    for commit in commits:
+        if commit not in checked:
+            fingerprint, context = signed_commits[commit]
+            evidence = SignatureEvidence(commit, SignatureEvidenceKind.KNOWN_KEY, fingerprint, ACCEPTED_STATUS)
+        else:
+            evidence = checked[commit]
+            try:
+                context = context_from_commit(repo, commit)
+            except WorkContextError:
+                context = None
+            if evidence.kind is SignatureEvidenceKind.KNOWN_KEY:
+                signed_commits[commit] = evidence.fingerprint, context
+        history.append((commit, evidence, context))
+    return history
 
 
 @app.post("/session/verify")
@@ -1162,15 +1333,11 @@ async def session_verify(req: VerifyHistoryReq, session_hex: str = Depends(_requ
             ignore_removals=True,
         )
         keys = sorted(set(view.workhorse_public_keys()) | set(history_view.workhorse_public_keys()))
-        evidence_by_commit = SshCommitVerifier(keys).signature_evidence(repo, req.head)
-    except VerificationUnavailableError:
+        history = _signed_history(backend.signed_commits, repo, req.head, SshCommitVerifier(keys))
+    except (RepoError, VerificationUnavailableError):
         raise HTTPException(status_code=400, detail={"code": "invalid_repository"})
     commits, seen = [], []
-    for commit, evidence in evidence_by_commit.items():
-        try:
-            context = context_from_commit(repo, commit)
-        except WorkContextError:
-            context = None
+    for commit, evidence, context in history:
         decision = evaluate(view, context, evidence, team_id=session.team_id,
                             berth_id=session.berth_id, purpose=context.purpose if context else "")
         past = evaluate(history_view, context, evidence, team_id=session.team_id,
@@ -1386,20 +1553,9 @@ async def upload_to_cloud(
             new_count = None
             if _logger:
                 _logger.warning(f"_bump_signal failed: {exc}")
-        # Pulse the local berth event so other sessions on this berth
-        # (e.g. a second browser tab) are also notified.
-        try:
-            ss_session = small_sea._lookup_session(session_hex)
-            if (
-                new_count is not None
-                and ss_session.team_name == "NoteToSelf"
-                and session_hex in getattr(app.state, "watched_sessions", {})
-            ):
-                app.state.watched_sessions[session_hex]["ignore_self_signal_count"] = new_count
-            _pulse_berth_event(app, ss_session.berth_id.hex())
-        except Exception as exc:
-            if _logger:
-                _logger.warning(f"local berth pulse failed: {exc}")
+        _retry_announcements(app)
+        if new_count is not None:
+            _own_push_counted(app, small_sea._lookup_session(session_hex), new_count)
     return {"ok": True, "etag": etag, "message": msg}
 
 
@@ -1641,9 +1797,33 @@ async def get_peer_signal(
 
 
 class WatchNotificationsReq(pydantic.BaseModel):
-    known: dict[str, int] = {}  # teammate_id_hex → last known count
-    known_self_count: Optional[int] = None
+    since: Optional[str] = None  # the marker from the last reply this app acted on
     timeout: int = 30
+
+
+def _looks() -> tuple[int, float]:
+    """How many times so far apps were due to look in storage without any news, and seconds until the next.
+
+    News can go missing: a push whose signal count never rose is invisible to
+    the watcher. This is the backup, for every app that waits on the Hub.
+    """
+    interval = getattr(app.state, "look_interval", 0)
+    if not interval:
+        return 0, math.inf
+    looks, since_last = divmod(time.time() - app.state.started_at, interval)
+    return int(looks), interval - since_last
+
+
+def _watch_marker(ss_session) -> str:
+    """An opaque value that changes when anything /notifications/watch reports does."""
+    berth_id_hex = ss_session.berth_id.hex()
+    return hashlib.sha256(json.dumps([
+        sorted((teammate, count) for (berth, teammate), count in getattr(app.state, "peer_counts", {}).items()
+               if berth == berth_id_hex),
+        getattr(app.state, "own_counts", {}).get(_own_count_key(ss_session), 0),
+        app.state.backend.team_facts(ss_session),
+        _looks()[0],
+    ]).encode()).hexdigest()
 
 
 @app.post("/notifications/watch")
@@ -1651,47 +1831,40 @@ async def watch_notifications(
     req: WatchNotificationsReq,
     session_hex: str = Depends(_require_session),
 ):
-    """Long-poll for peer sync updates.
+    """Wait until something this session can see differs from what `since` stood for, or until timeout.
 
-    The client supplies its current known counts per peer teammate. If the Hub
-    already has higher counts, returns immediately. Otherwise blocks until a
-    peer's count increases (or timeout), then returns whatever changed.
-
-    The response is {"updated": {teammate_id_hex: new_count, ...}}, empty on
-    timeout.
+    Without `since`, or with a timeout of 0, answers at once. Because the marker
+    describes a state and not an event, a change between two calls is not missed.
     """
     ss_session = app.state.backend._lookup_session(session_hex)
     berth_id_hex = ss_session.berth_id.hex()
+    marker = _watch_marker(ss_session)
+    if req.timeout > 0:
+        with anyio.move_on_after(req.timeout):
+            while marker == req.since:
+                with anyio.move_on_after(_looks()[1]):
+                    # _pulse_berth_event sets this event and puts a new one in its place.
+                    await app.state.peer_signal_events.setdefault(berth_id_hex, anyio.Event()).wait()
+                marker = _watch_marker(ss_session)
+    peer_counts = getattr(app.state, "peer_counts", {})
+    return {
+        "marker": marker,
+        "peers": {
+            peer["teammate_id"]: peer_counts.get((berth_id_hex, peer["teammate_id"]), 0)
+            for peer in app.state.backend.list_peers(session_hex)
+        },
+        "own_count": getattr(app.state, "own_counts", {}).get(_own_count_key(ss_session), 0),
+    }
 
-    def _check():
-        updated = {}
-        for teammate_id_hex, known_count in req.known.items():
-            current = app.state.peer_counts.get((berth_id_hex, teammate_id_hex), 0)
-            if current > known_count:
-                updated[teammate_id_hex] = current
-        result = {"updated": updated}
-        if req.known_self_count is not None:
-            self_counts = getattr(app.state, "self_signal_counts", {})
-            current_self = self_counts.get(berth_id_hex, 0)
-            if current_self > req.known_self_count:
-                result["self_updated_count"] = current_self
-        return result
 
-    # Return immediately if we already know about newer data.
-    result = _check()
-    if result.get("updated") or "self_updated_count" in result:
-        return result
-    if req.timeout <= 0:
-        return {"updated": {}}  # a check, not a wait
+@app.post("/manager/team_changed")
+async def manager_team_changed(session_hex: str = Depends(_require_manager_session_hex)):
+    """Check for changes now, because the Manager has changed what this device knows of a team.
 
-    # Grab the current event before sleeping — the watcher may replace it
-    # while we wait, but we hold the reference so set() still wakes us.
-    if not hasattr(app.state, "peer_signal_events"):
-        app.state.peer_signal_events = {}
-    event = app.state.peer_signal_events.setdefault(berth_id_hex, anyio.Event())
-    with anyio.move_on_after(req.timeout) as waiting:
-        await event.wait()
-    if waiting.cancelled_caught:
-        return {"updated": {}}
-
-    return _check()
+    New facts can make a teammate's earlier push readable, and apps may be
+    waiting for them. Answers before the check has finished.
+    """
+    task_group = getattr(app.state, "task_group", None)
+    if task_group is not None:  # else the lifespan is not running (e.g. tests that skip it)
+        task_group.start_soon(_run_watcher_pass, app)
+    return {"ok": True}

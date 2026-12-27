@@ -13,7 +13,8 @@ everything and deletes both computers.
 
 These do the steps in that document themselves: they type its commands, edit
 files, and send the requests that the Manager's buttons send. 'closed' closes
-B's Manager before it can send B's new permission to sign. They can run at the same time.
+B's Manager after setup, before B edits. It may already have sent B's permission
+to sign. The runs can proceed at the same time.
 """
 import argparse
 import contextlib
@@ -40,6 +41,7 @@ class Setup(Run):
 
     def __init__(self, tmp, stack):
         self.failed = []
+        self.ntfy_url = None
         self.storage = Storage(tmp)
         stack.callback(self.storage.stop)
         self.a, self.b = Computer("A", tmp, HUB_INTERVAL), Computer("B", tmp, HUB_INTERVAL)
@@ -210,10 +212,10 @@ class Play:
         self.manual_folder_stayed()
 
     def closed(self):
-        """B's Manager is closed right after B's first fetch"""
+        """B's Manager closes after setup, before the first edit"""
         a, b = self.a, self.b
         # B's first fetch gives it permission to sign, which its Manager must send to A.
-        # After this wait the fetch works at once, so the Manager closes before sending it.
+        # Wait so the fetch can succeed on its first try. The Manager may still send the permission in time.
         self.set_up(wait=130)
         b.stop("small-sea-manage")
         saved = time.monotonic()

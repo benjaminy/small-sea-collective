@@ -351,6 +351,8 @@ class TeamManager:
         self._note_to_self_lock = anyio.Lock()
         # Tokens of confirmed sessions, keyed by (team, mode).
         self._sessions: dict[tuple[str, str], str] = {}
+        # Set, and replaced by a new one, each time a session is confirmed.
+        self.session_confirmed = anyio.Event()
         # Pending PIN requests awaiting confirmation, keyed by (team, mode).
         self._pending: dict[tuple[str, str], str] = {}
         # How many session requests have started for (team, mode). A Hub
@@ -367,6 +369,8 @@ class TeamManager:
         key = (team, mode)
         self._sessions[key] = token
         self._pending.pop(key, None)
+        self.session_confirmed.set()
+        self.session_confirmed = anyio.Event()
 
     def clear_session(self, team: str, mode: str = "encrypted") -> None:
         """Remove the confirmed session for (team, mode)."""
@@ -390,6 +394,10 @@ class TeamManager:
 
     def get_pending_id(self, team: str, mode: str = "encrypted") -> str | None:
         return self._pending.get((team, mode))
+
+    def connected_teams(self) -> list[str]:
+        """Teams with a confirmed session, which background work may use without asking for a PIN."""
+        return [team for team, mode in self._sessions if mode == "encrypted" and team != "NoteToSelf"]
 
     def note_to_self_token_if_active(self) -> str | None:
         """Return the confirmed NoteToSelf session token, or None.
@@ -595,8 +603,7 @@ class TeamManager:
             self.root_dir, self.participant_hex, berth_id
         )
         if adopted is None:
-            snapshot = await session.watch_notifications({}, timeout=0, known_self_count=0)
-            adopted = int(snapshot.get("self_updated_count") or 0)
+            adopted = (await session.watch_notifications(timeout=0))["own_count"]
             provisioning.set_note_to_self_adopted_signal_count(
                 self.root_dir, self.participant_hex, berth_id, adopted
             )
@@ -689,10 +696,7 @@ class TeamManager:
             # counter after the merge could observe a later push (counter N+1 or
             # N+2) that this device has not yet fetched, causing that push to be
             # silently skipped on the next watch/refresh cycle.
-            pre_fetch_snapshot = await session.watch_notifications(
-                {}, timeout=0, known_self_count=adopted
-            )
-            pre_fetch_count = int(pre_fetch_snapshot.get("self_updated_count") or adopted)
+            pre_fetch_count = max(adopted, (await session.watch_notifications(timeout=0))["own_count"])
             result = await _AsyncCodSync(_AsyncRepo(repo_dir / ".git", repo_dir), store).fetch()
         outcome = note_to_self_sync.adopt_fetched_source(
             self.root_dir,
@@ -2010,6 +2014,14 @@ class TeamManager:
         self._push_status_file(team_name).write_text(result.attempted_head)
         return result.disposition
 
+    async def _tell_hub_team_changed(self, team_name):
+        """Let the Hub, and apps waiting on it, use new team facts at once instead of at its next check."""
+        try:
+            async with self._hub_http() as http:
+                await (await self._hub_session(http, team_name)).team_changed()
+        except (SmallSeaHubUnavailable, SmallSeaError) as exc:
+            _LOG.warning("Could not tell the Hub that %s changed: %s", team_name, exc)
+
     async def exchange_core_with_own_devices(self, team_name) -> str:
         """Take in what our other devices published, and publish this device's own link and signing keys.
 
@@ -2051,6 +2063,7 @@ class TeamManager:
                     self._team_repo_dir(team_name) / "core.db", repo, repo.head(), stored
                 ):
                     signing.commit_paths(["core.db"], "Took invitations and names from our other device")
+                await self._tell_hub_team_changed(team_name)
                 lost = own_devices.lost_by_combining(repo, repo.head(), stored)
                 if lost:
                     _LOG.warning("Core from our other device has rows this device can't combine for %s: %s",
@@ -2358,28 +2371,34 @@ class TeamManager:
             proposal_id,
         )
 
+    async def wait_for_team_news(self, team_name: str, since: str | None, timeout: int) -> str:
+        """Wait until the Hub's marker for the team differs from since, or until timeout, and return it.
+
+        Without since, or with a timeout of 0, returns the present marker at once.
+        """
+        # The Hub holds the watch open for timeout seconds. A stalled Hub
+        # should cost the caller little more than that, not the long read
+        # timeout that cloud transfers need.
+        async with self._hub_http(httpx.Timeout(timeout + 10, connect=5.0)) as http:
+            session = await self._hub_session(http, team_name)
+            return (await session.watch_notifications(since, timeout=timeout))["marker"]
+
     async def wait_for_team_admission_signal(self, team_name: str, timeout: int = 15) -> bool:
-        """Wait for a Hub-backed berth pulse that may imply fresh admission events."""
+        """Wait for news of the team, which may include fresh admission events.
+
+        Returns whether the Hub answered.
+        """
         if (team_name, "encrypted") not in self._sessions:
             return False
-        # The Hub holds the watch open for timeout seconds. A stalled Hub
-        # should cost the admission panel little more than that, not the
-        # long read timeout that cloud transfers need.
-        watch_timeout = httpx.Timeout(timeout + 10, connect=5.0)
         try:
-            async with self._hub_http(watch_timeout) as http:
-                session = await self._hub_session(http, team_name, mode="encrypted")
-                known = {
-                    peer["teammate_id"]: int(peer.get("signal_count", 0))
-                    for peer in await session.session_peers()
-                }
-                result = await session.watch_notifications(known, timeout=timeout)
+            now = await self.wait_for_team_news(team_name, None, 0)
+            await self.wait_for_team_news(team_name, now, timeout)
         except SmallSeaHubUnavailable:
             return False
         except Exception:
             _LOG.exception("Admission-event watch failed for team %s", team_name)
             return False
-        return "updated" in result
+        return True
 
     # --- Notification services ---
 

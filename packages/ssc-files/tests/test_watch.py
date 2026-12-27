@@ -16,7 +16,7 @@ import anyio
 import pytest
 from cod_sync.store import LocalFolderStore
 from small_sea_client.client import SmallSeaHubUnavailable, SmallSeaSession
-from ssc_files import files, sync
+from ssc_files import files, sync, watch
 from ssc_files.watch import FolderWatch, WatchStopped
 from test_support import local_files_signer
 
@@ -512,3 +512,112 @@ def test_start_refuses_a_login_for_someone_else(garden, monkeypatch):
     (garden.a.folder / "new.txt").write_text("x")
     anyio.run(garden.a.watcher.start)
     assert garden.a.said("New here, not yet saved: new.txt") and garden.a.said(str(garden.a.folder))
+
+
+@pytest.fixture
+def running(garden, monkeypatch):
+    """Run A's watcher with a Hub whose news the micro test controls, and count its looks in the store."""
+    monkeypatch.setattr(watch, "LOCAL_INTERVAL", 0.01)
+    monkeypatch.setattr(sync, "cached_session_token", lambda _team: "token")
+    hub = SimpleNamespace(marker=0, up=True, looks=0)
+
+    async def watch_notifications(_session, since=None, timeout=30):
+        while hub.up and since == hub.marker:
+            await anyio.sleep(0.01)
+        if not hub.up:
+            raise SmallSeaHubUnavailable("no Hub")
+        return {"marker": hub.marker, "peers": {}, "own_count": 0}
+
+    async def start():
+        pass
+
+    fetch = sync.fetch_self_via_hub
+
+    async def counted_fetch(root, *args, **options):
+        hub.looks += root == garden.a.root
+        return await fetch(root, *args, **options)
+
+    monkeypatch.setattr(SmallSeaSession, "watch_notifications", watch_notifications)
+    monkeypatch.setattr(garden.a.watcher, "start", start)
+    monkeypatch.setattr(sync, "fetch_self_via_hub", counted_fetch)
+
+    async def until(condition):
+        with anyio.fail_after(20):
+            while not condition():
+                await anyio.sleep(0.01)
+
+    async def quiet():
+        """Wait until the watcher stops looking, and return how often it had looked."""
+        looks = -1
+        while looks != hub.looks:
+            looks = hub.looks
+            await anyio.sleep(0.5)
+        return looks
+
+    def run(scenario, retry=1000):
+        async def body():
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(garden.a.watcher.run, retry)
+                await scenario(hub, until, quiet)
+                tasks.cancel_scope.cancel()
+        anyio.run(body)
+
+    return run
+
+
+def test_it_looks_in_the_store_only_when_the_hub_has_news(garden, running):
+    a, b = garden.a, garden.b
+
+    async def scenario(hub, until, quiet):
+        looks = await quiet()
+        (b.folder / "beds.txt").write_text("leeks\n")
+        await b.watcher.poll()
+        assert await quiet() == looks
+        hub.marker += 1
+        await until(lambda: (a.folder / "beds.txt").read_text() == "leeks\n")
+        await quiet()
+
+    running(scenario)
+
+
+def test_it_sends_a_commit_that_it_did_not_make(garden, running):
+    a = garden.a
+
+    async def scenario(_hub, until, quiet):
+        await quiet()
+        uploads = sum("Uploaded." in line for line in a.lines)
+        files.create_niche(a.root, ALICE, TEAM, "other", signer=SIGNER)  # changes only the list of folders
+        await until(lambda: sum("Uploaded." in line for line in a.lines) > uploads)
+
+    running(scenario)
+
+
+def test_it_retries_a_failure_and_looks_when_the_hub_returns(garden, running):
+    a = garden.a
+
+    async def scenario(hub, until, quiet):
+        await quiet()
+        garden.online[0] = False
+        hub.marker += 1
+        await until(lambda: a.said("Couldn't check for changes"))
+        looks = hub.looks
+        await until(lambda: hub.looks > looks + 1)  # nothing but time asks for these
+        garden.online[0] = True
+        settled = await quiet()
+        hub.up = False
+        await until(lambda: hub.looks > settled)
+        hub.up = True
+        await quiet()
+
+    running(scenario, retry=0.2)
+
+
+def test_running_stops_when_the_folder_goes_away(garden, running):
+    async def scenario(_hub, _until, quiet):
+        await quiet()
+        garden.a.folder.rename(garden.a.folder.with_name("moved"))
+        await anyio.sleep(5)
+
+    with pytest.raises(BaseExceptionGroup) as stopped:
+        running(scenario)
+    assert stopped.group_contains(WatchStopped, depth=1)  # depth 1 is this micro test's own task group

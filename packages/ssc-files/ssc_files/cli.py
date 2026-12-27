@@ -154,12 +154,12 @@ def push_cmd(team_name, niche_name, files_root, participant, hub_port):
 @cli.command("watch")
 @click.argument("team_name")
 @click.argument("niche_name")
-@click.option("--interval", type=click.FloatRange(min=1), default=15, show_default=True,
-              help="Seconds between checks for changes from your other computers")
+@click.option("--retry", type=click.FloatRange(min=1), default=15, show_default=True,
+              help="Seconds to wait before trying again after a failure")
 @click.option("--files-root", default=None, help="Override files root from config")
 @click.option("--participant", default=None, help="Override participant hex from config")
 @click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
-def watch_cmd(team_name, niche_name, interval, files_root, participant, hub_port):
+def watch_cmd(team_name, niche_name, retry, files_root, participant, hub_port):
     """Keep one folder in step with your other computers until Ctrl-C.
 
     Saves and uploads every change in the folder, and applies changes from your
@@ -181,7 +181,7 @@ def watch_cmd(team_name, niche_name, interval, files_root, participant, hub_port
             sync.require_value(participant, "participant_hex"),
             team_name, niche_name, hub_port=hub_port, say=say,
         )
-        _run(watch.run, interval)
+        _run(watch.run, retry)
     except KeyboardInterrupt:
         click.echo("Stopped. Changes in this folder now wait for you to push them.")
     except (WatchStopped, OSError, *FolderWatch.RETRY_LATER) as exc:

@@ -327,8 +327,6 @@ async def test_stopping_workers_reports_a_merge_that_fails_after_cancellation(tm
 def _hub_that_never_reports(watches):
     """A Hub with no peers whose watch requests stay pending until cancelled."""
     async def handler(request):
-        if request.url.path == "/session/peers":
-            return httpx.Response(200, json={"peers": []})
         assert request.url.path == "/notifications/watch"
         watches.append(request)
         await asyncio.Event().wait()

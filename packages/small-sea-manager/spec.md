@@ -1381,7 +1381,9 @@ A valid session never implies a current published storage route: the Manager pre
 Pending current-route state does not claim that peers have lost an earlier valid announcement.
 
 **Exchange between our own devices (automatic):** All of a participant's devices publish one Core chain.
-While the web Manager is open and the team is connected, it checks that chain every 60 seconds if the participant has more than one device in the team.
+While the web Manager is open and the team is connected, it checks that chain whenever the Hub reports [news of the team](../small-sea-hub/spec.md), if the participant has more than one device in the team.
+News includes a push from another device and the first signature an app makes on this one.
+After a failure it tries again within 15 seconds.
 It uses only the session the person opened, so it never asks for a PIN.
 
 - It integrates what a sibling device published, then commits with both histories as parents.

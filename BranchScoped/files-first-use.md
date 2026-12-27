@@ -2,7 +2,8 @@
 
 **Alice can set this up with the apps alone.**
 After that, both computers stay in step while she just edits files.
-She must leave the second computer's Manager open for a minute or two after setting up Files there.
+Keep both Managers connected until Alice sees the first edit arrive.
+Files on the sending computer cannot tell her whether the other computer can verify it yet.
 
 Tried on 2026-12-24 with two Hubs and one local MinIO on a Mac.
 A script typed the commands below and sent the requests that the Manager's buttons send.
@@ -96,7 +97,7 @@ Keep both Managers open until B's first edit reaches A.
 Press Ctrl-C in each terminal, then Enter in the one running the script.
 It stops the services and deletes both computers.
 
-## What happened with both Managers open
+## With both Managers open on 2026-12-24
 
 Hubs and Managers used their normal 60-second rounds, and the watchers looked every 15 seconds.
 
@@ -109,10 +110,10 @@ Hubs and Managers used their normal 60-second rounds, and the watchers looked ev
 
 Nothing from `budget` reached storage, and its unsent edit was still there.
 
-## What happened with B's Manager closed
+## With B's Manager closed on 2026-12-24
 
-**B's first fetch, rather than its first edit, creates its permission to sign for Files.**
-B's Manager sends that permission to A in its next round.
+**B's first fetch creates its permission to sign for Files.**
+In these runs, B's Manager sent that permission to A in its next round.
 If the Manager closes before then, A can't verify B's edits.
 
 - **Closed too early.** Alice waited two minutes before the first fetch, so it worked at once, and closed the Manager a second later.
@@ -125,6 +126,24 @@ If the Manager closes before then, A can't verify B's edits.
 
 “Up to date with your storage” is true in the first case, but it would lead Alice to shut the laptop.
 Only A shows that anything is wrong, and in these runs it didn't say to open the Manager on B.
+
+## Rerun on 2026-12-25
+
+Files and the Manager now wait for news from the Hub.
+The Hubs polled every 60 seconds with no ntfy server.
+
+- **Both Managers open.** B could list the folders 123 seconds after the first attempt.
+  Until then B said to keep both Managers open and try again.
+  A saw B's first edit after 48 seconds and B saw A's reply after 61 seconds.
+  The edit saved while B's watcher was stopped reached A 59 seconds after restarting the watcher from another directory.
+- **B's Manager closed before editing.** After waiting 130 seconds before fetching, B got the folder on the first try.
+  We stopped B's Manager immediately after setup.
+  A applied B's edit 41 seconds after the save, without anyone reopening the Manager.
+
+In both runs the edit in `budget` stayed local.
+Each result comes from one run.
+Closing the Manager after setup no longer reliably interrupts delivery of the permission.
+This run tells us A could verify the edit, but we did not measure exactly when B sent the permission.
 
 ## What we changed
 
@@ -155,4 +174,5 @@ Only A shows that anything is wrong, and in these runs it didn't say to open the
 .venv/bin/python BranchScoped/files_first_use.py --play closed
 ```
 
-They take about three and seven minutes, and can run at the same time.
+Allow several minutes for each run.
+They can run at the same time.

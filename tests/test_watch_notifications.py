@@ -1,336 +1,221 @@
-"""Tests for POST /notifications/watch notification behavior.
+"""Micro tests for POST /notifications/watch.
 
-Uses httpx.AsyncClient with ASGITransport (in-process, no subprocess) and a
-stub backend to exercise all notification edge cases without MinIO or real
-provisioning. Each test wraps its async body in asyncio.run() to get a fresh
-event loop and avoid event object cross-contamination between tests.
+They use httpx.AsyncClient with ASGITransport (in-process, no subprocess) and a
+stub backend, so they need no MinIO or real provisioning. Each wraps its async
+body in asyncio.run() to get a fresh event loop.
 """
 
 import asyncio
 import logging
+import time
 
 import httpx
 import pytest
 
 from small_sea_hub.server import app, _pulse_berth_event
 
+BERTH_A   = "aa" * 16
+BERTH_B   = "bb" * 16
+SESSION_1 = "11" * 16
+SESSION_2 = "22" * 16
+SESSION_3 = "33" * 16
+ALICE     = "a1" * 16
+CAROL     = "ca" * 16
+PEER_BOB  = "b0" * 16
 
-# ---------------------------------------------------------------------------
-# Stub backend
-# ---------------------------------------------------------------------------
 
 class _StubSession:
-    def __init__(self, berth_id_hex):
+    def __init__(self, berth_id_hex, participant_hex):
         self.berth_id = bytes.fromhex(berth_id_hex)
-        self.team_name = "NoteToSelf"
-        self.participant_path = None
+        self.participant_id = bytes.fromhex(participant_hex)
 
 
 class _StubBackend:
     logger = logging.getLogger("stub_backend")
-    auto_approve_sessions = False
+    unsent_pushes = {}
+    unraised_counts = {}
 
     def __init__(self):
         self._sessions = {}
+        self.facts = "one member"
+        self.uploads = 0
 
-    def register(self, token_hex, berth_id_hex):
-        self._sessions[token_hex] = _StubSession(berth_id_hex)
+    def register(self, token_hex, berth_id_hex, participant_hex=ALICE):
+        self._sessions[token_hex] = _StubSession(berth_id_hex, participant_hex)
 
     def _lookup_session(self, session_hex):
-        if session_hex not in self._sessions:
-            raise Exception(f"Unknown stub session: {session_hex}")
         return self._sessions[session_hex]
+
+    def team_facts(self, _ss_session):
+        return self.facts
+
+    def list_peers(self, _session_hex):
+        return [{"teammate_id": PEER_BOB}]
 
     def upload_to_cloud(self, session_hex, path, data, expected_etag=None):
         return True, "fake-etag", "ok"
 
     def _bump_signal(self, session_hex):
-        pass  # no-op — signal file not needed for notification unit tests
+        self.uploads += 1
+        return self.uploads
 
-
-# ---------------------------------------------------------------------------
-# Fixture
-# ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def stub_app():
-    """Reset app state with a fresh stub backend before each test."""
-    stub = _StubBackend()
-    app.state.backend = stub
-    app.state.watched_sessions = {}
-    app.state.watched_peers = {}
-    app.state.peer_counts = {}
-    app.state.peer_signal_events = {}
-    app.state.logger = logging.getLogger("test")
-    yield app, stub
-    for attr in (
-        "backend", "watched_sessions",
-        "watched_peers", "peer_counts", "peer_signal_events", "logger",
-    ):
-        try:
-            delattr(app.state, attr)
-        except AttributeError:
-            pass
+def hub():
+    """The Hub's app with fresh watcher state and a stub backend."""
+    fresh = {
+        "backend": _StubBackend(), "watched_sessions": {}, "watched_peers": {}, "peer_counts": {},
+        "own_counts": {}, "peer_signal_events": {}, "logger": logging.getLogger("test"),
+    }
+    for name, value in fresh.items():
+        setattr(app.state, name, value)
+    app.state.backend.register(SESSION_1, BERTH_A)
+    yield app.state
+    for name in fresh:
+        delattr(app.state, name)
 
 
-# ---------------------------------------------------------------------------
-# Test constants  (all 32-hex = 16-byte IDs matching the real system)
-# ---------------------------------------------------------------------------
-
-BERTH_A   = "aa" * 16
-BERTH_B   = "bb" * 16
-SESSION_1 = "11" * 16
-SESSION_2 = "22" * 16
-PEER_BOB  = "b0" * 16
-PEER_EVE  = "e0" * 16
+def _run(scenario):
+    async def body():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+            await scenario(http)
+    asyncio.run(asyncio.wait_for(body(), 20))
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _client(application):
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=application),
-        base_url="http://test",
-    )
+async def _watch(http, since=None, timeout=10, session=SESSION_1):
+    reply = await http.post("/notifications/watch", json={"since": since, "timeout": timeout},
+                            headers={"Authorization": f"Bearer {session}"})
+    assert reply.status_code == 200, reply.text
+    return reply.json()
 
 
-def _auth(token_hex):
-    return {"Authorization": f"Bearer {token_hex}"}
+async def _start_waiting(http, since, **options):
+    waiter = asyncio.create_task(_watch(http, since, **options))
+    await asyncio.sleep(0.05)
+    assert not waiter.done()
+    return waiter
 
 
-# ---------------------------------------------------------------------------
-# Positive tests
-# ---------------------------------------------------------------------------
+def test_a_waiter_is_told_to_look_even_without_news(hub, monkeypatch):
+    """Otherwise a push whose count never rose would stay hidden for good."""
+    monkeypatch.setattr(hub, "look_interval", 0.6, raising=False)
+    monkeypatch.setattr(hub, "started_at", time.time(), raising=False)
 
-def test_returns_immediately_if_already_stale(stub_app):
-    """Hub already knows about a higher count — returns without blocking."""
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    application.state.peer_counts[(BERTH_A, PEER_BOB)] = 5
+    async def scenario(http):
+        since = (await _watch(http))["marker"]
+        waiter = await _start_waiting(http, since)
+        await asyncio.sleep(0.2)
+        hub.peer_counts[(BERTH_A, PEER_BOB)] = 1
+        _pulse_berth_event(app, BERTH_A)
+        pushed = await asyncio.wait_for(waiter, 0.2)  # news doesn't wait for the look
+        assert pushed["marker"] != since
+        looked = await _watch(http, pushed["marker"])
+        assert looked["marker"] != pushed["marker"] and looked["peers"] == pushed["peers"]
+        assert 0.6 <= time.time() - hub.started_at < 1.1  # and doesn't postpone it
+        # Nobody was waiting when the next one fell due.
+        await asyncio.sleep(0.7)
+        assert (await asyncio.wait_for(_watch(http, looked["marker"]), 0.2))["marker"] != looked["marker"]
 
-    async def _run():
-        async with _client(application) as c:
-            resp = await c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 3}, "timeout": 30},
-                headers=_auth(SESSION_1),
-            )
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == {PEER_BOB: 5}
-
-    asyncio.run(_run())
-
-
-def test_blocks_then_wakes_on_count_increase(stub_app):
-    """Waiter blocks until peer_counts is incremented and event is pulsed."""
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    application.state.peer_counts[(BERTH_A, PEER_BOB)] = 3
-
-    async def _run():
-        async with _client(application) as c:
-            watch = asyncio.create_task(c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 3}, "timeout": 10},
-                headers=_auth(SESSION_1),
-            ))
-            await asyncio.sleep(0.05)  # let the watch start waiting
-
-            application.state.peer_counts[(BERTH_A, PEER_BOB)] = 4
-            _pulse_berth_event(application, BERTH_A)
-
-            resp = await asyncio.wait_for(watch, timeout=5)
-        assert resp.json()["updated"] == {PEER_BOB: 4}
-
-    asyncio.run(_run())
+    _run(scenario)
 
 
-def test_timeout_returns_empty(stub_app):
-    """No change within the timeout window → returns empty updated dict."""
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    application.state.peer_counts[(BERTH_A, PEER_BOB)] = 3
+def test_a_first_call_answers_at_once(hub):
+    hub.peer_counts[(BERTH_A, PEER_BOB)] = 5
+    hub.own_counts[(ALICE, BERTH_A)] = 2
 
-    async def _run():
-        async with _client(application) as c:
-            resp = await c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 3}, "timeout": 1},
-                headers=_auth(SESSION_1),
-            )
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == {}
+    async def scenario(http):
+        news = await _watch(http)
+        assert news["peers"] == {PEER_BOB: 5}
+        assert news["own_count"] == 2
 
-    asyncio.run(_run())
+    _run(scenario)
 
 
-def test_multiple_sessions_same_berth_both_notified(stub_app):
-    """Two sessions on the same berth both wake when the event is pulsed."""
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    stub.register(SESSION_2, BERTH_A)
-    application.state.peer_counts[(BERTH_A, PEER_BOB)] = 3
+def test_a_teammates_push_wakes_every_session_on_the_berth(hub):
+    hub.backend.register(SESSION_2, BERTH_A)
 
-    async def _run():
-        async with _client(application) as c:
-            w1 = asyncio.create_task(c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 3}, "timeout": 10},
-                headers=_auth(SESSION_1),
-            ))
-            w2 = asyncio.create_task(c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 3}, "timeout": 10},
-                headers=_auth(SESSION_2),
-            ))
-            await asyncio.sleep(0.05)
+    async def scenario(http):
+        since = (await _watch(http))["marker"]
+        waiters = [await _start_waiting(http, since, session=s) for s in (SESSION_1, SESSION_2)]
+        hub.peer_counts[(BERTH_A, PEER_BOB)] = 1
+        _pulse_berth_event(app, BERTH_A)
+        for news in await asyncio.gather(*waiters):
+            assert news["peers"] == {PEER_BOB: 1}
+            assert news["marker"] != since
 
-            application.state.peer_counts[(BERTH_A, PEER_BOB)] = 4
-            _pulse_berth_event(application, BERTH_A)
-
-            r1, r2 = await asyncio.wait_for(asyncio.gather(w1, w2), timeout=5)
-        assert r1.json()["updated"] == {PEER_BOB: 4}
-        assert r2.json()["updated"] == {PEER_BOB: 4}
-
-    asyncio.run(_run())
+    _run(scenario)
 
 
-def test_local_push_notifies_other_local_session(stub_app):
-    """A notify=True upload pulses the berth event, waking other local sessions.
+def test_a_push_between_two_calls_is_not_missed(hub):
+    async def scenario(http):
+        since = (await _watch(http))["marker"]
+        hub.peer_counts[(BERTH_A, PEER_BOB)] = 1
+        _pulse_berth_event(app, BERTH_A)  # nobody is waiting
+        assert (await _watch(http, since))["peers"] == {PEER_BOB: 1}
 
-    The woken session receives updated={} (no specific peers to report) — the
-    correct signal to re-enumerate peers before the next watch call.
-    """
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    stub.register(SESSION_2, BERTH_A)
-
-    async def _run():
-        async with _client(application) as c:
-            # Session 2 waits with empty known — no specific peers to watch
-            watch = asyncio.create_task(c.post(
-                "/notifications/watch",
-                json={"known": {}, "timeout": 10},
-                headers=_auth(SESSION_2),
-            ))
-            await asyncio.sleep(0.05)
-
-            # Session 1 uploads with notify=True
-            upload = await c.post(
-                "/cloud_file",
-                json={"path": "latest-link.yaml", "data": "dGVzdA==", "notify": True},
-                headers=_auth(SESSION_1),
-            )
-            assert upload.status_code == 200
-
-            # Session 2 should wake promptly, not time out
-            resp = await asyncio.wait_for(watch, timeout=5)
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == {}
-
-    asyncio.run(_run())
+    _run(scenario)
 
 
-def test_membership_change_causes_spurious_wakeup(stub_app):
-    """Pulsing the event (e.g. on new peer discovery) wakes waiters with empty updated.
+def test_a_change_in_team_facts_wakes_a_waiter(hub):
+    async def scenario(http):
+        since = (await _watch(http))["marker"]
+        waiter = await _start_waiting(http, since)
+        hub.backend.facts = "two members"
+        _pulse_berth_event(app, BERTH_A)
+        assert (await waiter)["marker"] != since
 
-    This is the correct signal for the app to re-enumerate its peer list.
-    """
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-
-    async def _run():
-        async with _client(application) as c:
-            watch = asyncio.create_task(c.post(
-                "/notifications/watch",
-                json={"known": {}, "timeout": 10},
-                headers=_auth(SESSION_1),
-            ))
-            await asyncio.sleep(0.05)
-
-            # Simulate _refresh_session_peers discovering a new peer
-            _pulse_berth_event(application, BERTH_A)
-
-            resp = await asyncio.wait_for(watch, timeout=5)
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == {}  # app should re-enumerate peers
-
-    asyncio.run(_run())
+    _run(scenario)
 
 
-# ---------------------------------------------------------------------------
-# Negative tests
-# ---------------------------------------------------------------------------
+def test_a_first_signature_here_wakes_a_waiter(hub, monkeypatch):
+    """The Manager waits to publish the signing key that the Hub then adds to the team."""
+    def sign_commit(_session, _purpose, _payload):
+        hub.backend.facts = "with a new signing key"
+        return "signature", "public key"
 
-def test_no_crosstalk_between_berths(stub_app):
-    """Pulsing berth A does not wake a waiter on berth B."""
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    stub.register(SESSION_2, BERTH_B)
-    application.state.peer_counts[(BERTH_A, PEER_BOB)] = 3
-    application.state.peer_counts[(BERTH_B, PEER_BOB)] = 3
+    monkeypatch.setattr(hub.backend, "sign_commit", sign_commit, raising=False)
 
-    async def _run():
-        async with _client(application) as c:
-            watch_b = asyncio.create_task(c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 3}, "timeout": 2},
-                headers=_auth(SESSION_2),
-            ))
-            await asyncio.sleep(0.05)
+    async def scenario(http):
+        first = await _watch(http)
+        waiter = await _start_waiting(http, first["marker"])
+        signed = await http.post("/session/sign", json={"purpose": "files", "payload": ""},
+                                 headers={"Authorization": f"Bearer {SESSION_1}"})
+        assert signed.status_code == 200, signed.text
+        assert (await waiter)["marker"] != first["marker"]
 
-            # Update and pulse berth A only
-            application.state.peer_counts[(BERTH_A, PEER_BOB)] = 4
-            _pulse_berth_event(application, BERTH_A)
-
-            # Berth B's waiter should time out, not wake
-            resp = await watch_b
-        assert resp.json()["updated"] == {}
-
-    asyncio.run(_run())
+    _run(scenario)
 
 
-def test_peer_with_higher_count_not_in_known_is_not_returned(stub_app):
-    """A peer that pushed but is not in the known dict is not returned.
+def test_an_upload_here_wakes_this_persons_other_sessions(hub):
+    hub.backend.register(SESSION_2, BERTH_A)
 
-    This is the expected behaviour when the app doesn't yet know about a teammate
-    (e.g. they joined after the last watch call). The spurious wakeup from
-    membership change (test above) gives the app a chance to add them to known.
-    """
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    application.state.peer_counts[(BERTH_A, PEER_EVE)] = 5  # Eve pushed
+    async def scenario(http):
+        waiter = await _start_waiting(http, (await _watch(http))["marker"], session=SESSION_2)
+        upload = await http.post(
+            "/cloud_file", json={"path": "latest-link.yaml", "data": "dGVzdA==", "notify": True},
+            headers={"Authorization": f"Bearer {SESSION_1}"})
+        assert upload.status_code == 200
+        assert (await waiter)["own_count"] == 1
 
-    async def _run():
-        async with _client(application) as c:
-            # Only watching Bob — Eve is unknown to this call
-            resp = await c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 0}, "timeout": 1},
-                headers=_auth(SESSION_1),
-            )
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == {}
-        assert PEER_EVE not in resp.json()["updated"]
-
-    asyncio.run(_run())
+    _run(scenario)
 
 
-def test_count_at_known_value_does_not_trigger(stub_app):
-    """Hub count equal to known count is not stale — waiter blocks until timeout."""
-    application, stub = stub_app
-    stub.register(SESSION_1, BERTH_A)
-    application.state.peer_counts[(BERTH_A, PEER_BOB)] = 7  # same as known
+def test_other_berths_other_people_and_empty_pulses_do_not_end_a_wait(hub):
+    hub.backend.register(SESSION_2, BERTH_B)
+    hub.backend.register(SESSION_3, BERTH_A, CAROL)
 
-    async def _run():
-        async with _client(application) as c:
-            resp = await c.post(
-                "/notifications/watch",
-                json={"known": {PEER_BOB: 7}, "timeout": 1},
-                headers=_auth(SESSION_1),
-            )
-        assert resp.json()["updated"] == {}
+    async def scenario(http):
+        since = (await _watch(http))["marker"]
+        waiter = await _start_waiting(http, since, timeout=1)
+        _pulse_berth_event(app, BERTH_A)
+        hub.peer_counts[(BERTH_B, PEER_BOB)] = 1
+        hub.own_counts[(ALICE, BERTH_B)] = 1
+        hub.own_counts[(CAROL, BERTH_A)] = 1
+        _pulse_berth_event(app, BERTH_A)
+        _pulse_berth_event(app, BERTH_B)
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+        assert (await waiter)["marker"] == since  # timed out
+        assert (await _watch(http, session=SESSION_3))["own_count"] == 1
 
-    asyncio.run(_run())
+    _run(scenario)

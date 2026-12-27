@@ -537,7 +537,7 @@ def _bob_watches_only(app_name, playground_dir, monkeypatch, inbox_results, noti
     app.state.watched_peers = {}
     app.state.peer_counts = {}
     app.state.peer_signal_events = {}
-    app.state.self_signal_counts = {}
+    app.state.own_counts = {}
     app.state.logger = backend.logger
     pending, pin = backend.request_session("bob", app_name, "ProjectX", "Smoke Tests")
     session_hex = backend.confirm_session(pending, pin).hex()
@@ -572,7 +572,7 @@ def _bob_watches_only(app_name, playground_dir, monkeypatch, inbox_results, noti
     monkeypatch.setattr(Server, "_process_runtime_inbox_from_teammate", check_inbox)
     monkeypatch.setattr(Server, "_run_runtime_reconciliation_for_session", nothing)
     monkeypatch.setattr(Server, "_refresh_local_runtime_signal", nothing)
-    monkeypatch.setattr(Server, "_refresh_note_to_self_self_signal", nothing)
+    monkeypatch.setattr(Server, "_refresh_own_count", nothing)
 
     anyio.run(Server._watcher_pass, app)
     inbox_checks.clear()
@@ -591,6 +591,25 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(play
     anyio.run(Server._watcher_pass, app)
 
     assert inbox_checks == [(session_hex, alice_teammate_hex)]
+
+
+def test_a_teammate_with_no_known_storage_does_not_end_the_session_watch(playground_dir, monkeypatch):
+    """Bob opens an app before Alice's storage announcement for it arrives, and must still hear her later."""
+    session_hex, alice_teammate_hex, _core_writes, _inbox_checks = _bob_watches_only(
+        "OtherApp", playground_dir, monkeypatch, []
+    )
+    backend = app.state.backend
+    berth = backend._lookup_session(session_hex).berth_id.hex()
+
+    def not_announced(*_args):
+        raise SmallSea.SmallSeaNotFoundExn("No peer found")
+
+    monkeypatch.setattr(backend, "get_peer_signal", not_announced)
+    anyio.run(Server._watcher_pass, app)
+    monkeypatch.setattr(backend, "get_peer_signal", lambda *_args: ({"version": 1, berth: 1}, "announced"))
+    anyio.run(Server._watcher_pass, app)
+
+    assert app.state.peer_counts == {(berth, alice_teammate_hex): 1}
 
 
 def test_a_watcher_checks_the_inbox_again_after_a_scan_that_did_not_finish(playground_dir, monkeypatch):
@@ -680,7 +699,7 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_sibling_device_delivers_to_
     app.state.watched_peers = {}
     app.state.peer_counts = {}
     app.state.peer_signal_events = {}
-    app.state.self_signal_counts = {}
+    app.state.own_counts = {}
     app.state.logger = backend.logger
     pending, pin = backend.request_session("alice", "OtherApp", "ProjectX", "Smoke Tests")
     session_hex = backend.confirm_session(pending, pin).hex()
@@ -708,7 +727,7 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_sibling_device_delivers_to_
     monkeypatch.setattr(backend, "_make_storage_adapter", own_adapter)
     monkeypatch.setattr(Server, "_process_runtime_inbox_from_teammate", check_inbox)
     monkeypatch.setattr(Server, "_run_runtime_reconciliation_for_session", nothing)
-    monkeypatch.setattr(Server, "_refresh_note_to_self_self_signal", nothing)
+    monkeypatch.setattr(Server, "_refresh_own_count", nothing)
 
     anyio.run(Server._watcher_pass, app)
     inbox_checks.clear()

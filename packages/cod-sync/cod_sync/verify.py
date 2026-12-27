@@ -10,7 +10,7 @@ import pathlib
 import tempfile
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Iterable
+from typing import Dict, Iterable, List, Optional
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import (
@@ -99,15 +99,19 @@ class SshCommitVerifier:
         """
         return _accept(self._signature_rows(repo, head), self.fingerprints)
 
-    def signature_evidence(self, repo: Repo, head: str) -> Dict[str, SignatureEvidence]:
+    def signature_evidence(
+        self, repo: Repo, head: str, only: Optional[List[str]] = None
+    ) -> Dict[str, SignatureEvidence]:
         """Return signature evidence for every commit reachable from head.
 
+        With `only`, check just those commit IDs, for a caller that already
+        holds evidence for the others that head reaches.
         This reports evidence without applying the strict verifier's
         authorization decision. Unknown keys and invalid signatures remain
         distinct results.
         """
         evidence = {}
-        for row in self._signature_rows(repo, head):
+        for row in self._signature_rows(repo, head, only):
             if row.status == "N":
                 kind = SignatureEvidenceKind.UNSIGNED
             elif row.status == "U":
@@ -125,11 +129,13 @@ class SshCommitVerifier:
             )
         return evidence
 
-    def _signature_rows(self, repo: Repo, head: str):
+    def _signature_rows(self, repo: Repo, head: str, only=None):
         try:
             with tempfile.TemporaryDirectory(prefix="cod-sync-verify-") as work_dir:
                 signers_file = _write_signers_file(work_dir, self.allowed_keys)
-                rows, diagnostics = repo.signature_report(head, signers_file)
+                rows, diagnostics = repo.signature_report(
+                    head, signers_file, *([] if only is None else [only])
+                )
         except (RepoError, OSError) as exc:
             raise VerificationUnavailableError(
                 f"could not report signatures: {exc}", commit=head

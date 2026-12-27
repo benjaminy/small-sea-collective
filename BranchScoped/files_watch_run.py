@@ -16,6 +16,19 @@ Run from the repository root with local MinIO installed:
     .venv/bin/python BranchScoped/files_watch_run.py --check interruptions
     .venv/bin/python BranchScoped/files_watch_run.py --check new_key
     .venv/bin/python BranchScoped/files_watch_run.py --check idle
+    .venv/bin/python BranchScoped/files_watch_run.py --check leave_after_upload
+    .venv/bin/python BranchScoped/files_watch_run.py --check missed_counter
+    .venv/bin/python BranchScoped/files_watch_run.py --check missed_counter --look-every 10
+    .venv/bin/python BranchScoped/files_watch_run.py --check missed_counter_and_storage --look-every 20
+    .venv/bin/python BranchScoped/files_watch_run.py --check missed_announcement --ntfy --keep-polling
+    .venv/bin/python BranchScoped/files_watch_run.py --check late_counter --ntfy
+    .venv/bin/python BranchScoped/files_watch_run.py --check missed_core_count
+    .venv/bin/python BranchScoped/files_watch_run.py --check missed_core_count --look-every 10
+    .venv/bin/python BranchScoped/files_watch_run.py --check quiet_looks --look-every 10 --ntfy
+
+Add --ntfy to turn off the Hubs' polling, so that only a local ntfy server in
+Docker tells them of changes. Add --look-every to have the Hubs tell waiting
+apps to look in storage that often without news, which is off here otherwise.
 
 They can run at the same time. With no --check it sets everything up,
 prints the commands for you to run in two terminals, and waits for Enter.
@@ -49,18 +62,58 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 os.environ["PATH"] = f"{BIN}{os.pathsep}{os.environ['PATH']}"
 
 import anyio  # noqa: E402
+import boto3  # noqa: E402
 
+from cod_sync.store import LATEST_LINK_PATH  # noqa: E402
+from small_sea_client.client import SmallSeaSession  # noqa: E402
 from small_sea_manager import provisioning  # noqa: E402
 from small_sea_manager.manager import (  # noqa: E402
     TeamManager, bootstrap_existing_identity, create_identity_join_request)
 from ssc_files import files, sync  # noqa: E402
-from test_support import _shut_down, _wait_for_minio_ready, reserve_ports  # noqa: E402
+from test_support import _shut_down, _wait_for_minio_ready, ntfy_server, reserve_ports  # noqa: E402
 
 TEAM, NICHE, MANUAL = "Garden", "plans", "budget"
+
+# A Hub that suffers a fault while the file named by its first argument exists.
+# The file holds "count" or "announcement", and may name one berth after it.
+# "count" makes writes of signals.yaml fail; "announcement" loses the message to
+# ntfy, which seems to accept it. Each loss adds a line to the same file plus
+# ".log". Everything else works.
+HUB_WITH_FAULT = """
+import pathlib, sys, uvicorn
+from small_sea_hub.adapters.ntfy import SmallSeaNtfyAdapter
+from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
+fault = pathlib.Path(sys.argv[1])
+upload, publish = SmallSeaS3Adapter._upload, SmallSeaNtfyAdapter.publish
+def lost(kind, text):
+    wanted = fault.read_text().split() if fault.exists() else []
+    if wanted[:1] != [kind] or not all(berth in text for berth in wanted[1:]):
+        return False
+    with open(str(fault) + ".log", "a") as log:
+        log.write(kind + chr(10))
+    return True
+def faulty_upload(self, path, data, *args, **kwargs):
+    if path == "signals.yaml" and lost("count", data.decode()):
+        return False, None, "held back by the harness"
+    return upload(self, path, data, *args, **kwargs)
+def faulty_publish(self, message, title=None):
+    return (True, "lost", None) if lost("announcement", self.topic) else publish(self, message, title)
+SmallSeaS3Adapter._upload, SmallSeaNtfyAdapter.publish = faulty_upload, faulty_publish
+uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[2]))
+"""
 
 
 def say(text):
     print(f"{datetime.datetime.now():%H:%M:%S} [run] {text}", flush=True)
+
+
+@contextlib.contextmanager
+def local_ntfy():
+    running = ntfy_server.__wrapped__()
+    try:
+        yield next(running)
+    finally:
+        next(running, None)  # the fixture cleans up only when resumed
 
 
 class Storage:
@@ -93,6 +146,15 @@ class Storage:
         sent = sum(float(n) for n in re.findall(r"^minio_s3_traffic_sent_bytes\{.*?\} (\S+)$", text, re.M))
         return requests, int(sent)
 
+    def heads_and_counts(self):
+        """What a Hub would read now: {(bucket, path): content} for every latest link and signals file."""
+        s3 = boto3.client("s3", endpoint_url=self.endpoint, aws_access_key_id=self.access_key,
+                          aws_secret_access_key=self.secret_key, region_name="us-east-1")
+        return {(bucket["Name"], item["Key"]): s3.get_object(Bucket=bucket["Name"], Key=item["Key"])["Body"].read()
+                for bucket in s3.list_buckets()["Buckets"]
+                for item in s3.list_objects_v2(Bucket=bucket["Name"]).get("Contents", [])
+                if item["Key"].endswith((LATEST_LINK_PATH, "signals.yaml"))}
+
     def objects(self, niche):
         """Every stored object of one folder, with its bytes and time, from MinIO's own directory."""
         return {str(p): (p.stat().st_mtime_ns, p.read_bytes())
@@ -100,7 +162,8 @@ class Storage:
 
 
 class Computer:
-    interval = 2  # seconds between looks in the store; the command's default is 15
+    look_interval = 0
+    retry = 2  # seconds before trying again after a failure; the command's default is 15
 
     def __init__(self, name, tmp, watcher_interval):
         self.name = name
@@ -112,16 +175,20 @@ class Computer:
         (self.port,) = reserve_ports([None])
         self.watcher_interval = watcher_interval
         self.hub_log = open(self.home / "hub.log", "w")
+        self.fault = self.home / "fault"
         self.start_hub()
         self.env = {**os.environ, "SMALL_SEA_FILES_CONFIG": str(self.home / "files.toml")}
         self.watcher = self.manager = None
         self.lines = []
 
-    def start_hub(self):
+    def start_hub(self, faulty=False):
+        command = (["-c", HUB_WITH_FAULT, str(self.fault), str(self.port)] if faulty else
+                   ["-m", "uvicorn", "small_sea_hub.server:app", "--host", "127.0.0.1", "--port", str(self.port)])
         self.hub = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "small_sea_hub.server:app", "--host", "127.0.0.1", "--port", str(self.port)],
+            [sys.executable, *command],
             env={**os.environ, "SMALL_SEA_ROOT_DIR": str(self.root), "SMALL_SEA_AUTO_APPROVE_SESSIONS": "1",
-                 "SMALL_SEA_WATCHER_INTERVAL": str(self.watcher_interval)},
+                 "SMALL_SEA_WATCHER_INTERVAL": str(self.watcher_interval),
+                 "SMALL_SEA_LOOK_INTERVAL": str(self.look_interval)},
             stdout=self.hub_log, stderr=self.hub_log, start_new_session=True)
 
     def wait_for_hub(self):
@@ -153,11 +220,24 @@ class Computer:
             raise SystemExit(f"{self.name}: ssc-files {' '.join(map(str, args))} failed: {done.stdout}{done.stderr}")
         return done
 
+    def losses(self):
+        """How many times this computer's Hub has suffered its fault."""
+        log = pathlib.Path(f"{self.fault}.log")
+        return len(log.read_text().split()) if log.exists() else 0
+
+    def own_count(self):
+        """How many uploads to this team's Files this computer's Hub knows of."""
+        async def ask():
+            async with sync.hub_http(hub_port=self.port) as http:
+                return await SmallSeaSession(http, sync.cached_session_token(TEAM)).watch_notifications(None, timeout=0)
+        with self.as_files_user():
+            return anyio.run(ask)["own_count"]
+
     def publish(self, niche, folder):
         self.cli("publish", self.files_root, self.alice, TEAM, niche, folder)
 
     def watch_command(self):
-        return ["ssc-files", "watch", TEAM, NICHE, "--interval", str(self.interval)]
+        return ["ssc-files", "watch", TEAM, NICHE, "--retry", str(self.retry)]
 
     def start_watch(self):
         command = self.watch_command()
@@ -186,7 +266,7 @@ class Computer:
         log = open(self.home / "manager.log", "w")
         program = ("import sys, uvicorn; from small_sea_manager.web import create_app; "
                    "root, alice, hub, port = sys.argv[1:]; "
-                   "uvicorn.run(create_app(root, alice, int(hub), exchange_interval=5), port=int(port))")
+                   "uvicorn.run(create_app(root, alice, int(hub)), port=int(port))")
         self.manager = subprocess.Popen([sys.executable, "-c", program, str(self.root), self.alice, str(self.port), str(port)],
                                         stdout=log, stderr=log, start_new_session=True)
         for _ in range(150):
@@ -225,8 +305,9 @@ class Computer:
 
 
 class Run:
-    def __init__(self, tmp, stack, watcher_interval):
+    def __init__(self, tmp, stack, watcher_interval, ntfy_url=None):
         self.failed = []
+        self.ntfy_url = ntfy_url
         self.storage = Storage(tmp)
         stack.callback(self.storage.stop)
         self.a, self.b = Computer("A", tmp, watcher_interval), Computer("B", tmp, watcher_interval)
@@ -258,6 +339,8 @@ class Run:
         self.manager_a = manager_a = TeamManager(a.root, alice, a.port)
         self.keys = keys = {"access_key": storage.access_key, "secret_key": storage.secret_key}
         manager_a.add_cloud_storage(protocol="s3", url=storage.endpoint, **keys)
+        if self.ntfy_url:
+            manager_a.set_notification_service("ntfy", self.ntfy_url)
         manager_a.create_team(TEAM)
         manager_a.register_app_for_participant(sync.HUB_APP_NAME)
         manager_a.activate_app_for_team(TEAM, sync.HUB_APP_NAME)
@@ -299,6 +382,7 @@ class Run:
         (participant,) = self.manager_a.list_teammates(TEAM)
         anyio.run(self.manager_a.fetch_teammate_core, TEAM, participant["id"])
         self.manager_a.integrate_core_sources(TEAM)
+        anyio.run(self.manager_a._tell_hub_team_changed, TEAM)  # as the web Manager does
 
     # -- checks -----------------------------------------------------------------
 
@@ -371,7 +455,7 @@ class Run:
         started = time.monotonic()
         b.edit("peas on strings")
         self.expect("B's first edit reached A with nobody's help", self.until(self.settled_after(original), 45))
-        say(f"It took {time.monotonic() - started:.0f}s. The Managers exchange every 5 seconds here; their default is 60.")
+        say(f"It took {time.monotonic() - started:.0f}s.")
         self.until(lambda: self.manager_a.get_team_sync_status(TEAM) == self.manager_b.get_team_sync_status(TEAM) == "synced", 15)
         heads = [m._team_repo(TEAM).head() for m in (self.manager_a, self.manager_b)]
         time.sleep(12)
@@ -548,6 +632,7 @@ class Run:
         manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(MANUAL))  # noqa: E731
         before, stored, head = manual(), self.storage.objects(NICHE), a.head()
         provisioning.rotate_team_sender_key(b.root, b.alice, TEAM)
+        anyio.run(self.manager_b._tell_hub_team_changed, TEAM)
         self.expect("B uploaded the unchanged folder again", self.until(lambda: b.said("Uploaded everything again")))
         self.expect("The stored folder has a new upload", self.storage.objects(NICHE).keys() > stored.keys())
         time.sleep(8)
@@ -557,35 +642,208 @@ class Run:
         b.edit("chard in the corner")
         self.expect("B's next edit still reached A", self.until(self.settled_after(head)))
 
+    def measure(self, label, seconds=60):
+        time.sleep(12)  # let MinIO's own totals catch up
+        (before, sent_before), started = self.storage.traffic(), time.monotonic()
+        time.sleep(seconds)
+        (after, sent), minutes = self.storage.traffic(), (time.monotonic() - started) / 60
+        counts = {op: round((n - before.get(op, 0)) / minutes) for op, n in after.items() if n != before.get(op, 0)}
+        say(f"{label}: {sum(counts.values())} requests and {round((sent - sent_before) / minutes / 1024)} KB "
+            f"downloaded a minute, for both computers together. {counts}")
+        return counts
+
+    def quiet_looks(self):
+        """What looking anyway costs, and that it changes nothing"""
+        a, b = self.a, self.b
+        budget = a.home / MANUAL / "2026.txt"
+        budget.write_text("seeds 99\n")
+        self.warm_up()
+        state = lambda: (a.head(), b.head(), a.head(MANUAL), budget.read_text(), self.storage.heads_and_counts())  # noqa: E731
+        time.sleep(a.look_interval + 2)
+        before, lines = state(), (len(a.lines), len(b.lines))
+        self.measure("Hubs and watchers", 3 * a.look_interval)
+        self.expect("Nothing was saved, uploaded or said", (before, lines) == (state(), (len(a.lines), len(b.lines))))
+        a.open_manager(), b.open_manager()
+        time.sleep(a.look_interval + 2)  # their first exchange may publish
+        before = state()
+        self.measure("Hubs, watchers and Managers", 3 * a.look_interval)
+        self.expect("Nothing was saved or uploaded with Managers open either", before == state())
+
     def idle(self):
         """Count storage traffic while nobody edits, at the default settings"""
         a, b = self.a, self.b
         self.warm_up()
         heads = a.head(), b.head()
-
-        def measure(label, seconds=60):
-            time.sleep(12)  # let MinIO's own totals catch up
-            (before, sent_before), started = self.storage.traffic(), time.monotonic()
-            time.sleep(seconds)
-            (after, sent), minutes = self.storage.traffic(), (time.monotonic() - started) / 60
-            counts = {op: round((n - before.get(op, 0)) / minutes) for op, n in after.items() if n != before.get(op, 0)}
-            say(f"{label}: {sum(counts.values())} requests and {round((sent - sent_before) / minutes / 1024)} KB "
-                f"downloaded a minute, for both computers together. {counts}")
-            return counts
+        measure = self.measure
 
         for computer in (a, b):
             computer.stop_watch()
             _shut_down(computer.hub)
-            computer.watcher_interval = 60
+            computer.watcher_interval = 0 if self.ntfy_url else 60
             computer.start_hub()
             computer.wait_for_hub()
         hubs = measure("Hubs only")
         for computer in (a, b):
-            computer.interval = 15
+            computer.retry = 15
             computer.start_watch()
         both = measure("Hubs and watchers")
+        for computer in (a, b):
+            computer.open_manager()
+        measure("Hubs, watchers and Managers, just opened")
+        measure("Hubs, watchers and Managers, a minute later")
         self.expect("The watchers uploaded nothing", both.get("putobject", 0) <= hubs.get("putobject", 0))
         self.expect("Heads stayed still", heads == (a.head(), b.head()))
+
+    def leave_after_upload(self, fault=None, outage=False, b_stays=False):
+        """B uploads an edit, then goes away at once"""
+        a, b, storage = self.a, self.b, self.storage
+        if fault:
+            _shut_down(b.hub)
+            b.start_hub(faulty=True)
+            b.wait_for_hub()
+        budget = a.home / MANUAL / "2026.txt"
+        budget.write_text("seeds 99\n")
+        manual = lambda: (a.head(MANUAL), budget.read_text(), storage.objects(MANUAL))  # noqa: E731
+        self.warm_up()
+
+        rounds = 3 * a.watcher_interval
+        time.sleep(a.watcher_interval + 5)
+        before, old, manual_before = storage.heads_and_counts(), a.head(), manual()
+        lines, known = len(a.lines), a.own_count()
+        self.expect("Storage and A were still, and A's Hub knew the stored count",
+                    f"{a.context.berth_id}: {known}" in "\n".join(
+                        content.decode().replace("'", "").replace('"', "")
+                        for (_, path), content in before.items() if path == "signals.yaml"))
+        if fault:
+            b.fault.write_text(fault)
+        started = time.monotonic()
+        b.edit("basil by the door")
+        self.expect("B said it uploaded the edit", self.until(
+            lambda: b.head() != old and b.said(f"Uploaded. ({b.head()[:12]})")))
+        commit = b.head()
+        if not b_stays:
+            b.kill_watch(), b.hub.kill(), b.hub.wait()
+        after = storage.heads_and_counts()
+        changed = sorted(path for (bucket, path) in after if after[bucket, path] != before.get((bucket, path)))
+        say(f"B {'stays on' if b_stays else 'is gone'}. Its commit is {commit[:12]}. Heads and counts that changed in storage: {changed}")
+        head = f"niches/{NICHE}/{LATEST_LINK_PATH}"
+        if fault == "announcement":
+            self.expect("B's Hub lost one announcement", b.losses() == 1)
+        if fault != "count":
+            self.expect("The folder's head and the count both moved", changed == [head, "signals.yaml"])
+            arrived = self.until(lambda: a.head() == commit, rounds + 15)
+            self.expect(f"B's edit reached A within {time.monotonic() - started:.1f}s of the save",
+                        arrived and b"basil" in a.contents()["beds.txt"])
+        else:
+            say(f"B's Hub has tried to write the count {b.losses()} times.")
+            self.expect("Only the folder's head moved", changed == [head])
+        if b_stays:
+            time.sleep(5)
+            self.expect("A still had the old version", a.head() == old)
+            b.fault.unlink()
+            mended = time.monotonic()
+            say(f"B's Hub can write the count again, after trying {b.losses()} times.")
+            arrived = self.until(lambda: a.head() == commit, 75 + a.watcher_interval)
+            self.expect(f"A had B's exact commit {time.monotonic() - mended:.1f}s later, with nobody's help",
+                        arrived and b"basil" in a.contents()["beds.txt"])
+            self.expect("The count rose once", a.own_count() == known + 1)
+        elif fault == "count" and a.look_interval:
+            if outage:
+                storage.stop()
+                self.expect("A had not looked before storage went down", a.head() == old)
+                self.expect("A's next look failed", self.until(
+                    lambda: a.said("Couldn't check for changes", lines), a.look_interval + 15))
+                storage.start()
+                say("Storage is back.")
+            arrived = self.until(lambda: a.head() == commit, a.look_interval + 15)
+            self.expect(f"A had B's exact commit within {time.monotonic() - started:.1f}s of the save, with B still gone",
+                        arrived and b"basil" in a.contents()["beds.txt"])
+            time.sleep(a.look_interval + 2)
+            self.expect("After one more look, A had applied it once and committed nothing", a.head() == commit
+                        and sum("Updated from another" in line for line in a.lines[lines:]) == 1)
+            self.expect("A's Hub still knew only the old count", a.own_count() == known)
+        elif fault == "count":
+            time.sleep(12)  # let MinIO's own totals catch up
+            requests = storage.traffic()[0]
+            time.sleep(rounds + 5)
+            reads = {op: n - requests.get(op, 0) for op, n in storage.traffic()[0].items() if n != requests.get(op, 0)}
+            say(f"{time.monotonic() - started:.0f}s after the save, A's Hub knows of {a.own_count()} uploads, as before the edit "
+                f"({known}). In the last {rounds + 5}s it made these requests: {reads}")
+            self.expect("A's Hub kept reading storage and saw the old count", bool(reads) and a.own_count() == known)
+            self.expect("A still had the old version and had said nothing", a.head() == old
+                        and b"basil" not in a.contents()["beds.txt"] and len(a.lines) == lines)
+            say("Restarting only A's watcher.")
+            a.stop_watch()
+            started = time.monotonic()
+            a.start_watch()
+            arrived = self.until(lambda: a.head() == commit)
+            self.expect(f"A had B's exact commit {time.monotonic() - started:.1f}s later, with B still gone",
+                        arrived and b"basil" in a.contents()["beds.txt"])
+        self.expect("The manual folder kept its edit, and nothing about it was uploaded", manual() == manual_before)
+
+    def missed_counter(self):
+        """The same, but B's Hub fails to raise the count that A's Hub watches"""
+        self.leave_after_upload("count")
+
+    def missed_counter_and_storage(self):
+        """The same, and A's next look fails because storage is down"""
+        self.leave_after_upload("count", outage=True)
+
+    def missed_announcement(self):
+        """B's Hub raises the count, but its ntfy message goes missing"""
+        self.leave_after_upload("announcement")
+
+    def late_counter(self):
+        """B's Hub fails to raise the count, stays on, and can raise it later"""
+        self.leave_after_upload("count", b_stays=True)
+
+    def missed_core_count(self):
+        """A newly linked B sends its permission to sign to Core, but Core's count never rises"""
+        a, b, storage = self.a, self.b, self.storage
+        _shut_down(b.hub)
+        b.start_hub(faulty=True)
+        b.wait_for_hub()
+        a.start_watch(), b.start_watch()
+        original = a.head()
+        b.edit("peas on strings")
+        self.expect("A had B's sender key but not its permission to sign", self.until(lambda: a.said("(missing_authority)")))
+        a.open_manager()
+        time.sleep(8)  # its first exchange, and any that follows from it
+        core = provisioning._team_core_berth_id_from_db(a.root / "Participants" / a.alice / TEAM / "Sync" / "core.db").hex()
+        before = storage.heads_and_counts()
+        b.fault.write_text(f"count {core}")
+        b.open_manager()
+        self.expect("B's Manager uploaded Core, and its Hub failed to raise Core's count", self.until(lambda: b.losses() >= 5))
+        time.sleep(3)
+        after = storage.heads_and_counts()
+        changed = sorted(path for where, path in after if after[where, path] != before.get((where, path)))
+        self.expect("Only Core's head moved", changed == [LATEST_LINK_PATH])
+
+        started, first = time.monotonic(), b.head()
+        b.edit("basil by the door")
+        self.expect("B said it uploaded a second edit", self.until(
+            lambda: b.head() != first and b.said(f"Uploaded. ({b.head()[:12]})")))
+        commit = b.head()
+        _shut_down(b.manager), b.kill_watch(), b.hub.kill(), b.hub.wait()
+        now = storage.heads_and_counts()
+        label = {b.context.berth_id: "Files count", core: "Core count"}
+        moved = sorted(next((name for berth, name in label.items() if berth in text.decode()), "another count")
+                       if path == "signals.yaml" else path
+                       for (where, path), text in now.items() if text != after.get((where, path)))
+        say(f"B is gone. Heads and counts that changed with this edit: {moved}")
+        self.expect("The folder's head and the Files count both moved", {f"niches/{NICHE}/{LATEST_LINK_PATH}", "Files count"} <= set(moved))
+        if a.look_interval:
+            arrived = self.until(lambda: a.head() == commit, a.look_interval + 20)
+            self.expect(f"A had both of B's edits within {time.monotonic() - started:.1f}s of the last save, with B still gone", arrived)
+            return
+        arrived = self.until(lambda: a.head() == commit, 30)
+        self.expect("30s later nothing had woken A's Manager, and A still had the original line", not arrived and a.head() == original)
+        say("Restarting only A's Manager.")
+        _shut_down(a.manager)
+        started = time.monotonic()
+        a.open_manager()
+        arrived = self.until(lambda: a.head() == commit)
+        self.expect(f"A had both of B's edits {time.monotonic() - started:.1f}s later", arrived)
 
     def interactive(self):
         print("\nThese folders are temporary. Run one command in each of two terminals, then edit either folder.\n")
@@ -606,19 +864,36 @@ class Run:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--check", choices=["first_edit", "open_managers", "everyday", "pauses", "interruptions", "new_key", "idle"])
+    parser.add_argument("--check", choices=["first_edit", "open_managers", "everyday", "pauses", "interruptions", "new_key", "idle",
+                                             "leave_after_upload", "missed_counter", "missed_counter_and_storage",
+                                             "missed_announcement", "late_counter", "missed_core_count", "quiet_looks"])
     parser.add_argument("--hub-interval", type=int, default=5,
                         help="seconds between the Hubs' background rounds (a Hub's own default is 60)")
+    parser.add_argument("--ntfy", action="store_true", help="turn off the Hubs' polling and use a local ntfy server")
+    parser.add_argument("--keep-polling", action="store_true", help="with --ntfy, leave the Hubs' polling on too")
+    parser.add_argument("--look-every", type=int, default=0,
+                        help="seconds between the Hubs' reminders to look in storage (a Hub's own default is 300)")
     args = parser.parse_args()
+    Computer.look_interval = args.look_every
+    if args.check in ("missed_counter_and_storage", "quiet_looks") and not args.look_every:
+        parser.error(f"{args.check} needs --look-every")
+    if args.check == "missed_announcement" and not (args.ntfy and args.keep_polling):
+        parser.error("missed_announcement needs --ntfy --keep-polling")
+    if args.check == "missed_counter" and args.ntfy and not args.look_every:
+        parser.error("missed_counter counts the Hubs' polling rounds, which --ntfy turns off")
     with contextlib.ExitStack() as stack:
         tmp = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="files-watch-", ignore_cleanup_errors=True)))
         say("Starting MinIO and two Hubs, and linking two computers")
-        run = Run(tmp.resolve(), stack, args.hub_interval)
+        if args.ntfy:
+            run = Run(tmp.resolve(), stack, args.hub_interval if args.keep_polling else 0,
+                      stack.enter_context(local_ntfy())["url"])
+        else:
+            run = Run(tmp.resolve(), stack, args.hub_interval)
         if args.check:
             check = getattr(run, args.check)
             say(f"== {check.__doc__} ==")
             check()
-            for computer in (run.a, run.b):
+            for computer in (c for c in (run.a, run.b) if c.watcher):
                 run.expect(f"{computer.name}'s watcher stopped cleanly", computer.stop_watch() == 0)
         else:
             with contextlib.suppress(KeyboardInterrupt):

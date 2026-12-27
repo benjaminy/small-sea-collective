@@ -2,6 +2,7 @@
 
 import contextlib
 import fnmatch
+import math
 import os
 import pathlib
 import shlex
@@ -22,9 +23,12 @@ from ssc_files import files, sync
 # computer, and would make this checkout look dirty and block updates.
 EDITOR_SCRATCH = ["*.swp", "*.swo", "*.swx", "*~", ".#*", "#*#", "~$*", ".~lock.*#", ".DS_Store"]
 
-# How often to look for local edits. Looking in the store costs requests, so
-# that has its own, longer interval.
+# How often to look for local edits. This never looks in the store; the Hub
+# says when there is something new there.
 LOCAL_INTERVAL = 1.0
+
+# How long the Hub may hold one request while there is no news.
+HUB_WAIT = 60
 
 
 class WatchStopped(Exception):
@@ -77,6 +81,8 @@ class FolderWatch:
         self.unsettled = None  # (fingerprint, when first seen)
         self.last_state = None
         self.refreshed_for = None  # the readers marker we last uploaded everything again for
+        self.news = True  # whether the store may hold something this watcher hasn't dealt with
+        self.failed = False  # whether the last exchange failed in a way that only time may fix
 
     def say_once(self, state, text):
         """Report a lasting condition when it starts, not on every poll."""
@@ -127,13 +133,49 @@ class FolderWatch:
 
     # -- polling ------------------------------------------------------------
 
-    async def run(self, interval):
-        """Poll until cancelled."""
+    async def run(self, retry):
+        """Watch until cancelled, waiting retry seconds before repeating something that failed."""
         await self.start()
-        next_look = 0
+        stopped = None
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(self.listen, retry)
+            try:
+                await self.keep_in_step(retry)
+            except Exception as exc:
+                stopped = exc  # raised below, because the task group would wrap it
+            tasks.cancel_scope.cancel()
+        raise stopped
+
+    async def listen(self, retry):
+        """Set self.news whenever the Hub reports a push or a change in the team."""
+        marker = None
         while True:
-            if await self.poll(look=time.monotonic() >= next_look):
-                next_look = time.monotonic() + interval
+            try:
+                async with sync.hub_http(**self.hub) as http:
+                    while True:
+                        session = SmallSeaSession(http, sync.cached_session_token(self.team))
+                        latest = (await session.watch_notifications(marker, timeout=HUB_WAIT))["marker"]
+                        self.news = self.news or latest != marker
+                        marker = latest
+            except self.RETRY_LATER:
+                # Trying an exchange tells the user what is wrong.
+                self.news, marker = True, None
+                await anyio.sleep(retry)
+
+    async def keep_in_step(self, retry):
+        settled, retry_at = None, math.inf
+        while True:
+            heads = self.niche_repo.head(), self.registry_repo.head()
+            # A commit that isn't ours, such as a `publish` by hand, also needs sending.
+            look = self.news or heads != settled or time.monotonic() >= retry_at
+            self.news = False
+            if await self.poll(look):
+                # If the exchange moved a head, look once more, in case a
+                # person's commit slipped in too.
+                settled = heads
+                retry_at = time.monotonic() + retry if self.failed else math.inf
+            else:
+                self.news = self.news or look
             await anyio.sleep(LOCAL_INTERVAL)
 
     async def poll(self, look=True):
@@ -145,6 +187,7 @@ class FolderWatch:
         try:
             if self.merge_in_progress():
                 self.explain_open_merge()
+                self.news = True  # undoing the merge moves no head, but Files should try again
                 return False
             saved = await self.save_local()
             if saved is None or not (saved or look):
@@ -252,6 +295,7 @@ class FolderWatch:
         Return False if something changed meanwhile, here or in the store, so
         that looking again at once is worthwhile.
         """
+        self.failed = False
         try:
             fetched = await self.call(sync.fetch_self_via_hub)
         except sync.SelfFetchNoHeadError:
@@ -381,6 +425,7 @@ class FolderWatch:
                           f"An update is waiting that this computer can't verify ({reasons}). "
                           "It was not applied. Will keep checking.")
         else:
+            self.failed = True
             self.say_once(("waiting", action, type(cause)),
                           f"Couldn't {action}. Your saved work is here. {self.reason(cause)} Will keep trying.")
 

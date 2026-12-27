@@ -271,8 +271,8 @@ def test_overlapping_refreshes_do_not_move_the_adopted_count_backwards(
 
     counts = iter([5, 6])
 
-    async def watch(self, known, timeout=0, known_self_count=None):
-        return {"self_updated_count": next(counts)}
+    async def watch(self, since=None, timeout=0):
+        return {"own_count": next(counts)}
 
     first_in_fetch = anyio.Event()
     release = anyio.Event()

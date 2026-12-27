@@ -275,8 +275,10 @@ It says which folder it will sync and what is waiting there before it exchanges 
 
 - It commits an edit once the folder has been still for a second, even if storage is unavailable.
   Without the Hub it can't sign, so the edit stays in the folder until the Hub returns.
-- It looks for changes from the participant's other devices every `--interval` seconds, and straight after each save.
+- It looks for changes from the participant's other devices when the Hub reports a push or a change in the team, and straight after each save.
   It applies or combines them only if the checkout is clean and Git finds no overlap.
+- After a failure that only time may fix, such as unreachable storage, it tries again every `--retry` seconds.
+  It never looks in the store on a schedule, so how soon it hears of a change depends on [how the Hub learns of pushes](../small-sea-hub/spec.md#learning-of-a-teammates-push-without-polling).
 - It pushes only this folder and the registry.
   Other folders stay as they are, even if the readers marker has changed; their own next push uploads them in full.
 - If the readers marker changes while the folder is unchanged, the device that last uploaded it uploads it again in full, once.

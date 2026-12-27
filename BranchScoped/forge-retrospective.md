@@ -86,5 +86,5 @@ We have no evidence yet that the cost of searching old copies is justified, or t
 
 Revisit availability when a real app needs to survive the loss of its last active publisher.
 Revisit full uploads when a real workload makes their cost visible.
-For now, [return to the Files handoff](plan.md#next-files-handoff).
+For now, [return to Files](plan.md).
 Find out what Alice thinks “Uploaded” promises before giving her another status to interpret.

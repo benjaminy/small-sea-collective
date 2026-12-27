@@ -383,19 +383,21 @@ class SmallSeaSession:
 
     async def watch_notifications(
         self,
-        known: dict,
+        since: Optional[str] = None,
         timeout: int = 30,
-        known_self_count: Optional[int] = None,
     ) -> dict:
-        """Wait until a teammate's publication count exceeds the known one.
+        """Wait up to timeout seconds for news: a push, or a change in what the Hub knows of the team.
 
-        known: {teammate_id_hex: last_known_count}. Returns at once if the Hub
-        already has a higher count; otherwise waits up to timeout seconds.
+        Returns {"marker", "peers": {teammate_id_hex: pushes}, "own_count": pushes}.
+        Pass the marker back as `since` once everything in the reply is dealt
+        with. The reply holds the same marker if nothing changed. Without
+        `since`, returns at once. Your own pushes from this device count as news.
         """
-        payload = {"known": known, "timeout": timeout}
-        if known_self_count is not None:
-            payload["known_self_count"] = known_self_count
-        return await self._post("/notifications/watch", payload)
+        return await self._post("/notifications/watch", {"since": since, "timeout": timeout})
+
+    async def team_changed(self) -> None:
+        """Manager only: say that this device now knows more about the team."""
+        await self._post("/manager/team_changed", {})
 
     async def _post(self, path: str, json_data: dict):
         return await self._send("POST", path, json=json_data)

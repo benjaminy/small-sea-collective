@@ -523,20 +523,17 @@ def test_admission_watch_endpoint_stays_fast_when_hub_wait_succeeds(playground_d
 
 
 class _WatchSession:
-    """A fake async team session: one peer, and a watch that reports an update."""
+    """A fake async team session whose watch always reports news."""
 
     def __init__(self, *, hub_down=False):
         self.hub_down = hub_down
         self.watched = None
 
-    async def session_peers(self):
+    async def watch_notifications(self, since=None, timeout=30):
         if self.hub_down:
             raise SmallSeaHubUnavailable()
-        return [{"teammate_id": "aa", "signal_count": 2}]
-
-    async def watch_notifications(self, known, timeout=30):
-        self.watched = (known, timeout)
-        return {"updated": {"aa": 3}}
+        self.watched = (since, timeout)
+        return {"marker": "later" if since else "now"}
 
 
 def _watching_manager(playground_dir, monkeypatch, session):
@@ -554,12 +551,12 @@ def _watching_manager(playground_dir, monkeypatch, session):
     return manager
 
 
-def test_admission_wait_watches_from_the_peers_known_counts(playground_dir, monkeypatch):
+def test_admission_wait_watches_from_the_present_state(playground_dir, monkeypatch):
     session = _WatchSession()
     manager = _watching_manager(playground_dir, monkeypatch, session)
 
     assert anyio.run(manager.wait_for_team_admission_signal, "ProjectX", 7) is True
-    assert session.watched == ({"aa": 2}, 7)
+    assert session.watched == ("now", 7)
 
 
 def test_admission_wait_gives_up_soon_after_its_own_timeout(playground_dir, monkeypatch):

@@ -63,6 +63,8 @@ The marker is null in a NoteToSelf session and in one that doesn't encrypt.
 [Files](../ssc-files/spec.md#when-someone-may-be-unable-to-open-earlier-uploads) checks the marker on every push.
 
 `POST /session/verify` judges every commit reachable from a head, and names the teammate who signed each authorized one.
+The Hub checks each valid signature once and remembers, until it restarts, which key signed the commit and the scope it names.
+It judges the authority of that key afresh on every request, so a change in the team takes effect at once.
 A commit signed by a removed teammate is still `authorized` if this Hub judged it so before it learned of the removal.
 Otherwise the result is `needs_decision`: the app asks its user, then sends the exact commit IDs they accepted to `POST /session/accept_commits`.
 The Hub refuses the entire request with 409 unless every ID is pending from verification in this session.
@@ -120,12 +122,12 @@ Everything important is persisted to durable storage:
 | Berth cloud allocations | NoteToSelf shared DB (`berth_cloud_allocation` table) |
 | Cloud credentials | NoteToSelf device-local DB (`cloud_storage_credential` table) |
 
-The Hub's in-process state (`watched_sessions`, `watched_peers`, `peer_counts`) is
+The Hub's in-process state (`watched_sessions`, `watched_peers`, `peer_counts`, `own_counts`) is
 derived entirely from these durable sources and is **rebuilt at startup**:
 
 1. `watched_sessions` is repopulated by reading all confirmed session rows from the Hub DB.
 2. `watched_peers` is repopulated by reading each session's team DB teammate list (excluding self).
-3. `peer_counts` is repopulated by the peer watcher's first pass (which runs immediately on startup rather than after the full poll interval).
+3. `peer_counts` and `own_counts` are repopulated by the peer watcher's first pass (which runs immediately on startup rather than after the full poll interval).
 
 This means that after a Hub restart, an app that reconnects with its existing session token
 and calls `POST /notifications/watch` will receive updated counts within the watcher's first
@@ -476,22 +478,51 @@ tokens live in device-local `notification_service_credential`.
 ### Supported protocols
 
 **ntfy** (`protocol = "ntfy"`): Self-hosted or public pub/sub service.
-Requires `url` (ntfy server base URL). The ntfy topic is derived automatically as
-`ss-{sha256("{team}/{app}")[:16]}`, so all participants sharing a berth converge on the
-same topic without any configuration. Set `access_key` if your ntfy server requires auth.
+Requires `url` (ntfy server base URL).
+Participants who choose the same server share the topic `ss-<berth_id>` for that berth.
+The Hub listens once per server and berth and retries failed announcements separately for each destination.
 
 **Gotify** (`protocol = "gotify"`): Self-hosted push notification server.
 Requires `url` (Gotify server base URL), `access_key` (app token for publishing), and
 `access_token` (client token for reading, defaults to app token if omitted).
 The Hub only publishes to Gotify; nothing reads Gotify messages yet.
 
+### Learning of a teammate's push without polling
+
+After an upload with `notify`, the Hub publishes `{"event": "push", "count": N}` to the berth's ntfy topic.
+The message says only that something changed; the count in `signals.yaml` is what teammates' Hubs act on.
+
+Each Hub listens to the topic of every berth its sessions use, and to their teams' Core topics, where teammates deliver sender keys.
+It runs a watcher pass:
+
+- on each push message; it ignores any other text on the topic.
+- each time a connection opens, which finds pushes announced while it was not listening.
+  A connection that falls silent for 100 seconds counts as dead, since ntfy sends a keepalive every 45 seconds by default.
+- when the Manager calls `POST /manager/team_changed`.
+
+Passes run one at a time, and requests that arrive during a pass share the next one.
+
+If the Hub stores an upload but cannot raise the count in `signals.yaml`, it keeps trying for as long as it runs, in rounds of about two minutes that each watcher pass can start again.
+The upload itself has succeeded, so the app is not told.
+If the Hub stops first, other computers find the upload when they next [look anyway](#sync-notification-endpoints).
+
+If ntfy does not accept a push message, the Hub retries it for about two minutes and then logs a warning.
+When the server itself is down, teammates' Hubs lose their connections too, and catch up when they reconnect.
+A Hub that stops between the upload and the message does not announce that push when it restarts.
+
+The Hub also polls every `SMALL_SEA_WATCHER_INTERVAL` seconds (60 by default), which covers teams without a shared ntfy server.
+Setting it to 0 turns polling off after one pass at startup.
+That is for experiments: some failed work, such as an unfinished inbox read, is retried only on a later pass.
+
 ### Watcher-triggered notifications
 
-When the peer watcher detects that a teammate's push count has increased, it fires a push
-notification to the participant's configured service ("A teammate has pushed new data").
-At most one notification is sent per berth per watcher round, regardless of how many
-sessions or peers triggered the change. If no notification service is configured, the watcher
-skips silently.
+When a teammate's push count increases, the Hub sends “A teammate has pushed new data” through the recipient's configured service, if any.
+It sends at most one alert per participant and berth in each round.
+The recipient may use a different server from the sender, or the sender may have no service.
+A Hub sends no alert if it already heard the sender's own announcement on the recipient's ntfy server, because the recipient's phone got that one too.
+It also sends none for the first counts it reads from a teammate after starting or opening a session, because those pushes may be old.
+If a Hub's poll finds a push before the announcement arrives, people on that topic can still see both.
+These plain-text alerts do not trigger watcher passes.
 
 When the peer watcher adopts a new local team-DB view, it also asks the
 Manager-owned admission-event helper for newly visible teammate
@@ -949,25 +980,42 @@ Errors: `404` if the peer's `signals.yaml` does not exist yet.
 
 ### Sync notification endpoints
 
-**`POST /notifications/watch`** — Long-poll for peer sync updates.
-
-The client supplies its current known push counts per peer teammate. If the Hub already has higher
-counts for any of them, returns immediately. Otherwise blocks until a peer's count increases,
-or until timeout.
+**`POST /notifications/watch`** — Wait until something this session can see changes.
 
 ```json
-{ "known": { "<teammate_id_hex>": <last_known_count>, ... }, "timeout": 30 }
+{ "since": "<marker>", "timeout": 30 }
 ```
 
 Response:
 ```json
-{ "updated": { "<teammate_id_hex>": <new_count>, ... } }
+{ "marker": "<opaque>", "peers": { "<teammate_id_hex>": <push count>, ... }, "own_count": <push count> }
 ```
 
-`updated` is empty on timeout or on a structural change (membership update, local `notify=True`
-upload from another session on the same berth, or any local team-DB revision change detected by
-the watcher). An empty response is not an error — it is the signal to re-enumerate local team
-state before the next watch call.
+The marker stands for the state the reply describes.
+The Hub answers once that state differs from `since`, or after `timeout` seconds with the same marker.
+Without `since`, or with a timeout of 0, it answers at once.
+A change between two calls is not missed, because the next call compares states instead of waiting for an event.
+
+The state covers:
+
+- `peers`: how often each teammate has pushed to this berth.
+- `own_count`: how often this participant has pushed to it, from any of their devices, including this one.
+- What this device knows of the team: its team database and which sender keys it has.
+  The reply doesn't say what changed there.
+  An app that was refused for lack of a permission or a key tries again.
+- How many times apps were due to look anyway.
+  The marker changes every `SMALL_SEA_LOOK_INTERVAL` seconds (300 by default) even without news, in case news went missing.
+  For example, an upload whose push count never rose is in storage, but no Hub can report it.
+  Other news neither delays nor replaces this, and 0 turns it off.
+
+A new marker means that something may have changed, so an app must be able to act on it twice without harm.
+The Hub checks the state when it hears of a push from any device, when it signs for an app, at the end of each watcher pass, and at each call.
+
+**`POST /manager/team_changed`** — Run a watcher pass now.
+Manager sessions only.
+The Manager calls this after it combines Core from another of the participant's devices.
+New team facts can make an earlier push readable, and without this call the Hub would not look until its next pass.
+Returns `{ "ok": true }` before the pass has finished.
 
 ---
 

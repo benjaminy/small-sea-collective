@@ -110,7 +110,7 @@ def commit_message_with_context(message: str, context: WorkContext) -> str:
 
 def context_from_commit(repo, commit: str) -> WorkContext:
     """Read one context trailer from an original commit object; verify its signature separately."""
-    raw = repo._run_binary(["cat-file", "commit", commit]).stdout
+    raw = repo._run_binary(["--no-replace-objects", "cat-file", "commit", commit]).stdout
     return context_from_commit_bytes(raw)
 
 

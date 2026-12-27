@@ -123,7 +123,8 @@ def test_two_first_signal_bumps_both_count(playground_dir, monkeypatch, same_ber
 
     backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
     adapter = RacingAdapter()
-    monkeypatch.setattr(backend, "_lookup_session", lambda _s: types.SimpleNamespace(berth_id=berth_id))
+    monkeypatch.setattr(backend, "_lookup_session", lambda _s: types.SimpleNamespace(
+        berth_id=berth_id, participant_id=bytes(16)))
     monkeypatch.setattr(backend, "_make_storage_adapter", lambda _s: adapter)
     monkeypatch.setattr(backend, "_ntfy_publish_signal", lambda *_a: None)
 

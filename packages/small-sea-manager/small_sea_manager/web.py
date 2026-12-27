@@ -35,6 +35,9 @@ templates = Jinja2Templates(directory=_template_dir)
 _NOTETOSELF = "NoteToSelf"
 _LOG = logging.getLogger(__name__)
 
+#: How many seconds the Hub may hold a request for news of a team before answering that there is none.
+_HUB_WAIT = 60
+
 #: What the user should do about a pending route. Every reason is retryable.
 _ROUTE_HELP = {
     "storage_not_configured": "Add cloud storage below, then retry.",
@@ -206,35 +209,60 @@ _ROUTE_DELIVERY_NOTICE = {
 }
 
 
-async def _exchange_with_own_devices(manager: TeamManager, interval: float):
+async def _exchange_with_own_devices(manager: TeamManager, retry: float):
     """Keep each connected team's Core in step with this participant's other devices.
 
     Uses only sessions the person has already opened, so it never asks for a PIN.
     """
-    last_outcome = {}
-    while True:
-        for team in manager.list_teams():
-            name = team["name"]
-            if name == _NOTETOSELF or manager.session_state(name) != "active":
+    following = set()
+    async with anyio.create_task_group() as teams:
+        while True:
+            confirmed = manager.session_confirmed
+            for name in set(manager.connected_teams()) - following:
+                following.add(name)
+                teams.start_soon(_exchange_on_news, manager, name, retry, following)
+            await confirmed.wait()
+
+
+async def _exchange_on_news(manager: TeamManager, name: str, retry: float, following: set):
+    """Exchange one team's Core each time the Hub reports news of it, until the person disconnects it.
+
+    After a failure, tries again after retry seconds, or sooner if there is news.
+    """
+    seen, failed, last_outcome = None, False, None
+    while name in manager.connected_teams():
+        try:
+            news = await manager.wait_for_team_news(name, seen, retry if failed else _HUB_WAIT)
+        except Exception as exc:
+            outcome, news = f"failed: {type(exc).__name__}: {exc}", None
+        else:
+            # The person may have closed the session while the Hub held the request.
+            if name not in manager.connected_teams():
+                break
+            if news == seen and not failed:
                 continue
+            # From before the exchange, so that what changes during it is news.
+            seen = news
             try:
-                outcome = await manager.exchange_core_with_own_devices(name)
+                outcome, failed = await manager.exchange_core_with_own_devices(name), False
             except Exception as exc:
-                outcome = f"failed: {type(exc).__name__}: {exc}"
-            if outcome != last_outcome.get(name):
-                _LOG.info("Core exchange with our other devices, team %s: %s", name, outcome)
-            last_outcome[name] = outcome
-        await anyio.sleep(interval)
+                outcome, failed = f"failed: {type(exc).__name__}: {exc}", True
+        if outcome != last_outcome:
+            _LOG.info("Core exchange with our other devices, team %s: %s", name, outcome)
+        last_outcome = outcome
+        if news is None:
+            await anyio.sleep(retry)
+    following.discard(name)
 
 
 def create_app(
-    root_dir: str, participant_hex: str, hub_port: int = 11437, *, exchange_interval: float = 60
+    root_dir: str, participant_hex: str, hub_port: int = 11437, *, exchange_retry: int = 15
 ) -> FastAPI:
     """Create a configured FastAPI application."""
     @contextlib.asynccontextmanager
     async def lifespan(app):
         async with anyio.create_task_group() as background:
-            background.start_soon(_exchange_with_own_devices, app.state.manager, exchange_interval)
+            background.start_soon(_exchange_with_own_devices, app.state.manager, exchange_retry)
             yield
             background.cancel_scope.cancel()
 

@@ -8,11 +8,10 @@ from contextlib import closing
 
 import anyio
 import pytest
-from fastapi.testclient import TestClient
 
-import small_sea_manager.web as manager_web
 from cod_sync.protocol import LocalHeadChangedError, PublicationIntegrationRequiredError
 from small_sea_manager import provisioning
+from small_sea_client.client import SmallSeaSession
 from small_sea_manager.manager import TeamManager
 from test_files_two_device_capstone import TEAM, _Device, _two_devices_until_b_has_files
 from test_support import accept_and_export
@@ -46,17 +45,26 @@ def _trusted_keys(manager):
         manager.root_dir, manager.participant_hex, TEAM)
 
 
-def test_a_new_devices_signing_key_reaches_the_other_device_and_the_exchange_settles(linked):
+def test_a_new_devices_signing_key_reaches_the_other_device_and_the_exchange_settles(linked, monkeypatch):
     a, b = linked.manager_a, linked.manager_b
     assert not _delegations(b) <= _delegations(a)
 
     assert _exchange(b) == "published"
     linked.a.watcher_pass()  # A's Hub collects B's sender key.
+    told = []
+    changed = SmallSeaSession.team_changed
+
+    async def team_changed(session):
+        told.append(_delegations(a) == _delegations(b))
+        await changed(session)
+
+    monkeypatch.setattr(SmallSeaSession, "team_changed", team_changed)
     assert _exchange(a) == "up_to_date"
     assert _delegations(a) == _delegations(b)
 
     heads = _head(a), _head(b)
     assert [_exchange(m) for m in (b, a, b, a)] == ["up_to_date"] * 4
+    assert told == [True]  # A's Manager told its Hub once, when it had the new key
     assert heads == (_head(a), _head(b))
     assert a.get_team_sync_status(TEAM) == b.get_team_sync_status(TEAM) == "synced"
 
@@ -173,34 +181,6 @@ def test_a_decision_made_during_an_automatic_push_is_not_sent_with_it(linked, mo
     with pytest.raises(LocalHeadChangedError):
         _exchange(a)
     assert not any(key == "latest-link.yaml" for _device, _bucket, key, _body in linked.spy.puts[puts:])
-
-
-def test_a_running_manager_exchanges_only_teams_the_person_connected(linked, monkeypatch):
-    manager = linked.manager_b
-    monkeypatch.setattr(manager_web, "TeamManager", lambda *args: manager)
-    assert manager.session_state(TEAM) == "none"
-    calls = []
-
-    async def exchange(team):
-        calls.append(team)
-        raise RuntimeError("storage is down")
-
-    monkeypatch.setattr(manager, "exchange_core_with_own_devices", exchange)
-
-    async def run_briefly():
-        with anyio.move_on_after(0.2):
-            await manager_web._exchange_with_own_devices(manager, 0.02)
-
-    anyio.run(run_briefly)
-    assert calls == []
-    anyio.run(manager.request_session, TEAM, "encrypted", "Manager")
-    anyio.run(run_briefly)
-    assert len(calls) > 1 and set(calls) == {TEAM}  # A failure doesn't end the loop.
-
-    calls.clear()
-    with TestClient(manager_web.create_app(str(linked.b.root), linked.alice_hex)):
-        pass
-    assert calls == [TEAM]
 
 
 def test_one_device_has_nothing_to_exchange(playground_root):

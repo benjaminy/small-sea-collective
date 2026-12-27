@@ -40,11 +40,12 @@ def session(respond):
     return SmallSeaSession(http, TOKEN), requests
 
 
-async def test_watch_sends_known_counts_and_returns_updates():
-    s, requests = session(lambda r: httpx.Response(200, json={"updated": {"t1": 3}}))
-    assert await s.watch_notifications({"t1": 2}, timeout=7) == {"updated": {"t1": 3}}
+async def test_watch_sends_the_last_marker_and_returns_the_reply():
+    news = {"marker": "m2", "peers": {"t1": 3}, "own_count": 1}
+    s, requests = session(lambda r: httpx.Response(200, json=news))
+    assert await s.watch_notifications("m1", timeout=7) == news
     assert requests[0].url.path == "/notifications/watch"
-    assert json.loads(requests[0].content) == {"known": {"t1": 2}, "timeout": 7}
+    assert json.loads(requests[0].content) == {"since": "m1", "timeout": 7}
     assert requests[0].headers["authorization"] == f"Bearer {TOKEN}"
 
 

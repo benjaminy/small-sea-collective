@@ -124,6 +124,44 @@ It now does that once for each bucket while it runs, and whenever an app asks fo
 All the remaining requests are reads.
 With the watchers running, they download 45 KB a minute.
 
+## Waiting on the Hub instead of looking in storage, 2026-12-24
+
+The watcher now waits for the Hub to report a push or a change in the team, and no longer looks in storage every 15 seconds.
+With `--ntfy` the harness turns the Hubs' own polling off too, so that only ntfy tells them of changes.
+
+| Running, for both computers together | Requests a minute |
+| --- | --- |
+| Two Hubs, polling every 60 seconds | 13 |
+| The same Hubs and two watchers | 13 |
+| Two Hubs with ntfy and no polling | 0 |
+| The same Hubs and two watchers | 0 |
+
+With `--ntfy`, the checks `everyday`, `open_managers`, `pauses`, `interruptions`, `new_key` and `idle` passed.
+In `everyday`, an edit reached the other folder in 4.7 and 4.9 seconds.
+Each watcher still looks at its own folder once a second.
+Without ntfy, a change waits for the Hub's next poll, up to 60 seconds at the default setting, where the watcher used to find it within about 15.
+
+## The Manager waits on the Hub too, 2026-12-25
+
+An open Manager used to check the team's stored Core every 60 seconds for changes from Alice's other computers.
+It now waits for the Hub to report news of the team.
+In `open_managers`, B's first edit after linking, which A can't use until both Managers have exchanged B's signing key, reached A in:
+
+| Setup | Seconds |
+| --- | --- |
+| Before, ntfy only, Managers checking every 5 seconds | 13 |
+| Now, ntfy only | 4 |
+| Now, Hubs polling every 5 seconds | 11 |
+
+Each number is from one run.
+While nobody edits, two open Managers add no storage requests with ntfy and no polling.
+With Hubs polling every 60 seconds they add 2 a minute for both computers together, 16 instead of 14.
+That is probably each Hub reading one more small signal file, because an open Manager gives it another session to watch.
+
+With `--ntfy`, `first_edit`, `everyday`, `new_key` and `idle` passed as well.
+One `idle --ntfy` run failed first, because the harness combined Core on A without telling A's Hub, as the Manager does.
+The harness now tells it.
+
 ## What got in the way
 
 - **Correction, 2026-12-24.** B can attach a folder if Alice knows its name.

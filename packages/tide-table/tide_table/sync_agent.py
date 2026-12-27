@@ -70,14 +70,15 @@ class SyncAgent:
         self._publish_wanted.set()
 
     async def _watch(self):
+        since = None
         while True:
             try:
-                for peer in await self.session.session_peers():
-                    self._known.setdefault(peer["teammate_id"], 0)
-                result = await self.session.watch_notifications(dict(self._known), timeout=WATCH_TIMEOUT)
-                for teammate_id, count in result["updated"].items():
-                    await self._fetch(teammate_id)
-                    self._known[teammate_id] = count
+                news = await self.session.watch_notifications(since, timeout=WATCH_TIMEOUT)
+                for teammate_id, count in news["peers"].items():
+                    if count != self._known.get(teammate_id, 0):
+                        await self._fetch(teammate_id)
+                        self._known[teammate_id] = count
+                since = news["marker"]
             except Exception as e:
                 self.events.put_nowait(SyncFailed("fetch", e))
                 await asyncio.sleep(RETRY_DELAY)

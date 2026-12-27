@@ -1,6 +1,8 @@
 # Top Matter
 
+import contextlib
 import hmac
+import json
 import logging
 import os
 import pathlib
@@ -184,6 +186,8 @@ class SmallSeaAppBootstrapRequiredExn(SmallSeaBackendExn):
 # accepts an override for tests.
 SIGHTING_STALE_WINDOW = timedelta(days=30)
 _CORE_APP_NAME = "SmallSeaCollectiveCore"
+#: For anyone reading an ntfy topic on a phone; the message itself is for Hubs.
+PUSH_TITLE = "A teammate has pushed new data"
 
 
 def _format_sighting_timestamp(dt: datetime) -> str:
@@ -337,6 +341,17 @@ class SmallSeaBackend:
         self._initialize_small_sea_db()
         # After a restart the app must verify again before asking for acceptance.
         self.pending_commits: dict[bytes, set[str]] = {}
+        #: Commits whose signature checked out: commit ID → (key fingerprint,
+        #: signed context, or None if malformed). A commit ID fixes both, so
+        #: they never go stale. Whether that key has authority can change, so
+        #: it is not kept here.
+        self.signed_commits: dict[str, tuple] = {}
+        #: Push messages ntfy has yet to accept, for the server to retry:
+        #: (server, topic) → (adapter, message). A later push replaces an earlier one.
+        self.unsent_pushes: dict[tuple[str, str], tuple] = {}
+        #: Berths whose push count this Hub has yet to raise after an upload, for
+        #: the server to retry: (participant, berth) → (session, its token).
+        self.unraised_counts: dict[tuple[bytes, bytes], tuple] = {}
         #: The last index this Hub read for each indexed berth it writes,
         #: keyed by allocation, account and location, so a replaced
         #: allocation never sees the old one's entries.
@@ -1830,6 +1845,25 @@ class SmallSeaBackend:
             ss_session, data, path, bytes.fromhex(teammate_id_hex)
         )
 
+    def team_facts(self, ss_session):
+        """A value that changes whenever what this device knows of the session's team may have.
+
+        Covers the team database, which holds members, devices and permission to
+        sign, and which sender keys this device has. Null for NoteToSelf.
+        """
+        if ss_session.team_name == "NoteToSelf":
+            return None
+        database = (ss_session.participant_path / ss_session.team_name / "Sync" / "core.db").stat()
+        with contextlib.closing(sqlite3.connect(
+            device_local_db_path(self.root_dir, ss_session.participant_id.hex())
+        )) as conn:
+            keys = conn.execute(
+                "SELECT hex(chain_id) FROM team_sender_key WHERE team_id = ? "
+                "UNION SELECT hex(chain_id) FROM peer_sender_key WHERE team_id = ? ORDER BY 1",
+                (ss_session.team_id, ss_session.team_id),
+            ).fetchall()
+        return [database.st_mtime_ns, database.st_size, keys]
+
     def list_peers(self, session_hex):
         """Return peer details visible to the current team session.
 
@@ -2120,13 +2154,25 @@ class SmallSeaBackend:
     def _bump_signal(self, session_hex):
         """Atomically increment the berth counter in this session's signals.yaml.
 
-        Uses a CAS retry loop. On network failure after all retries, logs a
-        warning and returns — teammates will catch up on the next push.
+        Uses a CAS retry loop. If every try fails, logs a warning, leaves the
+        berth in unraised_counts and returns None.
         Over-counting (from concurrent device pushes) is acceptable.
         """
         return self._bump_berth_signal(self._lookup_session(session_hex), session_hex)
 
     def _bump_berth_signal(self, ss_session, session_hex):
+        key = (ss_session.participant_id, ss_session.berth_id)
+        count = None
+        try:
+            count = self._raise_count(ss_session, session_hex)
+        finally:
+            if count is None:
+                self.unraised_counts[key] = (ss_session, session_hex)
+            else:
+                self.unraised_counts.pop(key, None)
+        return count
+
+    def _raise_count(self, ss_session, session_hex):
         berth_id_hex = ss_session.berth_id.hex()
         adapter = self._make_storage_adapter(ss_session)
 
@@ -2164,7 +2210,10 @@ class SmallSeaBackend:
         return None
 
     def _ntfy_publish_signal(self, ss_session, count):
-        """Fire-and-forget ntfy publish after a successful signal bump."""
+        """Tell teammates' Hubs about a successful signal bump, through ntfy.
+
+        A message that fails to send waits in unsent_pushes.
+        """
         try:
             adapter = self._make_notification_adapter(ss_session)
         except SmallSeaNotFoundExn:
@@ -2172,14 +2221,16 @@ class SmallSeaBackend:
         except Exception as exc:
             self.logger.debug(f"ntfy: no adapter ({exc})")
             return
-        try:
-            import json
-            msg = json.dumps({"event": "push", "count": count})
-            ok, _, err = adapter.publish(msg)
-            if not ok:
-                self.logger.debug(f"ntfy publish failed: {err}")
-        except Exception as exc:
-            self.logger.debug(f"ntfy publish error: {exc}")
+        if not isinstance(adapter, SmallSeaNtfyAdapter):
+            return  # a Gotify server is the person's own; no teammate's Hub reads it
+        msg = json.dumps({"event": "push", "count": count})
+        destination = (adapter.base_url, adapter.topic)
+        ok, _, err = adapter.publish(msg, title=PUSH_TITLE)
+        if ok:
+            self.unsent_pushes.pop(destination, None)
+        else:
+            self.logger.warning(f"ntfy publish failed, will retry: {err}")
+            self.unsent_pushes[destination] = (adapter, msg)
 
     def get_peer_signal(self, session_hex, teammate_id_hex):
         """Return (signals_dict, etag) from a peer's public signals.yaml.

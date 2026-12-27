@@ -22,8 +22,8 @@ class GitCmdFailed(Exception):
         return f"ERROR. git cmd failed. `git {' '.join(self.params)}` => {self.exit_code}. o:'{self.out}' e:'{self.err}'"
 
 
-def gitCmd(git_params, raise_on_error=True, env=None):
-    return _run(git_params, text=True, raise_on_error=raise_on_error, env=env)
+def gitCmd(git_params, raise_on_error=True, env=None, input=None):
+    return _run(git_params, text=True, raise_on_error=raise_on_error, env=env, input=input)
 
 
 def gitCmdBinary(git_params, raise_on_error=True, env=None):
@@ -36,9 +36,9 @@ def gitCmdBinary(git_params, raise_on_error=True, env=None):
     return _run(git_params, text=False, raise_on_error=raise_on_error, env=env)
 
 
-def _run(git_params, *, text, raise_on_error, env):
+def _run(git_params, *, text, raise_on_error, env, input=None):
     git_cmd = ["git"] + git_params
-    result = subprocess.run(git_cmd, capture_output=True, text=text, env=env)
+    result = subprocess.run(git_cmd, capture_output=True, text=text, env=env, input=input)
     if result.returncode != 0:
         stderr = result.stderr if text else result.stderr.decode("utf-8", "replace")
         exn = GitCmdFailed(git_params, result.returncode, result.stdout, stderr)

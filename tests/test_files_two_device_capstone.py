@@ -102,7 +102,7 @@ class _Device:
             state.watched_sessions = {}
             state.watched_peers = {}
             state.peer_counts = {}
-            state.self_signal_counts = {}
+            state.own_counts = {}
             state.peer_signal_events = {}
             state.ntfy_listener_berths = set()
             state.logger = self.backend.logger

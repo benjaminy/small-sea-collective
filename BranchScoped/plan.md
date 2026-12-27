@@ -1,6 +1,7 @@
 # Can Alice just save the file and leave?
 
-**Next up for [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322) is [setting up automatic sync through the apps](#next-files-handoff).**
+**For [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322), Files can now [find the last edit when its notification goes missing](#completed-handoff--find-the-last-edit-when-its-news-goes-missing).
+The next step is not chosen yet.**
 Alice saves in her usual editor.
 When she opens the same folder on another computer, she expects her work to be there.
 On a good day she never reaches for a sync control.
@@ -33,11 +34,39 @@ It gave us a reason to separate receiving a change from applying it.
 It also gave Files a way to notice when someone may need a fresh upload.
 That readers marker cannot tell Alice whether her phone can use this edit.
 
-## Next Files handoff
+## Completed handoff — find the last edit when its news goes missing
 
-### Can Alice set this up herself?
+**Completed on 2026-12-25; see the [results](files-missed-notifications.md).**
+Alice saves a change to the garden plan on laptop B.
+Files says “Uploaded.”
+She shuts the lid and leaves.
+The change is in storage, but computer A never heard about it.
+Can A find it on its own, and how much would that cost on days when Alice changes nothing?
 
-**Both runs done on 2026-12-24; see the [instructions and results](files-first-use.md).**
+Apps wait to be told of news, and polling is the backup for when that news goes missing.
+The backup belongs in the Hub, where one can serve every app.
+
+| What goes missing | What brings the edit to A |
+| --- | --- |
+| The ntfy message | A's Hub polls the upload count, every minute by default. |
+| The count, while B stays on | B's Hub keeps trying to raise it. |
+| The count, and B is gone | A's Hub tells waiting apps to look in storage every five minutes. |
+| Core's count, for a newly linked B's permission to sign | The same look wakes A's Manager. |
+
+The Hub's [wait call](../packages/small-sea-hub/spec.md#sync-notification-endpoints) changes its marker for the look, so neither Files nor the Manager has a timer of its own.
+`SMALL_SEA_LOOK_INTERVAL` sets how often, and 0 turns it off.
+A look costs about 6 requests for one folder and an open Manager.
+
+Still open:
+
+- Nothing on B warns Alice that A cannot verify B's edits yet.
+- A Hub that stops forgets a count it had yet to raise.
+- We have not measured a look with a long history, a large team or a real provider.
+
+## Completed handoff — can Alice set this up herself?
+
+**Both runs completed on 2026-12-24 and repeated on 2026-12-25.**
+See the [instructions and results](files-first-use.md#rerun-on-2026-12-25).
 The apps alone are enough, and `ssc-files fetch Garden --from-self` now shows Alice her folders' names on B.
 Give someone two linked computers and a garden plan.
 Can they get the first edit from the new laptop back to the original computer using only operations Alice can perform?
@@ -45,7 +74,7 @@ After that, can they leave both computers running and just edit files?
 
 The [two-device run](files-watch-results.md) showed that two watchers, two Hubs and two connected Managers can do the work.
 The [harness](files_watch_run.py) knew Alice's participant ID, wrote Files configuration and opened Manager sessions for her.
-We don't yet have instructions a second person can follow without that help.
+The following was the original assignment.
 
 ### Start at the same place twice
 
@@ -97,10 +126,11 @@ Keep normal polling intervals and send all storage traffic through the Hubs.
 ### Second run with B's Manager closed
 
 We expected B's first edit to stall here.
-It does only if the Manager closes before sending the permission to sign that B's first fetch creates.
+In the latest run A could already verify B's edit with B's Manager closed.
+The next experiment controls which counter update goes missing instead of relying on the timing of shutdown.
 Find out what Alice sees and whether reopening the Manager is enough, and keep the run short.
 Repeat from fresh state through B receiving the original line.
-Close B's Manager before B signs anything, leaving its Hub and watcher running.
+Close B's Manager before B's first edit, leaving its Hub and watcher running.
 Save on B and wait through several normal rounds, recording elapsed time and both screens.
 What would make Alice think she could shut the laptop?
 Reopen the Manager and connect Garden through the UI.
@@ -670,7 +700,7 @@ Test whether the laptop can say something useful about its own remaining work in
 
 ## Where to stop
 
-Stop when someone can repeat both first-use runs through the apps, or when the report identifies the first step that needs a wider decision.
+Stop once we know which missed updates A can recover with B gone and what that recovery costs while idle.
 Keep both demos runnable.
 Use the results to decide what still stands in the way of making automatic sync the default.
 The participant comparison can follow separately.

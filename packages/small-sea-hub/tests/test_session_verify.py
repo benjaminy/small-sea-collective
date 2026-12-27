@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
+from cod_sync.repo import Repo
 from cod_sync.work_context import WorkContext, commit_message_with_context
 from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.server import app
@@ -158,6 +159,63 @@ def test_accepting_does_not_authorize_a_refused_commit(verify_env):
                            json={"commits": [unsigned]})
     assert response.status_code == 409
     assert _results(_verify(client, token, repo, unsigned)) == {unsigned: "bad_signature"}
+
+
+def _record_checks(monkeypatch):
+    checks, original = [], Repo.signature_report
+
+    def report(self, rev, signers, only=None):
+        checks.append(only)
+        return original(self, rev, signers, only)
+
+    monkeypatch.setattr(Repo, "signature_report", report)
+    return checks
+
+
+def test_verify_checks_each_signature_once(verify_env, monkeypatch):
+    _backend, client, token, session, view, repo = verify_env
+    checks = _record_checks(monkeypatch)
+    first = _commit(repo, session, view, "first")
+    assert _results(_verify(client, token, repo, first)) == {first: "authorized"}
+    unsigned = _commit(repo, session, view, "unsigned", sign=False)
+    last = _commit(repo, session, view, "last")
+    expected = {first: "authorized", unsigned: "bad_signature", last: "authorized"}
+    assert _results(_verify(client, token, repo, last)) == expected
+    assert _results(_verify(client, token, repo, last)) == expected
+    # A commit that did not check out is not remembered.
+    assert checks == [[first], [last, unsigned], [unsigned]]
+
+
+def test_cached_context_comes_from_the_same_original_commit_as_the_signature(verify_env):
+    _backend, client, token, session, view, repo = verify_env
+    original = _commit(repo, session, view, "first")
+    other = _commit(repo, session, view, "elsewhere", berth_id="ab" * 16)
+    _git(repo, "replace", original, other)
+    assert _results(_verify(client, token, repo, original)) == {original: "authorized"}
+    _git(repo, "replace", "-d", original)
+    assert _results(_verify(client, token, repo, original)) == {original: "authorized"}
+
+
+def test_a_remembered_signature_does_not_outlive_its_authority(verify_env, monkeypatch):
+    _backend, client, token, session, view, repo = verify_env
+    head = _commit(repo, session, view, "first")
+    assert _results(_verify(client, token, repo, head)) == {head: "authorized"}
+    nobody = dataclasses.replace(view, delegations=())
+    monkeypatch.setattr(provisioning, "load_transitional_authority_view",
+                        lambda *args, ignore_removals=False: nobody)
+    assert _results(_verify(client, token, repo, head)) == {head: "missing_authority"}
+    # The key is still delegated here, but only for another berth.
+    elsewhere = dataclasses.replace(view, delegations=tuple(
+        dataclasses.replace(d, berth_id=b"x" * 16) for d in view.delegations))
+    monkeypatch.setattr(provisioning, "load_transitional_authority_view",
+                        lambda *args, ignore_removals=False: elsewhere)
+    assert _results(_verify(client, token, repo, head)) == {head: "wrong_scope"}
+
+
+def test_verify_refuses_a_head_that_reaches_nothing(verify_env):
+    _backend, client, token, session, view, repo = verify_env
+    _commit(repo, session, view, "first")
+    assert _verify(client, token, repo, "--max-count=0").status_code == 400
 
 
 def test_verify_reports_unsigned_and_bad(verify_env, tmp_path):
