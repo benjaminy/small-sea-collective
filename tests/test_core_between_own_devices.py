@@ -371,8 +371,7 @@ def test_two_new_devices_that_both_publish_recover_from_a_missing_key(linked, tm
         _exchange(second)
     for device in devices:
         device.watcher_pass()
-    # A hears of D here, from a missing key. If A first met D's commits inside
-    # Core that C had published, it couldn't check them or learn who D is.
+    # A hears of D here, from a missing key. The next test has A hear of D later.
     _exchange(a)
     _exchange(b)
     assert _exchange(second) == "published"
@@ -384,6 +383,46 @@ def test_two_new_devices_that_both_publish_recover_from_a_missing_key(linked, tm
         assert len({frozenset(_rows(m, table)) for m in managers}) == 1, table
     assert _prekey_generations(a)[-2:] == [2, 2]
     assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [4] * 4
+
+
+def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tmp_path, monkeypatch):
+    a, b = linked.manager_a, linked.manager_b
+    _exchange(b)
+    linked.a.watcher_pass()
+    _exchange(a)
+    device_c, c = _link_another_device(linked, tmp_path, monkeypatch, a, "C")
+    anyio.run(b.refresh_note_to_self)
+    device_d, d = _link_another_device(linked, tmp_path, monkeypatch, b, "D")
+    for new in (c, d):
+        _replace_prekey(new)
+    _exchange(a)
+    _exchange(b)
+    assert _exchange(d) == "published"
+    for device in (linked.a, linked.b, device_c, device_d):
+        device.watcher_pass()
+    assert _exchange(c) == "published"
+
+    # D is off from here on. Once C's key arrives, A can read what C published,
+    # so no missing key leads A to D, but the history has commits D signed.
+    for device in (linked.a, linked.b, device_c, linked.a):
+        device.watcher_pass()
+    assert [len(keys) for keys in _trusted_keys(a).values()] == [3]
+    asked = []
+    receive = a._receive_hinted_distribution
+
+    async def recorded(team, teammate, exc):
+        asked.append(exc.sender_device_key_id_hex)
+        return await receive(team, teammate, exc)
+
+    monkeypatch.setattr(a, "_receive_hinted_distribution", recorded)
+    assert _exchange(a) == "up_to_date"
+    assert asked == []
+    assert [len(keys) for keys in _trusted_keys(a).values()] == [4]
+    for device in (linked.a, linked.b, device_c):
+        device.watcher_pass()
+    assert [_exchange(m) for m in (a, b, c)] == ["up_to_date"] * 3
+    for table in ("spine_object", "device_prekey_bundle"):
+        assert len({frozenset(_rows(m, table)) for m in (a, b, c)}) == 1, table
 
 
 def test_an_old_join_request_does_not_bring_back_an_old_prekey(linked, tmp_path, monkeypatch):

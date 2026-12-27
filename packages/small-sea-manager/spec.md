@@ -1785,6 +1785,15 @@ The Manager fetches that device's distribution through `/manager/peer_sender_key
 If the stored distribution is for a different chain, such as a newer one after the sender rotated, nothing is received and the fetch stays pending.
 Rotation happens only when the device removes a teammate; a periodic rotation schedule is not yet set.
 
+A device can also meet an unfamiliar device without missing any key: a sibling or teammate it knows combines the unfamiliar device's commits into Core and publishes the result.
+Decryption then succeeds, but the history has a signer the receiver doesn't recognize.
+Before refusing, the receiver takes the Constitution events from the newest commit in that history, and checks and projects them as Core integration would, in a temporary copy of its own database.
+It then verifies the whole history again with the device keys that its adopted anchor establishes in that copy.
+This needs no other request, and nothing more from the unfamiliar device.
+Verification stores no events and moves no ref; integration stores the events later.
+Removals don't affect it, because a removed teammate's devices did sign earlier history; the events give those devices no current authority.
+Bad signatures, unsigned commits, and a root the anchor did not sign are still refused.
+
 ---
 
 ## Open Questions and Known Issues

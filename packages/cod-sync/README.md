@@ -92,6 +92,7 @@ A signature attests a commit object, not the original authorship of copied conte
 Membership and key authorization remain Manager decisions.
 The Manager verifies Core history with `CoreHistoryVerifier` (in `small_sea_manager/git_verification.py`).
 It runs the async `SshCommitVerifier` with the device keys from this device's accepted certificates, then requires the root commit to be signed by the team's anchor key.
+If it meets an unknown signer, it checks the Constitution events in the history's own Core, and verifies the whole history again with the keys they establish.
 Files and Tide Table pass verifiers that ask the Hub to judge the history (`POST /session/verify`).
 The Hub runs the sync `SshCommitVerifier` to answer.
 The micro tests exercise git 2.50.1 (Apple Git-155); other versions remain untested.
