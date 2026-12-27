@@ -642,6 +642,7 @@ async def push_via_hub(
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
+    only_this_niche: bool = False,
 ) -> None:
     """Push a niche and its registry through the Hub using a cached session.
 
@@ -658,7 +659,8 @@ async def push_via_hub(
     When the Hub's readers marker has changed, someone may be unable to open
     what this device uploaded before. The push then sends full history, and
     also uploads again the other niches this device pushed, unless they have
-    changes nobody has asked to push.
+    changes nobody has asked to push. With only_this_niche it leaves the other
+    niches alone; their own next push still uploads them in full.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
@@ -701,7 +703,7 @@ async def push_via_hub(
             await push("niche", niche_name, niche_name),
             await push("registry", None, niche_name),
         ]
-        if marker is not None:
+        if marker is not None and not only_this_niche:
             for selected in files.niches_to_upload_again(files_root, participant_hex, context, marker):
                 name = selected["niche_name"]
                 if name == niche_name:
@@ -719,6 +721,26 @@ async def push_via_hub(
         raise NothingToPushError(
             f"No new commits to push for niche {niche_name!r}."
         )
+
+
+async def unreadable_marker(files_root, participant_hex, team_name, niche_name, *, hub_port, _http_client=None):
+    """Return the Hub's readers marker if someone may be unable to open what this device last uploaded.
+
+    Looks at this niche and the registry, and only while the last upload is
+    still the current version; otherwise another device's upload, or the next
+    push, covers it. Returns None if nothing needs uploading again.
+    """
+    context = resolve_team_context(files_root, participant_hex, team_name)
+    async with hub_http(hub_port, _http_client) as http:
+        marker = await get_team_session(team_name, http).readers_marker()
+    if marker is None:
+        return None
+    for name, git_dir in ((niche_name, files._niche_git_dir(files_root, context, niche_name)),
+                          (None, files._registry_git_dir(files_root, context))):
+        last = files.last_upload(files_root, participant_hex, context, name)
+        if last and last["readers_marker"] != marker and last["head"] == files._resolve_ref(git_dir, "HEAD"):
+            return marker
+    return None
 
 
 async def _publish(scope: str, merge_hint: str, publish: Awaitable):
@@ -915,6 +937,26 @@ class SelfFetchPartialError(FilesSyncError):
         self.niche_error = niche_error
 
 
+def advice_for_own_update(exc, team_name, then):
+    """What to do if this computer lacks the records that show who signed the user's own upload, else None.
+
+    The user's other computer sends those records through its Manager. A key
+    nobody vouches for gets the same verdict, so the advice can't promise to work.
+    """
+    if isinstance(exc, SelfFetchPartialError):
+        exc = exc.niche_error
+    if not isinstance(exc, (UnauthorizedHistoryError, files.UnauthorizedHistoryError)):
+        return None
+    if {row["result"] for row in exc.refusals} != {"missing_authority"}:
+        return None
+    return (
+        "This computer doesn't know yet who signed it, which is normal just after setting up a computer.\n"
+        f"On both computers, open the Manager and request a session for '{team_name}'. Keep both open for a few minutes.\n"
+        f"{then}\n"
+        "If that doesn't help, the cause is something else (missing_authority)."
+    )
+
+
 class SelfFetchNoHeadError(FilesSyncError):
     """Neither the registry nor the niche has a published head in the own store."""
 
@@ -996,6 +1038,7 @@ async def merge_self(
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
     refuse_conflicts: bool = False,
+    recheck=None,
 ) -> SelfMergeResult:
     """Integrate parked heads from this participant's own cloud chains.
 
@@ -1017,9 +1060,10 @@ async def merge_self(
     context = resolve_team_context(files_root, participant_hex, team_name)
 
     try:
-        files._require_clean_checkout(files_root, participant_hex, context, niche_name)
+        recheck = recheck or files._rechecker(files_root, participant_hex, context, niche_name)
+        checkout = recheck()
         if refuse_conflicts:
-            files.require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name)
+            files.require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name, checkout)
     except files.MergeWouldConflictError as exc:
         raise WouldConflictError(exc.scope, exc.paths) from exc
     except files.DirtyCheckoutError as exc:
@@ -1044,7 +1088,7 @@ async def merge_self(
     try:
         niche_shas = await files.merge_self_niche(
             files_root, participant_hex, context, niche_name, signer=signer,
-            refuse_conflicts=refuse_conflicts,
+            refuse_conflicts=refuse_conflicts, recheck=recheck,
         )
     except files.MergeWouldConflictError as exc:
         raise WouldConflictError(exc.scope, exc.paths) from exc

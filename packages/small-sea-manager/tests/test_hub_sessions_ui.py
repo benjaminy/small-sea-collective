@@ -69,6 +69,7 @@ def test_card_lists_other_confirmed_sessions_but_not_the_managers_own(playground
     resp = manager_client.get("/")
 
     assert resp.status_code == 200
+    assert participant_hex in resp.text  # A person copies it into other apps' setup.
     assert _FILES_APP in resp.text
     assert "Phone" in resp.text
     # The Manager's current session is hidden so it can't delete itself here;

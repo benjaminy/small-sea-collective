@@ -1053,6 +1053,15 @@ def list_niches(files_root, participant_hex, context):
     return niches
 
 
+def niche_names_in_registry(files_root, context, registry_sha):
+    """Names listed in one registry commit, such as a fetched one that isn't merged yet."""
+    prefix = ["--git-dir", str(_registry_git_dir(files_root, context))]
+    paths = _nul_fields(gitCmdBinary(prefix + ["ls-tree", "-z", "--name-only", registry_sha]))
+    records = (json.loads(gitCmdBinary(prefix + ["show", f"{registry_sha}:{path}"]).stdout)
+               for path in paths if path.endswith(".json"))
+    return sorted(record["name"] for record in records if record)
+
+
 def add_checkout(files_root, participant_hex, context, niche_name, dest_path):
     """Register a local directory as the checkout of a niche.
 
@@ -1071,6 +1080,7 @@ def add_checkout(files_root, participant_hex, context, niche_name, dest_path):
     if existing is not None:
         raise DuplicateCheckoutError(context.team_name, niche_name, existing)
 
+    dest_path = pathlib.Path(dest_path).absolute()
     _make_work_tree(git_dir, dest_path)
 
     conn = _connect_checkouts(files_root, participant_hex)
@@ -1094,8 +1104,8 @@ def remove_checkout(files_root, participant_hex, context, niche_name, checkout_p
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     conn.execute(
-        "DELETE FROM checkout WHERE berth_id = ? AND niche_name = ? AND checkout_path = ?",
-        (context.berth_id, niche_name, str(pathlib.Path(checkout_path))),
+        "DELETE FROM checkout WHERE berth_id = ? AND niche_name = ? AND checkout_path IN (?, ?)",
+        (context.berth_id, niche_name, str(pathlib.Path(checkout_path)), str(pathlib.Path(checkout_path).absolute())),
     )
     conn.commit()
     conn.close()
@@ -1137,7 +1147,7 @@ def niche_residency(files_root, participant_hex, context, niche_name):
 
 
 def publish(files_root, participant_hex, context, niche_name, checkout_path,
-            files=None, message=None, *, signer):
+            files=None, message=None, *, signer, new_files=None):
     """Stage changes in a checkout and commit. Returns commit hash."""
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
@@ -1145,7 +1155,12 @@ def publish(files_root, participant_hex, context, niche_name, checkout_path,
     checkout = pathlib.Path(checkout_path).resolve()
     git_prefix = ["--git-dir", str(git_dir), "--work-tree", str(checkout)]
 
-    if files:
+    if new_files is not None:
+        # Watch saves tracked changes and only the new files it saw settle.
+        gitCmd(git_prefix + ["add", "--update"])
+        if new_files:
+            gitCmd(git_prefix + ["--literal-pathspecs", "add", "--", *new_files])
+    elif files:
         for f in files:
             gitCmd(git_prefix + ["add", f])
     else:
@@ -1159,7 +1174,7 @@ def publish(files_root, participant_hex, context, niche_name, checkout_path,
     return result.stdout.strip()
 
 
-def status(files_root, participant_hex, context, niche_name, checkout_path):
+def status(files_root, participant_hex, context, niche_name, checkout_path, *, all_untracked=False):
     """Get git status for a checkout. Returns list of {status, path} dicts.
 
     A renamed file is listed under its new name only.
@@ -1169,8 +1184,8 @@ def status(files_root, participant_hex, context, niche_name, checkout_path):
     checkout = pathlib.Path(checkout_path)
     result = gitCmdBinary(
         ["--git-dir", str(git_dir), "--work-tree", str(checkout),
-         "status", "--porcelain", "-z"],
-        raise_on_error=False,
+         "status", "--porcelain", "-z", *(["--untracked-files=all"] if all_untracked else [])],
+        raise_on_error=all_untracked,
     )
     entries = []
     fields = iter(_nul_fields(result))
@@ -1431,7 +1446,7 @@ def self_conflict_status(files_root, participant_hex, context, niche_name):
     return {"registry_shas": registry_shas, "niche_shas": niche_shas}
 
 
-async def merge_self_niche(files_root, participant_hex, context, niche_name, *, signer, refuse_conflicts=False):
+async def merge_self_niche(files_root, participant_hex, context, niche_name, *, signer, refuse_conflicts=False, recheck=None):
     """Integrate parked self-store niche heads into the user checkout.
 
     Same checkout contract as merge_niche: a CACHED niche with no checkout, a
@@ -1441,15 +1456,14 @@ async def merge_self_niche(files_root, participant_hex, context, niche_name, *, 
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
     git_dir = _niche_git_dir(files_root, context, niche_name)
-    checkout = _require_clean_checkout(files_root, participant_hex, context, niche_name)
+    recheck = recheck or _rechecker(files_root, participant_hex, context, niche_name)
     return await _merge_parked_self_refs(
-        git_dir, checkout, signer, "niche",
-        _rechecker(files_root, participant_hex, context, niche_name),
+        git_dir, recheck(), signer, "niche", recheck,
         refuse_conflicts,
     )
 
 
-def require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name):
+def require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name, checkout):
     """Raise MergeWouldConflictError if merging parked self-store heads might conflict.
 
     Checks the registry and the niche against local history as it stands now,
@@ -1457,7 +1471,6 @@ def require_self_merge_without_conflicts(files_root, participant_hex, context, n
     """
     context = _validate_context(participant_hex, context)
     _ensure_registry(files_root, participant_hex, context)
-    checkout = _require_clean_checkout(files_root, participant_hex, context, niche_name)
     for scope, git_dir, work_tree in (
         ("registry", _registry_git_dir(files_root, context), _registry_checkout_dir(files_root, context)),
         ("niche", _niche_git_dir(files_root, context, niche_name), checkout),

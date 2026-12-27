@@ -12,6 +12,7 @@ import boto3
 import pytest
 import small_sea_hub.backend as SmallSea
 import small_sea_manager.provisioning as Provisioning
+from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
 from small_sea_hub.cloud_errors import (
     MaterializationOutcome,
     cas_conflict,
@@ -19,6 +20,7 @@ from small_sea_hub.cloud_errors import (
     outcome_unknown,
 )
 from botocore.config import Config as BotoConfig
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from small_sea_hub.server import app
 from small_sea_note_to_self.db import note_to_self_sync_db_path
@@ -585,6 +587,43 @@ def test_cloud_setup_is_not_blocked_by_missing_announcement(test_env):
 
     assert resp.status_code == 200
     assert resp.json()["status"] == "materialized"
+
+
+def test_a_bucket_is_set_up_once_and_again_when_asked(test_env, monkeypatch):
+    client, backend = test_env["client"], test_env["backend"]
+    session_hex, ss_session, _storage_id = _core_berth_allocation_setup(test_env)
+    headers = {"Authorization": f"Bearer {session_hex}"}
+    set_up = []
+    real = SmallSeaS3Adapter.ensure_bucket_public
+    refusing = [True]
+
+    def ensure(adapter):
+        set_up.append(adapter.bucket_name)
+        if refusing[0]:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "CreateBucket")
+        real(adapter)
+
+    monkeypatch.setattr(SmallSeaS3Adapter, "ensure_bucket_public", ensure)
+
+    def read():
+        return client.get("/cloud_file", params={"path": "absent.txt"}, headers=headers).status_code
+
+    assert read() == read() == 409
+    assert len(set_up) == 2  # A failure is not remembered.
+    refusing[0] = False
+    set_up.clear()
+    assert [read() for _ in range(3)] == [404] * 3
+    assert len(set_up) == 1
+
+    # Someone deletes the bucket: explicit setup brings it back.
+    backend._make_storage_adapter(ss_session).s3.delete_bucket(Bucket=set_up[0])
+    assert read() != 404
+    assert client.post("/cloud/setup", headers=headers).status_code == 200
+    assert len(set_up) == 2 and read() == 404
+
+    _replace_allocation(test_env, ss_session)
+    read(), read()
+    assert len(set_up) == 3
 
 
 def test_no_allocation_session_returns_cloud_location_missing(test_env):

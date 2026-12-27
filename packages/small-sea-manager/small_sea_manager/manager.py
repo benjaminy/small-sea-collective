@@ -53,6 +53,7 @@ from small_sea_manager import admission_events
 from small_sea_manager import berth_source_decision
 from small_sea_manager import git_signing
 from small_sea_manager import note_to_self_sync
+from small_sea_manager import own_devices
 from small_sea_manager import provisioning
 from small_sea_note_to_self.db import attached_note_to_self_connection
 
@@ -1965,13 +1966,19 @@ class TeamManager:
         async with self._team_lock(team_name):
             return await self._push_team_locked(team_name)
 
-    async def _push_team_locked(self, team_name) -> str:
+    async def _push_team_locked(self, team_name, expected_head=None) -> str:
+        """Publish Core, or only expected_head if given.
+
+        With expected_head, nothing is committed first, and Cod Sync raises
+        LocalHeadChangedError if main has moved, so later work can't go along.
+        """
         repo_dir = self._team_repo_dir(team_name)
         repo = _AsyncRepo(repo_dir / ".git", repo_dir)
-        signing = self._signing_team_repo(team_name)
-        await _AsyncRepo(repo_dir / ".git", repo_dir, env=signing.env).commit_paths(
-            ["core.db"], "Update team Core"
-        )
+        if expected_head is None:
+            signing = self._signing_team_repo(team_name)
+            await _AsyncRepo(repo_dir / ".git", repo_dir, env=signing.env).commit_paths(
+                ["core.db"], "Update team Core"
+            )
         intended_head = await repo.head()
 
         # Preparing core.db is purely local, so decide this before opening a
@@ -1988,7 +1995,7 @@ class TeamManager:
             await session.ensure_cloud_ready()
             store = AsyncSmallSeaStore(session.token, http)
             result = await _AsyncCodSync(repo, store, verifier=verifier).publish(
-                full_history=marker is not None
+                full_history=marker is not None, expected_head=expected_head
             )
         # Another writer's increment may be the one stored. Then the new readers
         # still can't read our Core, and the next publication tries again.
@@ -2002,6 +2009,66 @@ class TeamManager:
         # disposition raised before this point and left the marker alone.
         self._push_status_file(team_name).write_text(result.attempted_head)
         return result.disposition
+
+    async def exchange_core_with_own_devices(self, team_name) -> str:
+        """Take in what our other devices published, and publish this device's own link and signing keys.
+
+        Needs nobody's decision, so the web Manager runs it in the background.
+        Anything else outstanding here, such as an invitation or a removal,
+        waits for the person to push. Returns one of:
+
+        - 'no_other_device': this participant has one device in the team.
+        - 'nothing_stored': no device has published this team yet.
+        - 'refused': the stored Core failed a check; nothing was combined.
+        - 'cannot_combine': both devices changed something integration doesn't
+          carry, such as invitations, so a push from here is still refused.
+        - 'waiting_for_push': combined; the person has changes to push.
+        - 'published' or 'up_to_date'.
+        """
+        teammate = provisioning.self_teammate_with_other_devices(
+            self.root_dir, self.participant_hex, team_name
+        )
+        if teammate is None:
+            return "no_other_device"
+        async with self._team_lock(team_name):
+            try:
+                stored = (await self.fetch_teammate_core(team_name, teammate)).observed_head_sha
+            except CorePublicationMissingError:
+                return "nothing_stored"
+
+            repo = self._team_repo(team_name)
+            signing = self._signing_team_repo(team_name)
+            signing.commit_paths(["core.db"], "Update team Core")
+            if not repo.is_ancestor(stored, "HEAD"):
+                take_rest = own_devices.only_carried_changes(repo, repo.head(), stored)
+                result = provisioning.integrate_core_events(
+                    self.root_dir, self.participant_hex, team_name, stored
+                )
+                if result["code"] is not None:
+                    _LOG.warning("Core from our other device was not combined for %s: %s", team_name, result["code"])
+                    return "refused"
+                if take_rest and own_devices.take_stored_tables(
+                    self._team_repo_dir(team_name) / "core.db", repo, repo.head(), stored
+                ):
+                    signing.commit_paths(["core.db"], "Took invitations and names from our other device")
+                lost = own_devices.lost_by_combining(repo, repo.head(), stored)
+                if lost:
+                    _LOG.warning("Core from our other device has rows this device can't combine for %s: %s",
+                                 team_name, ", ".join(lost))
+                    return "cannot_combine"
+                own_devices.record_combined(
+                    self.root_dir, self.participant_hex, team_name, repo, repo.head(), stored
+                )
+            head = repo.head()
+            anything, only_device_facts = own_devices.unpublished(repo, head, stored)
+            if not anything:
+                # The store already holds everything in this head.
+                self._push_status_file(team_name).write_text(head)
+                return "up_to_date"
+            if not only_device_facts:
+                return "waiting_for_push"
+            await self._push_team_locked(team_name, expected_head=head)
+            return "published"
 
     # ------------------------------------------------------------------ #
     # Incoming Core state: fetch and park, never integrate

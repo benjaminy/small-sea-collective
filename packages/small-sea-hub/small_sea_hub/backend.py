@@ -341,6 +341,9 @@ class SmallSeaBackend:
         #: keyed by allocation, account and location, so a replaced
         #: allocation never sees the old one's entries.
         self._owner_index_caches: dict[tuple, dict] = {}
+        #: Allocations whose storage this process has set up, so that ordinary
+        #: reads and writes needn't ask the provider to do it again.
+        self._materialized: set[tuple] = set()
         #: One reader per teammate index URL; a new route starts empty.
         self._index_readers: dict[str, IndexReader] = {}
 
@@ -1457,6 +1460,8 @@ class SmallSeaBackend:
         if isinstance(adapter, IndexedStorageAdapter) and not cloud.read_url:
             # Only explicit setup creates the index (see _materialize).
             raise CloudSetupIncompleteExn()
+        if self._materialization_key(cloud) in self._materialized:
+            return adapter
         outcome = adapter.materialize()
         return self._handle_materialization_outcome(ss_session, cloud, adapter, outcome)
 
@@ -1472,6 +1477,10 @@ class SmallSeaBackend:
         else:
             raise SmallSeaBackendExn(f"Unsupported protocol: {cloud.protocol}")
 
+    @staticmethod
+    def _materialization_key(cloud) -> tuple:
+        return (cloud.allocation_id, cloud.cloud_storage_id, cloud.url, cloud.location)
+
     def _handle_materialization_outcome(self, ss_session, cloud, adapter, outcome):
         if outcome.status == "materialized":
             # Success still has to prove it belongs to the generation it
@@ -1480,6 +1489,7 @@ class SmallSeaBackend:
             self._same_allocation_generation(
                 cloud, self._resolve_berth_cloud_or_raise(ss_session)
             )
+            self._materialized.add(self._materialization_key(cloud))
             return adapter
         if outcome.status == "needs_user_action":
             raise CloudUserActionRequiredExn()

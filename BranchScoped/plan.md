@@ -1,6 +1,6 @@
 # Can Alice just save the file and leave?
 
-**Next up for [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322) is [opt-in automatic sync in Files](#next-files-handoff).**
+**Next up for [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322) is [setting up automatic sync through the apps](#next-files-handoff).**
 Alice saves in her usual editor.
 When she opens the same folder on another computer, she expects her work to be there.
 On a good day she never reaches for a sync control.
@@ -35,9 +35,97 @@ That readers marker cannot tell Alice whether her phone can use this edit.
 
 ## Next Files handoff
 
-### Put automatic sync in Files
+### Can Alice set this up herself?
 
-**Implementation teammate, start here.**
+**Both runs done on 2026-12-24; see the [instructions and results](files-first-use.md).**
+The apps alone are enough, and `ssc-files fetch Garden --from-self` now shows Alice her folders' names on B.
+Give someone two linked computers and a garden plan.
+Can they get the first edit from the new laptop back to the original computer using only operations Alice can perform?
+After that, can they leave both computers running and just edit files?
+
+The [two-device run](files-watch-results.md) showed that two watchers, two Hubs and two connected Managers can do the work.
+The [harness](files_watch_run.py) knew Alice's participant ID, wrote Files configuration and opened Manager sessions for her.
+We don't yet have instructions a second person can follow without that help.
+
+### Start at the same place twice
+
+Use disposable directories, separate ports and local MinIO.
+You may script the installation, link A and B to the same Alice and provision Garden, Files access and storage routes in advance.
+Give both Managers working settings too, because `small-sea-manage serve` needs a participant ID and root folder before it shows a page.
+Record exactly what this gives Alice, including which services are running.
+Start with empty Files roots, no Files configuration or cached Files login and no folder on either device.
+B must never have signed a Garden edit.
+Keep a fresh starting point for the second run.
+
+From here on use the shipped commands, web pages, documented settings and an editor.
+A script may repeat those actions or collect timings.
+Keep private observations separate from what Alice can see.
+Don't inject a token, write application state, call Python helpers, run Git or trigger a background pass by hand.
+Keep normal polling intervals and send all storage traffic through the Hubs.
+
+### First run with the apps as they stand
+
+1. Open the Manager on each computer and connect Garden.
+   Set up Files and sign in on each.
+   Record where Alice finds every required value.
+   In particular, check how she tells Files its root, participant and Hub port.
+   `ssc-files init ROOT PARTICIPANT` used to prepare storage without saving its settings, so `ssc-files login Garden` failed next.
+   The Manager showed only the first 8 characters of the participant ID.
+   Both fixes belong to this pass: `init` saves the settings, and the Manager shows the whole ID.
+2. On A create `plans`, attach a directory, put a line in `beds.txt` and start `ssc-files watch Garden plans`.
+   Leave another folder on manual sync and put a distinctive unsent change there.
+   Record what Alice agrees to share, including who can read the upload.
+3. On B try to find the folder using only information available there.
+   If discovery fails, record that separately and let Alice read the name on A.
+   With a known name the following sequence worked in the harness.
+   Use B's own root, participant ID and empty destination directory.
+
+   ```sh
+   ssc-files fetch Garden plans --from-self
+   ssc-files checkout ROOT PARTICIPANT Garden plans PATH
+   ssc-files merge Garden plans --from-self
+   ssc-files watch Garden plans
+   ```
+
+4. Confirm B has the original line.
+   Edit it on B for the first time and leave both Managers alone.
+   Record when B reports saving and uploading, any pause on A and when A's editor shows the exact change.
+   Reply from A and confirm B receives it.
+   Stop B's watcher, edit while it is stopped and restart it from another working directory.
+   Check that A gets the edit and the manual folder's change stays local.
+
+### Second run with B's Manager closed
+
+We expected B's first edit to stall here.
+It does only if the Manager closes before sending the permission to sign that B's first fetch creates.
+Find out what Alice sees and whether reopening the Manager is enough, and keep the run short.
+Repeat from fresh state through B receiving the original line.
+Close B's Manager before B signs anything, leaving its Hub and watcher running.
+Save on B and wait through several normal rounds, recording elapsed time and both screens.
+What would make Alice think she could shut the laptop?
+Reopen the Manager and connect Garden through the UI.
+Does the original edit arrive without another save, push or retry?
+Record any intervention and distinguish a timeout from evidence that a required step cannot run.
+
+### What to change and hand back
+
+At the first step Alice cannot perform, capture the command or click, actual response and missing information.
+Try the smallest change that lets her proceed through the responsible app.
+Use instructions if the operation already exists.
+For a code change add a focused micro test and repeat from fresh state.
+If the next step needs a new management decision or framework capability, stop there and explain what Alice needs to do.
+Keep identity linking, a permanent service, changes to defaults and new sync indicators out of this pass.
+
+Write `BranchScoped/files-first-use.md` with copyable commands, clicks, prerequisites, timings, visible messages and results for both runs.
+Omit secrets and explain how to obtain any machine-specific values.
+Include teardown and the first place someone following the instructions still needs outside help.
+The test of the handoff is whether a second person can repeat it without reading the harness.
+
+## Completed handoff — put automatic sync in Files
+
+The [results](files-watch-results.md) cover both halves.
+Here is the original assignment.
+
 Give Alice a way to turn on automatic sync for one existing folder on each of her two computers.
 Let her use it for a while, interrupt it, and start it again.
 Find out which parts of an ordinary day still force her to think about synchronization.
@@ -71,6 +159,32 @@ Defer stored preferences, startup at login and a background service until we hav
 - Require an attached checkout and a valid Files session for that team and participant.
   Stop if the checkout disappears, is reassigned or points elsewhere.
   Never treat a missing directory as a request to delete its contents on the other computer.
+- Pause if every file in the folder disappears at once.
+  An unmounted drive can leave an empty directory behind, and Git reports that as every file deleted.
+  Ask Alice to put the files back or commit the deletion herself.
+- Leave editor scratch files, such as Vim's `.swp`, out of a watched folder's commits.
+  The demo's harness already does this with a list of ignored names; move that list into Files.
+
+### Do it in two halves
+
+**First half: done on 2026-12-23.**
+The [results](files-watch-results.md) have the commands, observations and limits.
+The first edit on a newly linked laptop stalled because nothing published or collected Core.
+The Manager now does both between a person's own computers while it is open and connected, and the edit arrives.
+The original task follows.
+
+Build the watch command and run it as two real processes.
+Cover edits in both directions, the pauses for an emptied folder and for overlapping edits, a restart with unsent work, and a manual folder left alone.
+Then try the first edit on a newly linked laptop.
+We expect it to stall, because the phone needs a delegation that travels in Core and we have found nothing that publishes Core without a person asking the Manager to.
+Learn that before polishing the rest, since it may decide what to build next.
+
+**Second half.**
+Cover an upload interrupted between folder and registry, an edit during a fetch, losing the Hub, a changed readers marker and idle traffic.
+Until then, poll slowly enough that idle requests don't matter.
+**Done on 2026-12-23; see the [results](files-watch-results.md#interruptions-and-changed-keys-2026-12-23).**
+After a stop during a merge, Files now waits for a person to review and finish or abort it.
+Two thirds of idle requests set up a bucket that already existed; the Hub now does that once.
 
 ### Move the working loop into the app
 
@@ -122,9 +236,10 @@ It must not make exchange decisions for either process.
 | Leave another folder manual, then change the readers marker. | The watched folder refreshes when needed. No automatic commit, upload or checkout change in the manual folder. Check object paths as well as contents. |
 | Edit different files offline, then edit the same line offline. | Compatible changes combine. Overlap preserves both versions without writing conflict markers. Show the manual resolution and restart. |
 | Edit during a fetch, lose the local Hub, or detach the checkout. | Show which operations wait or stop and verify that local edits survive. |
+| Empty the folder on one computer, then put the files back. | The watcher pauses without committing. The other computer keeps its files. Watching resumes once the files return. |
 | Leave both computers alone, then stop the watchers. | Count requests and bytes per idle minute. Check that heads stay still and the commands exit cleanly. |
 
-Finally, try the **first edit on a newly linked laptop** without the demo’s warm-up exchange.
+Before the second half, try the **first edit on a newly linked laptop** without the demo’s warm-up exchange.
 Let the Hub and Manager do whatever they ordinarily do.
 Record the first point where the handoff stalls, what each device says and what action gets it moving again.
 A reproducible stall is a useful result.
@@ -136,7 +251,7 @@ Include the commands, results, anything the harness simulated and the first mome
 Recommend one change that would remove that interruption or explain why it should stay.
 Leave a general framework scheduler, real-provider tuning and changing the default out of this handoff.
 
-## After the first Files run
+## Later — try the handoff with people
 
 Use what happened in the actual app to choose the moment worth testing with people.
 The original comparison is available for isolating the laptop decision.
@@ -555,7 +670,7 @@ Test whether the laptop can say something useful about its own remaining work in
 
 ## Where to stop
 
-Stop the first implementation pass when someone can use the opt-in Files command on two disposable checkouts and repeat the interruption checks.
+Stop when someone can repeat both first-use runs through the apps, or when the report identifies the first step that needs a wider decision.
 Keep both demos runnable.
 Use the results to decide what still stands in the way of making automatic sync the default.
 The participant comparison can follow separately.

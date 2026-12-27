@@ -260,6 +260,61 @@ def test_a_device_linked_during_an_upload_gets_a_later_reconciliation(playground
     assert late_device[0].hex() in uploads[1]
 
 
+def test_the_key_made_by_a_removal_is_sent_even_if_the_hub_looks_during_the_removal(playground_dir, monkeypatch):
+    root = Path(playground_dir)
+    alice_hex, bob_hex = _create_shared_team_with_bob(root)
+    linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    app.state.backend = backend
+    app.state.watched_sessions = {}
+    app.state.watched_peers = {}
+    app.state.peer_counts = {}
+    app.state.peer_signal_events = {}
+    app.state.logger = backend.logger
+    with TestClient(app) as client:
+        session_hex = _request_and_confirm(client)
+    _register_session_peers(session_hex)
+    monkeypatch.setattr(backend, "upload_runtime_artifact", lambda *args, **kwargs: (True, None, ""))
+    team_id, _ = _team_row(root, alice_hex, "ProjectX")
+    local_db = provisioning.device_local_db_path(root, alice_hex)
+
+    def hub_looks():
+        return anyio.run(_run_runtime_reconciliation_for_session, app, session_hex)
+
+    def current_chain():
+        return provisioning.load_team_sender_key(local_db, team_id).chain_id
+
+    def sent_to():
+        with sqlite3.connect(local_db) as conn:
+            return {target for (target,) in conn.execute(
+                "SELECT target_device_key_id FROM redistribution_delivery WHERE sender_chain_id = ?",
+                (current_chain(),))}
+
+    hub_looks()
+    assert linked_device_key_id in sent_to()
+    before = current_chain()
+
+    # The Manager has recorded the removal, and is about to replace the key.
+    replace_key = provisioning.rotate_team_sender_key
+
+    def hub_looks_first(*args):
+        monkeypatch.setattr(provisioning, "rotate_team_sender_key", replace_key)
+        hub_looks()
+        assert current_chain() != before
+        return replace_key(*args)
+
+    monkeypatch.setattr(provisioning, "rotate_team_sender_key", hub_looks_first)
+    _, bob_teammate_id = _team_row(root, bob_hex, "ProjectX")
+    provisioning.remove_teammate(root, alice_hex, "ProjectX", bob_teammate_id)
+    assert sent_to() == set()
+
+    assert hub_looks() is False  # Core is unchanged, so the watched berth isn't woken.
+    assert sent_to() == {linked_device_key_id}
+    settled = current_chain()
+    hub_looks()
+    assert current_chain() == settled
+
+
 def test_watcher_retries_linked_device_notification_after_missing_adapter(playground_dir, monkeypatch):
     root = Path(playground_dir)
     backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)

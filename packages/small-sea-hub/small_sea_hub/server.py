@@ -246,8 +246,18 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
     linked_device_notification_revision = session_info.get("linked_device_notification_revision")
     linked_device_retry_needed = bool(session_info.get("linked_device_notification_retry_needed"))
     revision_changed = revision != team_db_revision
+    ss_session = app.state.backend._lookup_session(session_hex)
+    # The Manager records a removal in the team DB before it replaces our sender
+    # key, so a pass can see the first without the second.
+    sender_key = Provisioning.load_team_sender_key(
+        Provisioning.device_local_db_path(app.state.backend.root_dir, ss_session.participant_id.hex()),
+        ss_session.team_id,
+    )
+    sender_chain_id = sender_key.chain_id if sender_key else None
     should_run_reconciliation = (
-        revision_changed or bool(session_info.get("redistribution_retry_needed"))
+        revision_changed
+        or sender_chain_id != session_info.get("reconciled_sender_chain_id")
+        or bool(session_info.get("redistribution_retry_needed"))
     )
     should_run_notifications = (
         revision != linked_device_notification_revision
@@ -256,7 +266,6 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
     if not should_run_reconciliation and not should_run_notifications:
         return False
 
-    ss_session = app.state.backend._lookup_session(session_hex)
     upload_failed = False
     if should_run_reconciliation:
         result = Provisioning.reconcile_runtime_state(
@@ -298,7 +307,9 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
         # can change during the uploads above, and that change still needs a pass.
         # When reconciliation itself writes the team DB, the next pass re-runs and
         # finds nothing left to deliver.
+        # The same goes for the sender key.
         session_info["team_db_revision"] = revision
+        session_info["reconciled_sender_chain_id"] = sender_chain_id
         # A failed upload needs another pass even if the team DB stays the same.
         # Kept apart from the revision so that a retry does not wake the berth.
         session_info["redistribution_retry_needed"] = upload_failed
@@ -806,6 +817,7 @@ def _register_session_peers(session_hex: str):
             "berth_id_hex": berth_id_hex,
             "team_db_path": team_db_path,
             "team_db_revision": None,
+            "reconciled_sender_chain_id": None,
             "redistribution_retry_needed": False,
             "linked_device_notification_revision": None,
             "linked_device_notification_retry_needed": False,

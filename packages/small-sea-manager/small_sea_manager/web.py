@@ -1,11 +1,13 @@
 """FastAPI + Jinja2 + htmx web UI for the Small Sea Manager."""
 
 import base64
+import contextlib
 import json
 import logging
 import pathlib
 from typing import Any
 
+import anyio
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -31,6 +33,7 @@ _template_dir = pathlib.Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=_template_dir)
 
 _NOTETOSELF = "NoteToSelf"
+_LOG = logging.getLogger(__name__)
 
 #: What the user should do about a pending route. Every reason is retryable.
 _ROUTE_HELP = {
@@ -203,9 +206,39 @@ _ROUTE_DELIVERY_NOTICE = {
 }
 
 
-def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> FastAPI:
+async def _exchange_with_own_devices(manager: TeamManager, interval: float):
+    """Keep each connected team's Core in step with this participant's other devices.
+
+    Uses only sessions the person has already opened, so it never asks for a PIN.
+    """
+    last_outcome = {}
+    while True:
+        for team in manager.list_teams():
+            name = team["name"]
+            if name == _NOTETOSELF or manager.session_state(name) != "active":
+                continue
+            try:
+                outcome = await manager.exchange_core_with_own_devices(name)
+            except Exception as exc:
+                outcome = f"failed: {type(exc).__name__}: {exc}"
+            if outcome != last_outcome.get(name):
+                _LOG.info("Core exchange with our other devices, team %s: %s", name, outcome)
+            last_outcome[name] = outcome
+        await anyio.sleep(interval)
+
+
+def create_app(
+    root_dir: str, participant_hex: str, hub_port: int = 11437, *, exchange_interval: float = 60
+) -> FastAPI:
     """Create a configured FastAPI application."""
-    app = FastAPI(title="Small Sea Manager")
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        async with anyio.create_task_group() as background:
+            background.start_soon(_exchange_with_own_devices, app.state.manager, exchange_interval)
+            yield
+            background.cancel_scope.cancel()
+
+    app = FastAPI(title="Small Sea Manager", lifespan=lifespan)
     app.state.manager = TeamManager(root_dir, participant_hex, hub_port)
 
     _NTS_TEAM = "NoteToSelf"
@@ -442,6 +475,7 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
                 "request": request,
                 "nickname": mgr.get_nickname(),
                 "participant_short": mgr.participant_hex[:8],
+                "participant_hex": mgr.participant_hex,
                 "teams": _teams_with_status(mgr),
                 "session_status": mgr.session_state(_NTS_TEAM, _NTS_MODE),
                 "session_error": None,
@@ -773,14 +807,14 @@ def create_app(root_dir: str, participant_hex: str, hub_port: int = 11437) -> Fa
                 f"({storage_reason}). {_ROUTE_HELP[storage_reason]}"
             )
         except PublicationIntegrationRequiredError:
-            # Manager has no integration operation yet (#185, #48), so this
-            # says what is true and offers no action that does not exist. The
+            # The background exchange combines what it can (#185, #48). The
             # competing head is parked, so nothing is lost by waiting.
             notice = None
             error = (
                 "Push refused: your cloud Core chain holds changes this installation "
-                "does not have. Both histories are kept locally; this installation "
-                "cannot combine them yet. The local commit remains unpublished."
+                "does not have. Both histories are kept locally, and the local commit "
+                "remains unpublished. While this team is connected, the Manager tries "
+                "to combine them every minute; push again after that."
             )
         except PublicationOutcomeUnresolvedError:
             notice = None

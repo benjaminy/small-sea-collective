@@ -2,6 +2,7 @@
 
 `files_auto_sync_demo.py` keeps one folder in step on two of Alice's computers while she edits with her own editor.
 An edit takes about 5 seconds to arrive.
+On 2026-12-23 the decisions moved into Files as [`ssc-files watch`](files-watch-results.md), and this demo now runs that code.
 **If both computers changed something, Files combines the changes by itself when they don't overlap.**
 When they do overlap, one computer pauses until a person merges the two versions.
 
@@ -74,7 +75,9 @@ A's reply needed no extra steps, and neither did any later edit.
 - **An open editor makes the folder look changed.**
   `vim` leaves a scratch file beside the real one.
   Files would commit it and send it, and would refuse updates while it existed.
-  The harness adds common scratch names to the folder's Git exclude file, which Files does not do.
+  The harness added common scratch names to the folder's Git exclude file.
+  On 2026-12-23 the watcher took over that job.
+  Since 2026-12-24 it skips untracked scratch files without changing what Git ignores.
 - **`files.status` can report the wrong name.**
   It drops the first letter of the first path when that file was modified, so `beds.txt` becomes `eds.txt`.
   The loop ignores the names, but the “checkout is not clean” message uses them.
@@ -118,4 +121,5 @@ If we want it, first stop the Hub from setting up the bucket on each read, and c
 - A folder that never stops changing for the settling time is never saved or sent.
 - The two computers take turns, so they never combine the same split at the same moment.
   Cod Sync should refuse the second upload and the next poll should combine again, but we have not tried it.
-- Restarting the process, sleeping during an upload, key rotation and a newly linked device are all untested.
+- Sleeping during an upload and key rotation are untested.
+  The [later run](files-watch-results.md) covers a restart and a newly linked device.

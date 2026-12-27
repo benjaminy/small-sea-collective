@@ -259,13 +259,49 @@ A reader still needs the sending device's key and signing authority.
 | `pull_niche` | Fetch from a cloud remote and merge into the local niche repo. Requires a clean checkout if one is attached; refreshes it after merge. |
 | `fetch_niche` | Fetch from a peer and park the ref locally without merging. No checkout required. |
 | `merge_niche` | Merge a previously parked peer ref. Requires a clean attached checkout. |
-| `fetch_self` | Fetch this participant's own registry, then one named niche, and park both heads for `merge_self_niche`; CLI: `fetch --from-self`. The caller must already know the niche name; the registry is not read to find niches. The two fetches are not atomic: if the niche fails, the registry head stays parked and the error says so. If the store has no registry head (push publishes the niche first, so an interrupted push can leave one), the niche is still fetched and the CLI reports the missing registry; if neither has a head, the fetch fails and parks nothing. A malformed registry chain is an error, not an absence. Publications are unsigned, so a parked head shows what the store held, not which device wrote it. |
+| `fetch_self` | Fetch this participant's own registry, then one named niche, and park both heads for `merge_self_niche`; CLI: `fetch --from-self`. Without a niche name, it fetches only the registry, and the CLI lists the names in it without merging. A listed niche may not have been uploaded yet. The two fetches are not atomic: if the niche fails, the registry head stays parked and the error says so. If the store has no registry head (push publishes the niche first, so an interrupted push can leave one), the niche is still fetched and the CLI reports the missing registry; if neither has a head, the fetch fails and parks nothing. A malformed registry chain is an error, not an absence. Publications are unsigned, so a parked head shows what the store held, not which device wrote it. |
 | `merge_self_niche` | Merge every outstanding head Cod Sync parked from this participant's own niche chain, published by another of their devices. Purely local, and requires a clean attached checkout. With `refuse_conflicts`, a merge that would conflict, or that has several unrelated heads to combine, raises `MergeWouldConflictError` and changes nothing, so automatic sync can combine changes that do not overlap and leave the rest to a person. |
 | `repair_niche` (target) | Append a forward restoration commit containing a selected earlier tree, then optionally replay chosen intervening work as new commits without resetting the shared branch. Files must describe what provenance, if any, supports the replay. |
 | `push_registry` | Publish the niche registry to a cloud store. Returns the `PublishResult`, on the same terms as `push_niche`. |
 | `pull_registry` | Pull the niche registry from a cloud remote and merge. |
 | `merge_self_registry` | The registry counterpart of `merge_self_niche`. |
 | `self_conflict_status` | Report the parked self-store heads a self merge would integrate now, read from the refs rather than from a publication result. |
+
+### Automatic sync of one folder
+
+`ssc-files watch TEAM NICHE` keeps one checkout in step with the same participant's other devices until Ctrl-C.
+Starting it is the only way to opt in, and nothing is remembered after it stops.
+It says which folder it will sync and what is waiting there before it exchanges anything.
+
+- It commits an edit once the folder has been still for a second, even if storage is unavailable.
+  Without the Hub it can't sign, so the edit stays in the folder until the Hub returns.
+- It looks for changes from the participant's other devices every `--interval` seconds, and straight after each save.
+  It applies or combines them only if the checkout is clean and Git finds no overlap.
+- It pushes only this folder and the registry.
+  Other folders stay as they are, even if the readers marker has changed; their own next push uploads them in full.
+- If the readers marker changes while the folder is unchanged, the device that last uploaded it uploads it again in full, once.
+  The registry is handled the same way.
+- After being stopped partway, it works out what remains from local history, its own upload records and the store.
+  If Git still has a merge open, Files cannot tell who started it.
+  Even a clean result may be waiting for a person's review.
+- It never fetches or merges a teammate's publications.
+
+It pauses, and keeps every version, in these cases.
+
+| Case | What resumes it |
+| --- | --- |
+| Two devices edited the same lines. | A person runs `merge --from-self`, resolves the marked places and publishes. |
+| A folder or registry merge is in progress. | A person reviews it and finishes or aborts it, using the commands the watcher prints. |
+| Every saved file has disappeared and nothing has replaced them, as when a drive is disconnected. | The files return, or a person publishes the deletion. |
+| The Hub can't verify an update. | The Hub gets the missing evidence, or the user decides about a removed teammate's commit. |
+
+Files records an absolute path when someone attaches a checkout.
+The watcher refuses an older relative path until the person registers the folder again.
+It checks that the same directory is still attached after fetching and before applying changes.
+It stops if the directory disappears, another directory replaces it or someone changes the attachment.
+
+Only the watcher skips untracked editor scratch files such as `*.swp` and `.DS_Store`.
+It saves changes to tracked files with those names and leaves Git's exclude file alone.
 
 ---
 

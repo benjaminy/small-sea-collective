@@ -1,6 +1,9 @@
 """Click CLI for Small Sea Files."""
 
+import datetime
 import functools
+import pathlib
+import shlex
 
 import anyio
 import click
@@ -8,6 +11,7 @@ from cod_sync.protocol import CodSyncError
 
 from ssc_files import files as files_core
 from ssc_files import sync
+from ssc_files.watch import FolderWatch, WatchStopped, display_path
 
 
 def _run(async_fn, *args, **kwargs):
@@ -34,11 +38,6 @@ def _resolve_sync(files_root=None, participant=None, hub_port=None):
         participant or cfg.get("participant_hex"),
         hub_port if hub_port is not None else cfg.get("hub_port", 11437),
     )
-
-
-def display_path(path: str) -> str:
-    """Keep ordinary names readable and terminal control characters visible."""
-    return path if path.isprintable() else repr(path)
 
 
 def _die(message: str) -> None:
@@ -152,9 +151,46 @@ def push_cmd(team_name, niche_name, files_root, participant, hub_port):
     click.echo(f"Pushed niche '{niche_name}' for team '{team_name}'.")
 
 
-@cli.command("fetch")
+@cli.command("watch")
 @click.argument("team_name")
 @click.argument("niche_name")
+@click.option("--interval", type=click.FloatRange(min=1), default=15, show_default=True,
+              help="Seconds between checks for changes from your other computers")
+@click.option("--files-root", default=None, help="Override files root from config")
+@click.option("--participant", default=None, help="Override participant hex from config")
+@click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
+def watch_cmd(team_name, niche_name, interval, files_root, participant, hub_port):
+    """Keep one folder in step with your other computers until Ctrl-C.
+
+    Saves and uploads every change in the folder, and applies changes from your
+    other computers. Run it on each computer that should take part. It pauses
+    when two computers edited the same lines, and when every file disappears.
+    Teammates' changes still need 'fetch' and 'merge'.
+    """
+    files_root, participant, hub_port = _resolve_sync(files_root, participant, hub_port)
+
+    def say(text):
+        first, *rest = text.split("\n")
+        click.echo(f"{datetime.datetime.now():%H:%M:%S}  {first}")
+        for line in rest:
+            click.echo(f"          {line}")
+
+    try:
+        watch = FolderWatch(
+            sync.require_value(files_root, "files_root"),
+            sync.require_value(participant, "participant_hex"),
+            team_name, niche_name, hub_port=hub_port, say=say,
+        )
+        _run(watch.run, interval)
+    except KeyboardInterrupt:
+        click.echo("Stopped. Changes in this folder now wait for you to push them.")
+    except (WatchStopped, OSError, *FolderWatch.RETRY_LATER) as exc:
+        _die(str(exc))
+
+
+@cli.command("fetch")
+@click.argument("team_name")
+@click.argument("niche_name", required=False)
 @click.option("--from-teammate", "from_teammate", default=None, help="Peer teammate ID hex")
 @click.option(
     "--from-self", "from_self", is_flag=True,
@@ -174,8 +210,8 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
       3. merge --from-teammate PEER_ID   (integrate fetched content)
 
     With --from-self, fetch the registry and the named niche from your own
-    store, then integrate them with 'merge --from-self'. You must already know
-    the niche name. Files publications are unsigned, so a fetched head shows
+    store, then integrate them with 'merge --from-self'. Without a niche name,
+    fetch only the registry and list the niches in it. Files publications are unsigned, so a fetched head shows
     what your store held, not which of your devices wrote it.
     """
     if bool(from_teammate) == bool(from_self):
@@ -183,6 +219,8 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
     if from_self:
         _fetch_self(team_name, niche_name, files_root, participant, hub_port)
         return
+    if niche_name is None:
+        _die("NICHE_NAME is required with --from-teammate.")
     files_root, participant, hub_port = _resolve_sync(files_root, participant, hub_port)
     try:
         files_root = sync.require_value(files_root, "files_root")
@@ -205,6 +243,12 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
         click.echo(f"No new niche updates from {from_teammate}.")
 
 
+def _die_if_waiting_for_own_computer(exc, team_name):
+    advice = sync.advice_for_own_update(exc, team_name, "Then run this command again.")
+    if advice:
+        _die(f"Can't use what your other computer uploaded yet.\n{advice}")
+
+
 def _fetch_self(team_name, niche_name, files_root, participant, hub_port):
     files_root, participant, hub_port = _resolve_sync(files_root, participant, hub_port)
     try:
@@ -215,13 +259,18 @@ def _fetch_self(team_name, niche_name, files_root, participant, hub_port):
             files_root, participant, team_name, niche_name, hub_port=hub_port
         )
     except sync.SelfFetchPartialError as exc:
+        _die_if_waiting_for_own_computer(exc, team_name)
         _die(
             f"Fetched registry {exc.registry_sha[:8]} from your own store and kept it, "
             f"but fetching niche '{niche_name}' failed: {exc.niche_error}"
         )
     except (sync.FilesSyncError, CodSyncError, OSError) as exc:
+        _die_if_waiting_for_own_computer(exc, team_name)
         _die(str(exc))
 
+    if niche_name is None:
+        _list_fetched_niches(team_name, files_root, participant, result.registry_sha)
+        return
     if result.registry_sha is None:
         click.echo(
             f"Fetched niche '{niche_name}' {result.niche_sha[:8]} from your own store, "
@@ -235,6 +284,21 @@ def _fetch_self(team_name, niche_name, files_root, participant, hub_port):
         f"{result.niche_sha[:8]} from your own store. "
         f"Run 'merge --from-self' to integrate them."
     )
+
+
+def _list_fetched_niches(team_name, files_root, participant, registry_sha):
+    names = []
+    if registry_sha is not None:
+        context = _team_context(files_root, participant, team_name)
+        names = files_core.niche_names_in_registry(files_root, context, registry_sha)
+    if not names:
+        click.echo(f"Your own store lists no niches for team '{team_name}'.")
+        return
+    click.echo(f"Niches listed in your own store for team '{team_name}':")
+    for name in names:
+        click.echo(f"  {display_path(name)}")
+    click.echo("A niche is listed even if its files have not been uploaded yet.")
+    click.echo(f"To get one, run: {shlex.join(['ssc-files', 'fetch', team_name])} NICHE_NAME --from-self")
 
 
 @cli.command("merge")
@@ -373,10 +437,23 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
 @cli.command("init")
 @click.argument("files_root")
 @click.argument("participant_hex")
-def init_cmd(files_root, participant_hex):
-    """Initialize Files storage for a participant."""
+@click.option("--hub-port", type=int, default=None, help="Port of this computer's Hub, if not 11437")
+def init_cmd(files_root, participant_hex, hub_port):
+    """Set up Files on this computer, so other commands need only a team name.
+
+    The Manager's first page shows PARTICIPANT_HEX as "Participant ID".
+    """
+    files_root = str(pathlib.Path(files_root).absolute())
     files_core.init_files(files_root, participant_hex)
+    config = _config()
+    settings = {"files_root": files_root, "participant_hex": participant_hex}
+    if hub_port is not None:
+        settings["hub_port"] = hub_port
+    if any(config.get(name) != value for name, value in settings.items()):
+        config["team_sessions"] = {}  # They belong to the old settings.
+    sync.save_config({**config, **settings})
     click.echo(f"Files initialized at {files_root}")
+    click.echo(f"Settings saved in {sync.config_path()}. Next, run: ssc-files login TEAM")
 
 
 @cli.command("create")

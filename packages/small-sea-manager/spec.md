@@ -1356,6 +1356,7 @@ Future service types include VPN providers (e.g. Tailscale) and identity/authent
 ### Sync
 
 Sync is **user-initiated** by default, with the Hub providing reminders when action is needed.
+The one exception is the exchange between a participant's own devices, described below.
 
 The out-of-sync state is a two-part story:
 
@@ -1378,6 +1379,21 @@ Preparing `core.db` is purely local, so a publication with nothing new to send i
 A Hub `cloud_storage_required` refusal is reported as the same route reason the Core storage section speaks, with the matching repair, rather than as the Hub's response body.
 A valid session never implies a current published storage route: the Manager presents session authorization and current Core-route state as separate signals, and the per-team session indicator speaks only for the session.
 Pending current-route state does not claim that peers have lost an earlier valid announcement.
+
+**Exchange between our own devices (automatic):** All of a participant's devices publish one Core chain.
+While the web Manager is open and the team is connected, it checks that chain every 60 seconds if the participant has more than one device in the team.
+It uses only the session the person opened, so it never asks for a PIN.
+
+- It integrates what a sibling device published, then commits with both histories as parents.
+  Without that second parent, this device's next push would be refused.
+- It publishes by itself only a linked device, its prekey and its signing keys.
+  A new device's edits can't be verified elsewhere until its signing key is published, and that key is first made when an app on it signs something, which is after linking.
+- Core integration carries signed events, storage routes and prekeys.
+  For everything else, such as invitations, names and app activations, this device takes the stored version, provided it has changed none of those tables itself since the two last agreed.
+- Anything else that is outstanding, such as an invitation, a removal or a storage route, waits for the person to push, and holds back the device's own facts until then.
+  A decision made while an automatic push is running is not sent with it.
+- If two devices each changed one of those other tables, neither version is dropped.
+  The second device's push is refused, and the Manager has no way yet for the person to choose.
 
 > For testing, sync can be triggered immediately without user interaction via a config flag or test fixture.
 

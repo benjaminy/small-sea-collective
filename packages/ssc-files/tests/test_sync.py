@@ -588,6 +588,27 @@ def test_merge_self_reports_every_unusable_checkout_state(playground_dir):
     assert stale_info.value.checkout_path == str(checkout)
 
 
+def test_cli_init_saves_what_login_needs(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+
+    from ssc_files.cli import cli
+
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "files.toml"))
+    monkeypatch.chdir(tmp_path)
+    init = ["init", "files", PARTICIPANT, "--hub-port", "1234"]
+    assert CliRunner().invoke(cli, init).exit_code == 0
+    config = sync.load_config()
+    assert (config["files_root"], config["participant_hex"], config["hub_port"]) == (
+        str(tmp_path / "files"), PARTICIPANT, 1234)
+
+    # Running it again keeps a login; changing whose files these are drops it.
+    sync.store_session_token("ProjectX", "aa" * 32)
+    CliRunner().invoke(cli, init)
+    assert sync.cached_session_token("ProjectX") == "aa" * 32
+    CliRunner().invoke(cli, ["init", "files", "cc" * 16])
+    assert not sync.load_config()["team_sessions"]
+
+
 def test_cli_merge_requires_exactly_one_source(monkeypatch, tmp_path):
     """--from-teammate and --from-self are mutually exclusive, and one is required."""
     from click.testing import CliRunner
@@ -709,6 +730,28 @@ def test_cli_fetch_from_self_reports_both_heads(monkeypatch, tmp_path):
     assert "merge --from-self" in result.output
 
 
+@pytest.mark.parametrize("niche_only", [False, True])
+@pytest.mark.parametrize("verdict, helped", [("missing_authority", True), ("bad_signature", False)])
+def test_cli_fetch_from_self_says_what_to_do_about_missing_authority(monkeypatch, tmp_path, verdict, helped, niche_only):
+    from click.testing import CliRunner
+
+    from ssc_files.cli import cli
+
+    _cli_config(monkeypatch, tmp_path)
+    refusals = [{"commit": "c" * 40, "result": verdict, "reason": "why"}]
+
+    async def _refused(*_args, **_kwargs):
+        refused = sync.UnauthorizedHistoryError(sync.files.UnauthorizedHistoryError(tmp_path, "c" * 40, refusals))
+        raise sync.SelfFetchPartialError("a" * 40, refused) if niche_only else refused
+
+    monkeypatch.setattr(sync, "fetch_self_via_hub", _refused)
+    result = CliRunner().invoke(cli, ["fetch", "ProjectX", "docs", "--from-self"])
+
+    assert result.exit_code != 0
+    assert ("open the Manager" in result.output) is helped
+    assert verdict in result.output
+
+
 def test_cli_fetch_from_self_partial_failure_says_registry_kept(monkeypatch, tmp_path):
     from click.testing import CliRunner
 
@@ -811,7 +854,7 @@ def test_fetch_self_via_hub_keeps_the_registry_when_the_niche_fails(playground_d
     assert parked == exc_info.value.registry_sha
 
 
-def test_fetch_self_via_hub_can_fetch_registry_for_niche_discovery(playground_dir, monkeypatch):
+def test_fetch_self_via_hub_can_fetch_registry_for_niche_discovery(playground_dir, monkeypatch, tmp_path):
     """A device can park and list its registry before it knows a niche name."""
     env = _two_device_conflict(playground_dir)
     cloud = pathlib.Path(playground_dir) / "registry-cloud"
@@ -829,6 +872,18 @@ def test_fetch_self_via_hub_can_fetch_registry_for_niche_discovery(playground_di
     result = anyio.run(sync.fetch_self_via_hub, env["root_b"], PARTICIPANT, TEAM.team_name)
     assert result.registry_sha
     assert result.niche_sha is None
+
+    # The command shows the names before anything is merged.
+    from click.testing import CliRunner
+
+    from ssc_files.cli import cli
+
+    _cli_config(monkeypatch, tmp_path)
+    shown = CliRunner().invoke(cli, ["fetch", TEAM.team_name, "--from-self", "--files-root", str(env["root_b"])])
+    assert shown.exit_code == 0, shown.output
+    assert "  plans\n" in shown.output
+    assert CliRunner().invoke(cli, ["fetch", TEAM.team_name, "--from-teammate", "cc" * 16]).exit_code != 0
+
     from ssc_files.files import merge_self_registry
 
     anyio.run(functools.partial(merge_self_registry, env["root_b"], PARTICIPANT, TEAM, signer=local_files_signer(TEAM)))

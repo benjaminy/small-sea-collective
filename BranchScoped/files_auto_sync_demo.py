@@ -5,7 +5,7 @@ handoff in each direction.
 Then a loop polls both.
 Save a file in either checkout and it should appear in the other.
 
-`AutoSync` is the part Files would own.
+The decisions for each device are made by `ssc_files.watch.FolderWatch`, which `ssc-files watch` also runs.
 It sees one device's checkout, Files data and Hub, and nothing of the other device.
 Everything else here is the harness: it sets up the devices, takes turns
 between them, simulates outages and measures.
@@ -42,34 +42,17 @@ sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import anyio  # noqa: E402
 import boto3  # noqa: E402
-import httpx  # noqa: E402
 import pytest  # noqa: E402
 from botocore.exceptions import BotoCoreError, EndpointConnectionError  # noqa: E402
 
 import test_files_two_device_capstone as capstone  # noqa: E402
-from cod_sync.git import GitCmdFailed  # noqa: E402
-from cod_sync.protocol import CodSyncError  # noqa: E402
-from cod_sync.repo import Repo  # noqa: E402
-from cod_sync.store import StoreError  # noqa: E402
-from small_sea_client.client import SmallSeaError, SmallSeaHubUnavailable  # noqa: E402
+from small_sea_client import client as hub_client  # noqa: E402
 from small_sea_hub.backend import SmallSeaBackend  # noqa: E402
 from ssc_files import files, sync  # noqa: E402
-from ssc_files.cli import display_path  # noqa: E402
+from ssc_files.watch import FolderWatch  # noqa: E402
 from test_support import minio_server_gen  # noqa: E402
 
 TEAM = capstone.TEAM
-
-# Failures after which trying again later is reasonable.
-# BotoCoreError is here only because the in-process Hub lets its own exceptions
-# through to the caller; over a real connection Files would see an HTTP error.
-RETRY_LATER = (sync.FilesSyncError, StoreError, CodSyncError, SmallSeaError,
-               SmallSeaHubUnavailable, httpx.HTTPError, BotoCoreError)
-
-# Files an editor or file manager leaves beside the real one while it is open.
-# Without this, an open editor would send its scratch files to the other
-# computer, and would make this checkout look dirty and block updates.
-EDITOR_SCRATCH = ["*.swp", "*.swo", "*.swx", "4913", "*~", ".#*", "#*#", "~$*", ".~lock.*#", ".DS_Store"]
-
 
 def clock():
     return datetime.datetime.now().strftime("%H:%M:%S")
@@ -79,187 +62,23 @@ def demo_says(text):
     print(f"{clock()} [demo] {text}", flush=True)
 
 
-class AutoSync:
-    """Files' automatic sync of one folder on one device.
+class AutoSync(FolderWatch):
+    """The Files watcher, with its lines labelled by computer and its events kept for measuring."""
 
-    Each poll works out what to do from the checkout, the local history and the
-    store, so nothing has to be remembered across a restart.
-    """
+    # The in-process Hub lets its own exceptions through to the caller; over a
+    # real connection Files would see an HTTP error.
+    RETRY_LATER = (*FolderWatch.RETRY_LATER, BotoCoreError)
 
-    def __init__(self, name, files_root, participant_hex, context, niche, http, make_signer, settle):
+    def __init__(self, name, *args, **kwargs):
         self.name = name
-        self.files_root = files_root
-        self.participant_hex = participant_hex
-        self.context = context
-        self.niche = niche
-        self.http = http
-        self.make_signer = make_signer
-        self.settle = settle
-        self.checkout = pathlib.Path(files.get_checkout(files_root, participant_hex, context, niche))
-        self.niche_repo = Repo(files._niche_git_dir(files_root, context, niche))
-        self.registry_repo = Repo(files._registry_git_dir(files_root, context))
-        self.unsettled = None  # (fingerprint, when first seen)
-        self.last_state = None
         self.events = []  # (time, kind, commit)
+        super().__init__(*args, hub_port=hub_client.DEFAULT_PORT, say=self.print_line, **kwargs)
 
-    # -- what Files tells Alice ---------------------------------------------
-
-    def say(self, text):
-        print(f"{clock()} [{self.name}]    {text}", flush=True)
-
-    def say_once(self, state, text):
-        """Report a lasting condition when it starts, not on every poll."""
-        if state != self.last_state:
-            self.say(text)
-        self.last_state = state
+    def print_line(self, text):
+        print(f"{clock()} [{self.name}]    " + text.replace("\n", "\n" + " " * 16), flush=True)
 
     def record(self, kind, commit, when=None):
         self.events.append((when or time.time(), kind, commit))
-
-    # -- one poll -----------------------------------------------------------
-
-    def poll(self):
-        if self.merge_in_progress():
-            self.say_once("merging", "Paused: someone started merging this folder by hand. "
-                                     "Nothing here is saved or sent until they finish.")
-            return
-        try:
-            if self.save_local():
-                self.exchange()
-        except GitCmdFailed as exc:
-            self.say_once(("git", str(exc)), f"Git refused, so nothing moved; will try again: {exc}")
-
-    def merge_in_progress(self):
-        return any(repo.resolve_ref("MERGE_HEAD") for repo in (self.niche_repo, self.registry_repo))
-
-    # -- outgoing -----------------------------------------------------------
-
-    def fingerprint(self):
-        """Name, time and size of everything in the checkout, to see when saving has stopped."""
-        entries = []
-        for path in sorted([self.checkout, *self.checkout.rglob("*")]):
-            with contextlib.suppress(FileNotFoundError):
-                stat = path.lstat()
-                entries.append((str(path), stat.st_mtime_ns, stat.st_size))
-        return entries
-
-    def save_local(self):
-        """Commit a settled local edit. Return False while an edit is still settling."""
-        if not files.status(self.files_root, self.participant_hex, self.context, self.niche, self.checkout):
-            self.unsettled = None
-            return True
-        now = time.monotonic()
-        seen = self.fingerprint()
-        if self.unsettled is None or self.unsettled[0] != seen:
-            self.unsettled = (seen, now)
-        if now - self.unsettled[1] < self.settle:
-            return False
-        self.unsettled = None
-        commit = files.publish(self.files_root, self.participant_hex, self.context, self.niche,
-                               str(self.checkout), message="Automatic save", signer=self.make_signer())
-        self.say(f"Saved here as {commit[:12]}")
-        self.record("saved", commit, max(mtime for _path, mtime, _size in seen) / 1e9)
-        return True
-
-    # -- exchange -----------------------------------------------------------
-
-    def exchange(self):
-        """Fetch, then apply, combine or send, stopping only where changes overlap."""
-        try:
-            fetched = self.call(sync.fetch_self_via_hub)
-        except sync.SelfFetchNoHeadError:
-            fetched = sync.SelfFetchResult(None, None)
-        except (*RETRY_LATER, files.UnauthorizedHistoryError) as exc:
-            self.report_failure("check for changes", exc)
-            return
-
-        outstanding = sync.self_conflict_status(
-            self.files_root, self.participant_hex, self.context, self.niche)
-        registry = self.compare(self.registry_repo, fetched.registry_sha, outstanding.registry_shas)
-        niche = self.compare(self.niche_repo, fetched.niche_sha, outstanding.niche_shas)
-
-        relations = {registry, niche}
-        if relations & {"behind", "split"} and not self.apply(fetched, niche):
-            return
-        if relations & {"ahead", "split"} and not self.send():
-            return
-        self.last_state = None
-
-    def compare(self, repo, stored, outstanding):
-        """How local history relates to the stored head: same, ahead, behind or split."""
-        head = repo.head()
-        if outstanding:
-            only_new_work = outstanding == [stored] and repo.is_ancestor(head, stored)
-            return "behind" if only_new_work else "split"
-        return "same" if head == stored else "ahead"
-
-    def apply(self, fetched, niche):
-        try:
-            self.call(functools.partial(sync.merge_self, refuse_conflicts=True))
-        except sync.WouldConflictError as exc:
-            self.pause_for_person(exc.scope, fetched, exc.paths)
-            return False
-        except sync.DirtyCheckoutError:
-            self.say("An update arrived while this folder was being edited. "
-                     "Saving the edit first; the update waits.")
-            return False
-        except (*RETRY_LATER, files.UnauthorizedHistoryError) as exc:
-            self.report_failure("apply the update", exc)
-            return False
-        if niche == "behind":
-            self.say(f"Updated to {fetched.niche_sha[:12]}")
-            self.record("applied", fetched.niche_sha)
-        elif niche == "split":
-            combined = self.niche_repo.head()
-            self.say(f"Combined changes made here and on another computer, as {combined[:12]}")
-            self.record("combined", combined)
-            self.record("applied", fetched.niche_sha)
-        return True
-
-    def send(self):
-        commit = self.niche_repo.head()
-        try:
-            self.call(sync.push_via_hub)
-        except sync.NothingToPushError:
-            return True
-        except RETRY_LATER as exc:
-            # This includes losing a race to another device; the next fetch sorts that out.
-            self.report_failure("upload", exc)
-            return False
-        self.say(f"Uploaded {commit[:12]}")
-        self.record("uploaded", commit)
-        return True
-
-    def call(self, operation):
-        return anyio.run(functools.partial(
-            operation, self.files_root, self.participant_hex, TEAM, self.niche, _http_client=self.http))
-
-    def report_failure(self, action, exc):
-        cause = exc.niche_error if isinstance(exc, sync.SelfFetchPartialError) else exc
-        if isinstance(cause, (files.UnauthorizedHistoryError, sync.UnauthorizedHistoryError)):
-            reasons = ", ".join(sorted({row["result"] for row in cause.refusals}))
-            self.say_once(("refused", reasons),
-                          f"Refused an update this computer could not verify ({reasons}). Nothing was applied.")
-        else:
-            self.say_once(("waiting", action),
-                          f"Couldn’t {action} ({type(cause).__name__}). Your saved work is here; will keep trying.")
-
-    def pause_for_person(self, scope, fetched, paths):
-        if scope == "registry":
-            self.say_once(("split", "registry"), "Paused: the two computers changed the list of folders separately.")
-            return
-        if not paths:
-            self.say_once(("split", "several"), "Paused: several unrelated versions of this folder are waiting.")
-            return
-        mine = self.niche_repo.head()
-        git_dir = self.niche_repo.git_dir
-        self.say_once(("split", fetched.niche_sha), (
-            f"Paused: {', '.join(map(display_path, paths))} changed in overlapping ways here and on another computer.\n"
-            f"             This computer’s version:  {mine[:12]} (what you see in the folder)\n"
-            f"             The other version:        {fetched.niche_sha[:12]} (kept here, not applied)\n"
-            f"             See the differences:      git --git-dir '{git_dir}' diff {mine[:12]} {fetched.niche_sha[:12]}\n"
-            "             Someone needs to choose one version or combine them. "
-            "Until then, new edits are saved here but not sent."))
 
 
 # -- harness ------------------------------------------------------------------
@@ -306,14 +125,10 @@ class Demo:
         self.outage = Outage(monkeypatch, env)
         self.devices = {"A": env.a, "B": env.b}
         self.sync = {}
-        for name, context in (("A", env.ctx_a), ("B", env.ctx_b)):
+        for name in ("A", "B"):
             device = self.devices[name]
-            exclude = files._niche_git_dir(device.files_root, context, env.niche) / "info" / "exclude"
-            exclude.parent.mkdir(exist_ok=True)
-            exclude.write_text("".join(f"{pattern}\n" for pattern in EDITOR_SCRATCH))
             self.sync[name] = AutoSync(
-                name, device.files_root, env.alice_hex, context, env.niche, device.http,
-                functools.partial(self.signer, device), settle)
+                name, device.files_root, env.alice_hex, TEAM, env.niche, http_client=device.http, settle=settle)
         self.reported = set()
         self.traffic_mark = 0
 
@@ -363,7 +178,7 @@ class Demo:
 
     def poll(self, name):
         with self.acting_as(name):
-            self.sync[name].poll()
+            anyio.run(self.sync[name].poll)
         self.report_arrivals()
 
     def poll_both(self):
@@ -480,7 +295,7 @@ class Checks:
 
     def merge_by_hand(self, name):
         with self.demo.acting_as(name):
-            self.demo.sync[name].call(sync.merge_self)
+            anyio.run(self.demo.sync[name].call, sync.merge_self)
 
     def run(self, names):
         for check in (getattr(self, name) for name in names):

@@ -336,9 +336,10 @@ the first storage operation that needs it. Team creation, app activation, and
 session open do not pre-materialize storage.
 
 Materialization is idempotent. The Hub persists no separate per-allocation
-materialization status; the allocation row is the durable record. Implementations
-may cache or short-circuit provider checks later, but correctness must not
-depend on hidden Hub-only state.
+materialization status; the allocation row is the durable record.
+A running Hub remembers in memory which allocations it has materialized, and skips the provider calls on later reads and writes.
+`POST /cloud/setup` always makes them.
+If someone deletes a bucket while the Hub runs, reads and writes fail until the next explicit setup, which apps request before each push, or until the Hub restarts.
 
 Some providers accept a Manager-chosen locator. Others may return a
 provider-issued final locator during materialization. When a provider returns a
@@ -549,6 +550,11 @@ A stored object is three parts separated by newlines: the format name `small-sea
 Any other format is refused; there is no fallback to an older envelope.
 Version 1 held the ciphertext as hexadecimal text inside the JSON, which doubled the size of every upload.
 [Cuttlefish](../cuttlefish/cuttlefish/envelope.py) defines the layout for both the Hub and the Manager.
+
+### Handing out this device's sender key
+
+On each watcher round, the Hub sends this device's sender key to every trusted device that lacks it, if Core or the sender key has changed since the last round, or an upload failed.
+It watches the key as well as Core because the Manager records a removal in Core before it replaces the key, and a round can fall between the two.
 
 ### Publishing before sender keys reach teammates
 

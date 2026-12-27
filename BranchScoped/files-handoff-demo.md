@@ -44,6 +44,23 @@ In manual mode, if Alice leaves without sending, the driver also withholds B's w
 A real Hub and Manager could run them without her.
 On the phone, **Fetch** also runs the watcher pass and Core fetch that the first edit needs.
 
+### How the session differs from the real command
+
+The session does not run [`ssc-files watch`](files-watch-results.md); it simulates a laptop and a phone on one screen.
+The decision it tests is still real: right after “Uploaded”, a newly linked laptop has more to send, and closing it then leaves the other device unable to open the edit.
+With the real command, that gap lasts until the laptop's Hub and Manager next run, which each do about once a minute.
+If the Manager isn't open with the team connected, the gap lasts until it is.
+
+| | The session's `automatic` mode | `ssc-files watch` |
+| --- | --- | --- |
+| After uploading | “Uploaded.” | “Uploaded.”, then “Up to date with your storage.” |
+| A verified change | Waits for **Apply**. | Is applied at once. |
+| A change that can't be opened yet | Alice chooses **Try again**. | It keeps trying by itself. |
+| **History**, **Continue on my phone** | Offered. | Do not exist. |
+
+**Apply** is in both modes on purpose, so that they differ only in who starts the exchange.
+The phone's messages also differ from the command's, so a remark about their wording applies to the session and not to the command.
+
 ### Session script
 
 This script is for one facilitator and one participant, “Alice”, using the `upload` stop.
@@ -52,10 +69,14 @@ Alice reads the screen and says what to do.
 
 #### Before Alice arrives
 
-1. Do a full practice run in the terminal you will use.
+1. Do a full practice run in the terminal you will use, playing both parts.
+   Check first that `minio --version` works there.
 2. Pick a mode.
    Someone who has done one mode already knows how the first edit turns out, so use a different person for the other mode, or note which mode came first.
 3. Start the driver with the command above and wait for “Ready”.
+   For automatic mode, replace `manual` with `automatic`.
+4. Keep the table below on paper or on another screen, where Alice can't read it.
+5. If you bring a real phone as a prop, keep it out of sight until the screen changes to the phone.
 
 #### Introduction
 
@@ -130,7 +151,10 @@ Add these to “Results from people” in [the comparison](files-handoff-compari
 - what Alice predicted at the first “Uploaded”, and what happened
 - what Alice tried after the failure
 - what Alice predicted at the second “Uploaded”
+- whether Alice used **History** or **Continue on my phone**, and whether it changed the decision
 - any message Alice misread, with the app's exact words and Alice's
+
+Keep Alice's words separate from what the driver observed, and leave out the participant's real name.
 
 ## What the driver does
 
@@ -171,6 +195,9 @@ After either early stop, B's remaining steps let A's retry fetch, verify and app
 On the next edit, the Files upload alone sufficed.
 A fetched, verified and applied B's second commit using the key and delegation it already had.
 This run kept the same sender chain and signing key; rotation and a newly added device remain untested.
+
+On 2026-12-23, scripted dry runs followed the session script in both modes, and once left without sending.
+Every screen, question and key matched the script.
 
 The session mode has been run only with scripted answers.
 The [comparison](files-handoff-comparison.md) lists those runs.

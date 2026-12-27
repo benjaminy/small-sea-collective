@@ -297,7 +297,7 @@ def test_a_new_reader_gets_full_history_once_it_is_really_stored(env, monkeypatc
             push_a_change()
         patch.setattr(AsyncCodSync, "publish", is_beaten)
         assert push_a_change() == "already_present"
-    assert asked == [{"full_history": True}] * 2
+    assert [how["full_history"] for how in asked] == [True, True]
     assert stored_link().previous is not None
 
     assert push_a_change() == "published"

@@ -7476,6 +7476,20 @@ def _fill_missing_berth_roles(conn, view):
     return changed
 
 
+def self_teammate_with_other_devices(root_dir, participant_hex, team_name) -> str | None:
+    """Return our own teammate ID if we have more than one device in the team, and None otherwise."""
+    _team_id, self_in_team = _team_row(root_dir, participant_hex, team_name)
+    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
+    try:
+        with engine.begin() as conn:
+            devices = conn.execute(
+                text("SELECT COUNT(*) FROM team_device WHERE teammate_id = :id"), {"id": self_in_team}
+            ).scalar()
+    finally:
+        engine.dispose()
+    return self_in_team.hex() if devices > 1 else None
+
+
 def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dict:
     """Union the signed Constitution events and berth storage announcements
     stored in one parked Core commit, and take newer device prekey bundles.

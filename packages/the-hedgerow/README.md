@@ -418,8 +418,9 @@ The path-certification principle rules out several tempting data-model shapes:
   The Q7 "Bob's last five carries into us" context is a *receiver-side* computation over relays the receiver already has — not a packet attached to each new relay.
   If it were attached, downstream receivers could profile arbitrary upstream carriers and teams they have no business knowing about.
 - **Naming fan-out destinations in the certification.**
-  The `carry-session reference` in the data model sketch is the right shape: it lets a receiver detect "this carry was part of a larger session" without naming the other destination teams.
-  Anywhere the protocol is tempted to enumerate *which* other teams, substitute a count, a coarse pattern, or an opaque session hash.
+  A shared session tag could link two carries a reader already sees.
+  A reader who sees only one carry learns nothing about other destinations from that tag alone.
+  Leave it out of the first experiment.
 - **Fine-grained signed timestamps.**
   Per-second timestamps in any verifiable or exportable form double as fine-grained activity logs for teams that have done nothing wrong.
   The default signed granularity should be coarse (per-day) unless a specific use case requires otherwise.
@@ -557,7 +558,7 @@ The first one is the gate; nothing downstream can be answered generically.
    - The carrier's recent fan-out — did they carry this same post into other teams in the same session or day?
      Since each relay targets a single team (see Asymmetric friction), fan-out is a temporal pattern, not a per-act count: the question is "is this a considered carry or a sweep?"
      This context is privacy-sensitive: naming the other destination teams may leak the carrier's memberships or other teams' existence.
-     The receiver may need only a coarse signal ("also carried elsewhere today") unless the other destinations are already visible through the path and policy.
+     Can a receiver learn even “also carried elsewhere today” without asking the carrier to disclose it?
    - The carrier's stance emoji and any optional note.
      A team that forwards everything will not write personalized notes; when a note is present, its substance is itself a scarcity signal, and unlike a counter it cannot be farmed.
      Even without a note, the stance pattern over time is honest local context.
@@ -602,8 +603,9 @@ This is intentionally provisional.
 The unique data type is the relay; the thing carried is a Hedgerow post.
 
 - `relay`: the central object.
-  Signer, the source and destination event heads used by local bridge policy, post reference, source path hash, destination team berth, carrier stance, optional relay note, optional carry-session reference for local fan-out detection, timestamp, and signature.
-  The third principle applies to standing references, not only to membership proofs.
+  Signer, source and destination contexts, post reference, source path hash, carrier stance, optional relay note, coarse date, and signature.
+  The Hub would also need evidence of standing on both sides.
+  The third privacy principle applies to references to that evidence too.
   Raw reusable policy-basis digests would reveal correlation and changes across Bob's relays, so a future design must either document that limited leak or use scoped, blinded, or unlinkable presentations.
   This sketch does not choose that cryptographic mechanism yet.
 - `post`: Hedgerow-native authored content with an origin and continuation context, author signature, optional body/attachments/references, and Hedgerow-facing author/team profile references.
@@ -624,16 +626,14 @@ The important design constraint is that app-visible session scope, technical tea
 
 ## Possible First Slice
 
-A useful first implementation slice, when the time comes, might be:
+Try [one post reaching the book club twice](two-arrivals.md).
+Bob and Dee carry the same offer with different advice.
+Jo wants to pass one of their notes on to Gardeners.
+Can Jo predict exactly what will travel, and can a gardener tell whose word they are taking?
 
-1. Create a post in one team.
-2. Relay it into a second team where the same local sandbox has membership.
-3. Verify the relay path locally.
-4. Show both teams' local copies with different local moderation state.
-5. Render the receiver-side context surfacing from question 7 (carrier history into receiver, coarse same-post fan-out pattern, stance pattern, and optional note substance) using local fixture data.
-6. Keep all communication local or mocked in micro tests.
-
-That slice avoids public discovery, cross-device sync weirdness, global search, and full moderation policy while still testing the unique idea: signed team-to-team propagation with no aggregate score.
+Start with cards and mocked Hub answers.
+The Hub can already tell a gardener who signed a Gardeners commit.
+Checking the standing of everyone along the path remains an open protocol question.
 
 ## Micro Test Ideas
 
@@ -641,7 +641,7 @@ When real code starts, the first micro tests should make the social/protocol bou
 
 - A relay path verifies when each hop signs the previous path hash.
 - Tampering with a prior hop invalidates later path verification.
-- A post marked local-only cannot be relayed by the app.
+- A carry includes the selected path and leaves other paths and team-local annotations behind.
 - A recipient team can hide or quarantine a post without mutating the origin post or the signed relay path.
 - Receiver-side per-edge budgets correctly route over-budget relays into a review queue.
 - The app obtains session/team information via the Hub API only.
