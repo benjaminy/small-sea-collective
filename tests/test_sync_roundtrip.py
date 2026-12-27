@@ -24,6 +24,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 import small_sea_manager.provisioning as Provisioning
+from small_sea_manager.manager import TeamManager
 from cod_sync.protocol import CodSync
 from cod_sync.async_repo import Repo as AsyncRepo
 from cod_sync.store import PeerSmallSeaStore, SmallSeaStore
@@ -83,6 +84,10 @@ def sync_env(playground_dir, minio, hub):
     alice_teammate_id_hex = alice_team["teammate_id_hex"]
     berth_id = bytes.fromhex(berth_id_hex)
 
+    # Materialize storage and announce Alice's route before Bob copies the team.
+    manager = TeamManager(root_dir, alice_hex, hub_port=hub["port"])
+    assert anyio.run(manager.reconcile_team_route, "SyncTest")["route"] == "ready"
+
     # Replicate Alice's team DB for Bob (simulate the invitation/clone flow).
     alice_team_sync = (
         pathlib.Path(root_dir) / "Participants" / alice_hex / "SyncTest" / "Sync"
@@ -106,8 +111,7 @@ def sync_env(playground_dir, minio, hub):
             {"id": team_id, "name": "SyncTest", "sim": bob_teammate_id},
         )
 
-    # Add Bob as a teammate in his own team DB copy. Alice's cloned team_device
-    # row already provides the endpoint Bob will pull from.
+    # Add Bob as a teammate in his own team DB copy. The copy includes Alice's route.
     bob_team_db = bob_team_sync / "core.db"
     engine_team = create_engine(f"sqlite:///{bob_team_db}")
     with engine_team.begin() as conn:
@@ -169,13 +173,6 @@ def test_push_and_pull_via_hub(sync_env):
         (alice_repo / "data.txt").write_text("Hello from Alice!\n")
         _git(["add", "-A"], repo_dir=alice_repo)
         _git(["commit", "-m", "Alice's data"], repo_dir=alice_repo)
-
-        # ---- Alice: ensure_cloud_ready (creates + publishes bucket) ----
-        resp = requests.post(
-            f"{hub_endpoint}/cloud/setup",
-            headers={"Authorization": f"Bearer {alice_token}"},
-        )
-        assert resp.status_code == 200, resp.text
 
         # Init Bob's repo so fetch/adopt has somewhere to land.
         _git(["init", "-b", "main", str(bob_repo)])

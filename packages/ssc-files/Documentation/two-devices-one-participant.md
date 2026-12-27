@@ -49,7 +49,9 @@ After B publishes and pushes a change, A picks it up with the same `fetch_self_v
 
 **After `push_via_hub` succeeds, Files can say “Uploaded.”**
 Alice's phone A may still need her laptop B to publish a key distribution or evidence of signing authority.
-Files has no single result today that tells it the phone can finish on its own.
+The Hub now [tells Files what must keep running](../../../Experiments/files_sync/files-uploaded-warning.md) for Alice's other devices.
+That answer covers the app in this berth across her devices.
+It does not certify a particular edit for a particular phone.
 
 In the [signed demo](../../../tests/test_files_two_device_capstone.py), B makes its first edit in a folder that A already knows.
 Both devices use the same participant's storage.

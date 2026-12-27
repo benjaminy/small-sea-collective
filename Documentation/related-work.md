@@ -59,9 +59,9 @@ Study what a successor needs to take over those activities.
 [git-annex](https://git-annex.branchable.com/copies/) addresses who still has its contents.
 Its [rules for dropping copies](https://git-annex.branchable.com/git-annex-mincopies/) are especially relevant when two keepers might delete their copies concurrently.
 
-In the [encrypted restore experiment](../BranchScoped/forge-hub-restore-results.md), Carol recovered Alice's release from Bob's storage after Alice's storage disappeared.
+In the [encrypted restore experiment](../Archive/sync-ux-patterns/forge-hub-restore-results.md), Carol recovered Alice's release from Bob's storage after Alice's storage disappeared.
 Carol's device already held the keys.
-The [clone experiment](../BranchScoped/forge-history-recovery-results.md) showed how a newcomer could find a missing piece of history in a teammate's copy.
+The [clone experiment](../Archive/sync-ux-patterns/forge-history-recovery-results.md) showed how a newcomer could find a missing piece of history in a teammate's copy.
 Try the whole succession with two apps and a new teammate.
 Can they establish which release the team accepted, find a surviving copy and read it without help from the founder?
 
@@ -174,7 +174,7 @@ We have been doing local-first peer-to-peer team collaboration on Git for years.
 
 **What the forge work changes.**
 Radicle is now a close comparison for how a team maintains a shared project while each person publishes independently.
-Compare its [patch revisions](https://radicle.dev/guides/user) with our [review walkthrough](../BranchScoped/forge-review.md) when Alice rebases code Bob is reviewing.
+Compare its [patch revisions](https://radicle.dev/guides/user) with our [review walkthrough](../Archive/sync-ux-patterns/forge-review.md) when Alice rebases code Bob is reviewing.
 Its [canonical references](https://radicle.dev/2025/08/12/canonical-references) give delegates a way to agree on a default branch.
 Which decisions need that much coordination, and which branches can each teammate follow independently?
 

@@ -36,7 +36,7 @@ from small_sea_manager.note_to_self_sync import live_differs_from_head
 from small_sea_note_to_self.sender_keys import load_all_peer_sender_keys, load_peer_sender_key, load_team_sender_key
 from small_sea_manager.manager import (
     AsyncSmallSeaStore,
-    CoreFetchRemoteError,
+    CorePublicationPendingError,
     PeerSenderKeyUnavailableError,
     TeamManager,
     _AsyncCodSync,
@@ -570,13 +570,33 @@ def test_a_snapshot_that_does_not_match_its_digest_is_refused(playground_dir, mi
         _on(bob, accept_from_snapshot, bob.manager, base64.b64encode(json.dumps(token).encode()).decode())
 
 
+@pytest.fixture
+def incremental_publications(monkeypatch):
+    """Recreate the original experiment's inputs so the recovery paths still run.
+
+    The old publisher always extended the chain. It first recorded a recipient's
+    starting position when preparing delivery, which could be after an upload.
+    """
+    monkeypatch.setattr(TeamManager, "_changed_readers_marker", lambda self, team: None)
+    monkeypatch.setattr("small_sea_hub.backend.save_distribution_starts", lambda *args: None)
+
+
+def _admit_without_prekey(a, acceptance):
+    """Reproduce late delivery. Bob normally includes his prekey with his acceptance now."""
+    courier = provisioning._untokenize(acceptance)
+    token = provisioning.build_acceptance_courier_token(courier["admission_acceptance"], courier["route"])
+    completion = a.sync("complete_invitation_acceptance", TEAM, token)
+    assert completion["prekey_delivery"] == "missing"
+    return completion
+
+
 def _admit_bob_from_snapshot(a, b, minio):
     """B publishes, A takes it, and Bob joins from A's snapshot and imports his admission."""
     assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
     assert b.outcome("push_team", TEAM) == "published"
     assert a.sync_core() == "fast_forward"
     bob, _proposal, acceptance = _bob_accepts(a, minio, snapshot=True)
-    completion = a.sync("complete_invitation_acceptance", TEAM, acceptance)
+    completion = _admit_without_prekey(a, acceptance)
     assert completion["admission"] == "finalized"
     assert a.outcome("push_team", TEAM) == "published"
     assert bob.sync("import_admission_package", TEAM, completion["admission_package"])
@@ -595,21 +615,31 @@ def _b_learns_bobs_prekeys(b, bob):
     assert [r["outcome"] for r in b.sync("integrate_core_sources", TEAM)] == ["integrated"]
 
 
-def test_a_teammate_reads_a_siblings_publication_once_the_sibling_has_his_prekeys(playground_dir, minio_server_gen):
+@pytest.mark.parametrize("delivery", ["before_upload", "after_upload"])
+def test_a_teammate_reads_a_siblings_publication_once_the_sibling_has_his_prekeys(
+        playground_dir, minio_server_gen, delivery):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _admit_bob_from_snapshot(a, b, minio)
     assert b.sync_core() == "fast_forward"
-    _b_learns_bobs_prekeys(b, bob)
-    assert _deliver_sender_keys(b) >= 1
+    if delivery == "before_upload":
+        _b_learns_bobs_prekeys(b, bob)
+        assert _deliver_sender_keys(b) >= 1
 
     b.sync("create_invitation", TEAM, "Carol")
     assert b.outcome("push_team", TEAM) == "published"
+    uploaded = b.main().head()
+    if delivery == "after_upload":
+        assert bob.outcome("fetch_teammate_core", TEAM, _teammate_hex(a)) == "PeerSenderKeyUnavailableError"
+        _b_learns_bobs_prekeys(b, bob)
+        assert _deliver_sender_keys(b) >= 1
+
     # Bob's fetch finds B's link, asks for B's distribution, and reads on.
-    assert bob.run("fetch_teammate_core", TEAM, _teammate_hex(a)).observed_head_sha == b.main().head()
+    assert bob.run("fetch_teammate_core", TEAM, _teammate_hex(a)).observed_head_sha == uploaded
     assert _device_key_id(b) in _peer_sender_devices(bob)
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_teammate_cannot_read_what_a_sibling_published_before_it_had_his_prekeys(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
@@ -623,12 +653,12 @@ def test_a_teammate_cannot_read_what_a_sibling_published_before_it_had_his_preke
     # B gets Bob's prekey bundle only now, so the key it gives him starts after Carol's link.
     _b_learns_bobs_prekeys(b, bob)
     assert _deliver_sender_keys(b) >= 1
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
     # Publishing again doesn't help: the walk back still passes Carol's link.
     b.sync("create_invitation", TEAM, "Dana")
     assert b.outcome("push_team", TEAM) == "published"
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
 
 
@@ -636,8 +666,8 @@ def test_a_teammate_cannot_read_what_a_sibling_published_before_it_had_his_preke
 def _sibling_publishes_while_bob_is_invited(a, b, minio):
     """B publishes between Bob's invitation and his admission; afterwards everyone trades keys.
 
-    Returns Bob, who holds B's sender key but whose first fetch of Alice's
-    chain passes through B's link from before he had it.
+    With incremental publications Bob's first fetch passes through B's old
+    link. Today's Manager publishes a full copy when Alice admits Bob.
     """
     assert b.run("reconcile_team_route", TEAM)["route"] == "ready"
     assert b.outcome("push_team", TEAM) == "published"
@@ -649,7 +679,7 @@ def _sibling_publishes_while_bob_is_invited(a, b, minio):
     assert b.outcome("push_team", TEAM) == "published"
     # A catches up with B and admits Bob.
     assert a.sync_core() == "fast_forward"
-    completion = a.sync("complete_invitation_acceptance", TEAM, acceptance)
+    completion = _admit_without_prekey(a, acceptance)
     assert completion["admission"] == "finalized"
     assert a.outcome("push_team", TEAM) == "published"
     assert bob.sync("import_admission_package", TEAM, completion["admission_package"])
@@ -660,15 +690,24 @@ def _sibling_publishes_while_bob_is_invited(a, b, minio):
     return bob
 
 
+def test_admission_republishes_history_after_a_sibling_published_during_the_invitation(playground_dir, minio_server_gen):
+    minio = minio_server_gen()
+    a, b = _two_devices(playground_dir, minio)
+    bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
+    assert bob.run("fetch_teammate_core", TEAM, _teammate_hex(a)).current_head_sha == a.main().head()
+
+
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_sibling_publication_between_invitation_and_admission_stays_unreadable(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
     # B published nothing after learning of Bob, yet Carol's link is behind his key.
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_resume_snapshot_from_the_sibling_lets_the_teammate_read_on(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
@@ -678,7 +717,7 @@ def test_a_resume_snapshot_from_the_sibling_lets_the_teammate_read_on(playground
 
     # Bob's ordinary fetch fails on Carol's link; on the way it picks up B's
     # current key, through the hint in an earlier failure on B's link.
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, alice)
     assert _device_key_id(b) in _peer_sender_devices(bob)
 
@@ -713,12 +752,13 @@ def _resume(publisher, reader, member_hex, head):
     assert _on(reader, resume_from_snapshot, reader.manager, TEAM, member_hex, _device_key_id(reader)) == head
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_resume_snapshot_cannot_make_an_unpublished_head_the_members_latest(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
     alice = _teammate_hex(a)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, alice)
 
     # B commits an invitation it never publishes, and puts it in the snapshot.
@@ -747,7 +787,7 @@ def _b_and_bob_cannot_trade_keys(a, b, minio):
     b.sync("create_invitation", TEAM, "Carol")
     assert b.outcome("push_team", TEAM) == "published"
     assert a.sync_core() == "fast_forward"
-    completion = a.sync("complete_invitation_acceptance", TEAM, acceptance)
+    completion = _admit_without_prekey(a, acceptance)
     assert a.outcome("push_team", TEAM) == "published"
     assert bob.sync("import_admission_package", TEAM, completion["admission_package"])
     assert b.sync_core() == "fast_forward"
@@ -761,6 +801,7 @@ def _b_and_bob_cannot_trade_keys(a, b, minio):
     return bob
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_sibling_that_never_published_before_the_invitation_cannot_trade_keys_with_the_invitee(
         playground_dir, minio_server_gen):
     minio = minio_server_gen()
@@ -770,6 +811,7 @@ def test_a_sibling_that_never_published_before_the_invitation_cannot_trade_keys_
     assert bob.outcome("fetch_teammate_core", TEAM, _teammate_hex(a)) == "PeerSenderKeyUnavailableError"
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_after_a_starts_it_b_and_bob_recover_each_others_chains(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
@@ -784,7 +826,7 @@ def test_after_a_starts_it_b_and_bob_recover_each_others_chains(playground_dir, 
     assert _deliver_sender_keys(bob) == 1  # B; A already has it
 
     # B still can't read Bob's chain: Bob published before B had his key.
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         b.run("fetch_teammate_core", TEAM, bob_hex)
     # Bob leaves B a snapshot of his own chain; A takes no part from here.
     bob_head = bob.main().head()
@@ -832,6 +874,7 @@ def _take_prekeys(reader, member, device):
         reader.manager, reader.backend, TEAM, _teammate_hex(member), _device_key_id(device))
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_with_prekeys_outside_core_b_and_bob_recover_without_a(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
@@ -848,9 +891,9 @@ def test_with_prekeys_outside_core_b_and_bob_recover_without_a(playground_dir, m
     assert _deliver_sender_keys(b) == 1  # Bob; A already has it
 
     # Each now holds the other's current key, but not for what was published before.
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, alice)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         b.run("fetch_teammate_core", TEAM, bob_hex)
 
     # Resume snapshots repair both, each based on a commit both devices hold.
@@ -899,6 +942,7 @@ def test_a_prekey_bundle_under_another_devices_name_or_malformed_is_refused(play
 
 # ---- Refreshing a publication without a new commit (refresh_publication.py) ----
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_an_idle_publisher_refreshes_its_head_so_a_resumed_reader_can_read_it(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
@@ -911,17 +955,17 @@ def test_an_idle_publisher_refreshes_its_head_so_a_resumed_reader_can_read_it(pl
     assert _deliver_sender_keys(bob) == 1  # B; A already has it
 
     # B's fetch fails on Bob's earlier publication, and picks up Bob's key on the way.
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         b.run("fetch_teammate_core", TEAM, bob_hex)
     # B resumes from a snapshot of Bob's published head; Bob publishes nothing new.
     bob_head = bob.fetch_own_core()
     _resume(bob, b, bob_hex, bob_head)
-    with pytest.raises(CoreFetchRemoteError, match="latest-link.yaml"):
+    with pytest.raises(CorePublicationPendingError, match="latest-link.yaml"):
         b.run("fetch_teammate_core", TEAM, bob_hex)
 
     # Re-uploading the latest link alone isn't enough: Cod Sync still reads its bundle.
     _on(bob, rewrite_latest_link_only, bob.manager, TEAM, _on(bob, observe_latest, bob.manager, TEAM))
-    with pytest.raises(CoreFetchRemoteError, match=r"B-\w+\.bundle"):
+    with pytest.raises(CorePublicationPendingError, match=r"B-\w+\.bundle"):
         b.run("fetch_teammate_core", TEAM, bob_hex)
 
     # A refresh writes a new bundle and link for the same head; no commit is made.
@@ -1118,20 +1162,21 @@ def _recover(reader, member, publisher, chain_id):
     for _ in range(10):
         try:
             return reader.run("fetch_teammate_core", TEAM, _teammate_hex(member)), sent
-        except CoreFetchRemoteError as error:
+        except CorePublicationPendingError as error:
             request_id = uuid.uuid4().hex
             sent += _send_recovery_keys(publisher, reader, chain_id, [_missing_iteration(error)], request_id)
             assert _take_recovery_keys(reader, member, publisher, request_id) >= 1
     raise AssertionError("still missing keys after ten requests")
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_recovery_keys_let_a_reader_past_a_siblings_earlier_link_without_republishing(
         playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
     alice = _teammate_hex(a)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, alice)
     latest = _on(b, observe_latest, b.manager, TEAM).link
 
@@ -1146,6 +1191,7 @@ def test_recovery_keys_let_a_reader_past_a_siblings_earlier_link_without_republi
     assert bob.run("fetch_teammate_core", TEAM, alice).observed_head_sha == b.main().head()
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_recovery_keys_unblock_a_reader_of_an_idle_publisher_without_a_refresh(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
@@ -1156,7 +1202,7 @@ def test_recovery_keys_unblock_a_reader_of_an_idle_publisher_without_a_refresh(p
     assert _take_prekeys(bob, a, b)
     assert _take_prekeys(b, bob, bob)
     assert _deliver_sender_keys(bob) == 1  # B; A already has it
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         b.run("fetch_teammate_core", TEAM, bob_hex)
     bob_latest = _on(bob, observe_latest, bob.manager, TEAM).link
 
@@ -1169,11 +1215,12 @@ def test_recovery_keys_unblock_a_reader_of_an_idle_publisher_without_a_refresh(p
     assert a.run("fetch_teammate_core", TEAM, bob_hex).observed_head_sha == bob_latest.head
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_an_altered_recovery_artifact_is_refused(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+    with pytest.raises(CorePublicationPendingError, match="No skipped key") as failed:
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
     assert _send_recovery_keys(b, bob, _sender_chain(b), [_missing_iteration(failed.value)]) == 1
     # Someone who can write to the berth swaps in another device's name.
@@ -1188,13 +1235,14 @@ def test_an_altered_recovery_artifact_is_refused(playground_dir, minio_server_ge
         _take_recovery_keys(bob, a, b)
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_recovery_keys_reach_a_chain_the_device_has_rotated_away_from(playground_dir, minio_server_gen):
     """After a rotation the sender record holds only the new chain; the old chain's receiver record remains."""
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
     alice = _teammate_hex(a)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key"):
+    with pytest.raises(CorePublicationPendingError, match="No skipped key"):
         bob.run("fetch_teammate_core", TEAM, alice)
     latest = _on(b, observe_latest, b.manager, TEAM).link
     old_chain = _sender_chain(b)
@@ -1206,11 +1254,12 @@ def test_recovery_keys_reach_a_chain_the_device_has_rotated_away_from(playground
     assert result.current_head_sha == latest.head
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_recovery_keys_are_only_those_asked_for_and_none_past_the_current_position(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+    with pytest.raises(CorePublicationPendingError, match="No skipped key") as failed:
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
     needed = _missing_iteration(failed.value)
     team_id, _ = provisioning._team_row(b.root, b.participant_hex, TEAM)
@@ -1219,11 +1268,12 @@ def test_recovery_keys_are_only_those_asked_for_and_none_past_the_current_positi
     assert _send_recovery_keys(b, bob, _sender_chain(b), [needed, position, position + 5]) == 1
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_two_recovery_requests_answered_before_either_is_collected_both_arrive(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+    with pytest.raises(CorePublicationPendingError, match="No skipped key") as failed:
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
     needed = _missing_iteration(failed.value)
     team_id, _ = provisioning._team_row(b.root, b.participant_hex, TEAM)
@@ -1242,13 +1292,14 @@ def test_two_recovery_requests_answered_before_either_is_collected_both_arrive(p
     assert {needed, other} <= set(held.skipped_message_keys)
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_collection_that_starts_while_another_is_saving_keeps_both_keys(
         playground_dir, minio_server_gen, monkeypatch):
     """The second collection starts once the first has merged its key, before it saves."""
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)
     bob = _sibling_publishes_while_bob_is_invited(a, b, minio)
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key") as failed:
+    with pytest.raises(CorePublicationPendingError, match="No skipped key") as failed:
         bob.run("fetch_teammate_core", TEAM, _teammate_hex(a))
     needed = _missing_iteration(failed.value)
     team_id, _ = provisioning._team_row(b.root, b.participant_hex, TEAM)
@@ -1284,6 +1335,7 @@ def test_a_collection_that_starts_while_another_is_saving_keeps_both_keys(
     assert {needed, other} <= set(held.skipped_message_keys)
 
 
+@pytest.mark.usefixtures("incremental_publications")
 def test_a_sender_that_rotates_before_the_reader_collects_strands_the_old_chain(playground_dir, minio_server_gen):
     minio = minio_server_gen()
     a, b = _two_devices(playground_dir, minio)

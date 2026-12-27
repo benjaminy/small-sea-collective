@@ -2,7 +2,7 @@
 
 Two devices of one participant share a local folder that stands in for their
 storage. The Hub is replaced by a local signer and fixed session answers;
-BranchScoped/files_watch_run.py covers the real Hub, signing and command.
+Experiments/files_sync/files_watch_run.py covers the real Hub, signing and command.
 """
 import dataclasses
 import functools

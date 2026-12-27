@@ -12,6 +12,24 @@ The [Drive two-device experiment](../drive_two_devices/README.md) found that aft
 Its Core chain had diverged from its sibling's, and nothing joined them.
 This experiment asks whether that needs a storage dispute at all.
 
+**Setup update, December 25, 2026.**
+Bob's Manager now sends his signed prekey bundle alongside his acceptance.
+Alice can pass it to her other device through Core before Bob publishes.
+To reproduce the original late-delivery cases below, `_admit_without_prekey` sends the signed acceptance and route without that optional bundle.
+This still tests what happens when the bundle is missing.
+
+Two other changes affect the results below.
+The Hub now records where to start a recipient's key before uploading, even when it cannot yet deliver the key.
+When Alice admits Bob, the Manager publishes a full copy of Core so Bob can start there.
+The old recovery tests need the gaps those changes prevent.
+Only the tests marked `incremental_publications` recreate the original conditions.
+They extend the chain on each push and record the starting position when preparing delivery.
+We also ran the current Hub and Manager with the same missing prekey.
+Bob fetched Alice's exact head after admission even though B had published while the invitation was open.
+For an upload after admission, Bob could read B's commit whether B delivered the key before or after the upload.
+In the late case Bob's first fetch failed, then succeeded after delivery without another upload of the commit.
+Read the dated failures below as observations about the earlier design.
+
 ## How it runs
 
 `test_sibling_core_divergence.py` gives Alice two devices, A and B, each with its own installation root and in-process Hub.
@@ -148,7 +166,7 @@ The same ordering mattered for Bob's own key while I was probing: a key he gave 
 A running Hub's watcher gives out keys when the Core database changes, which usually comes before the push, but nothing makes it come first.
 
 A doesn't hit this, because the token gives Bob A's key from before A published anything after the invitation.
-Neither the acceptance nor the finalization carries Bob's prekey bundle.
+At the time of these runs neither the acceptance nor the finalization carried Bob's prekey bundle.
 Carrying it in the finalization, which I suggested, would not help with the reviewer's order: the link B published before the admission stays behind Bob's key.
 
 ## Fourth round: resuming from a snapshot (December 13, 2026)
