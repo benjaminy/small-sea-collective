@@ -8,9 +8,11 @@ from typing import Optional
 
 import click
 import httpx
+import small_sea_manager
 import uvicorn
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from sandbox.workspace import (
@@ -22,6 +24,7 @@ from sandbox.workspace import (
 )
 
 _TEMPLATES_DIR = pathlib.Path(__file__).parent / "templates"
+_STATIC_DIR = pathlib.Path(small_sea_manager.__file__).parent / "static"
 templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
 
@@ -37,6 +40,7 @@ def create_app(workspace: Optional[SandboxWorkspace] = None) -> FastAPI:
                 proc.terminate()
 
     app = FastAPI(lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=_STATIC_DIR))
 
     def _render(template_name: str, request: Request, **ctx) -> HTMLResponse:
         return templates.TemplateResponse(

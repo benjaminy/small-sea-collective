@@ -443,11 +443,17 @@ def test_cli_push_uses_config_defaults(monkeypatch, tmp_path):
             }
         )
 
+    async def _keep_open(team_name, *, hub_port):
+        assert (team_name, hub_port) == ("ProjectX", 23456)
+        return ["manager"]
+
     monkeypatch.setattr(sync, "push_via_hub", _fake_push)
+    monkeypatch.setattr(sync, "keep_open", _keep_open)
     runner = CliRunner()
     result = runner.invoke(cli, ["push", "ProjectX", "docs"])
 
     assert result.exit_code == 0, result.output
+    assert "Don't shut this computer down yet" in result.output and "Open the Manager here" in result.output
     assert captured == {
         "files_root": "/tmp/example-files",
         "participant_hex": "aa" * 16,

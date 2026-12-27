@@ -24,6 +24,9 @@ Run from the repository root with local MinIO installed:
     .venv/bin/python BranchScoped/files_watch_run.py --check late_counter --ntfy
     .venv/bin/python BranchScoped/files_watch_run.py --check missed_core_count
     .venv/bin/python BranchScoped/files_watch_run.py --check missed_core_count --look-every 10
+    .venv/bin/python BranchScoped/files_watch_run.py --check warning
+    .venv/bin/python BranchScoped/files_watch_run.py --check warning_key
+    .venv/bin/python BranchScoped/files_watch_run.py --check linked_from
     .venv/bin/python BranchScoped/files_watch_run.py --check quiet_looks --look-every 10 --ntfy
 
 Add --ntfy to turn off the Hubs' polling, so that only a local ntfy server in
@@ -32,6 +35,11 @@ apps to look in storage that often without news, which is off here otherwise.
 
 They can run at the same time. With no --check it sets everything up,
 prints the commands for you to run in two terminals, and waits for Enter.
+
+For a session with a person, see BranchScoped/files-lid-session.md:
+
+    .venv/bin/python BranchScoped/files_watch_run.py --session ordinary
+    .venv/bin/python BranchScoped/files_watch_run.py --session warning
 """
 import argparse
 import contextlib
@@ -77,7 +85,7 @@ TEAM, NICHE, MANUAL = "Garden", "plans", "budget"
 # A Hub that suffers a fault while the file named by its first argument exists.
 # The file holds "count" or "announcement", and may name one berth after it.
 # "count" makes writes of signals.yaml fail; "announcement" loses the message to
-# ntfy, which seems to accept it. Each loss adds a line to the same file plus
+# ntfy, which seems to accept it; "key" makes deliveries of sender keys fail. Each loss adds a line to the same file plus
 # ".log". Everything else works.
 HUB_WITH_FAULT = """
 import pathlib, sys, uvicorn
@@ -94,6 +102,8 @@ def lost(kind, text):
     return True
 def faulty_upload(self, path, data, *args, **kwargs):
     if path == "signals.yaml" and lost("count", data.decode()):
+        return False, None, "held back by the harness"
+    if path.startswith("runtime/redistribution/") and lost("key", path):
         return False, None, "held back by the harness"
     return upload(self, path, data, *args, **kwargs)
 def faulty_publish(self, message, title=None):
@@ -225,13 +235,17 @@ class Computer:
         log = pathlib.Path(f"{self.fault}.log")
         return len(log.read_text().split()) if log.exists() else 0
 
-    def own_count(self):
-        """How many uploads to this team's Files this computer's Hub knows of."""
+    def watch_reply(self):
+        """What this computer's Hub tells Files now."""
         async def ask():
             async with sync.hub_http(hub_port=self.port) as http:
                 return await SmallSeaSession(http, sync.cached_session_token(TEAM)).watch_notifications(None, timeout=0)
         with self.as_files_user():
-            return anyio.run(ask)["own_count"]
+            return anyio.run(ask)
+
+    def own_count(self):
+        """How many uploads to this team's Files this computer's Hub knows of."""
+        return self.watch_reply()["own_count"]
 
     def publish(self, niche, folder):
         self.cli("publish", self.files_root, self.alice, TEAM, niche, folder)
@@ -260,8 +274,11 @@ class Computer:
         self.watcher = None
         return status
 
-    def open_manager(self):
-        """Start this computer's web Manager and connect the team, as a person would in the browser."""
+    def open_manager(self, connect=True):
+        """Start this computer's web Manager and connect the team, as a person would in the browser.
+
+        Without connect, leave requesting the team's session to a person. Return the Manager's address.
+        """
         (port,) = reserve_ports([None])
         log = open(self.home / "manager.log", "w")
         program = ("import sys, uvicorn; from small_sea_manager.web import create_app; "
@@ -269,11 +286,12 @@ class Computer:
                    "uvicorn.run(create_app(root, alice, int(hub)), port=int(port))")
         self.manager = subprocess.Popen([sys.executable, "-c", program, str(self.root), self.alice, str(self.port), str(port)],
                                         stdout=log, stderr=log, start_new_session=True)
+        address = f"http://127.0.0.1:{port}/"
+        page = (urllib.request.Request(f"{address}teams/{TEAM}/session/request", method="POST") if connect else address)
         for _ in range(150):
             with contextlib.suppress(urllib.error.URLError, ConnectionError):
-                urllib.request.urlopen(urllib.request.Request(
-                    f"http://127.0.0.1:{port}/teams/{TEAM}/session/request", method="POST"), timeout=5)
-                return
+                urllib.request.urlopen(page, timeout=5)
+                return address
             time.sleep(0.1)
         raise SystemExit(f"{self.name}'s Manager did not start; see {log.name}")
 
@@ -845,6 +863,92 @@ class Run:
         arrived = self.until(lambda: a.head() == commit)
         self.expect(f"A had both of B's edits {time.monotonic() - started:.1f}s later", arrived)
 
+    def leave_when_told(self, *more):
+        """Wait for B to say it isn't needed, then cut its power at once"""
+        a, b = self.a, self.b
+        done = lambda: b.said("can now use this computer's uploads without it")  # noqa: E731
+        deadline = time.monotonic() + 90
+        while not done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.expect("B said it isn't needed", done())
+        for process in [b.hub, b.watcher, *more]:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        b.watcher = None
+        commit = b.head()
+        say(f"B is gone, {'before' if a.head() != commit else 'after'} A had its last edit.")
+        left = time.monotonic()
+        arrived = self.until(lambda: a.head() == commit, 40)
+        self.expect(f"A had it {time.monotonic() - left:.1f}s after B went", arrived and a.contents() == b.contents())
+
+    def warning(self):
+        """A newly linked B warns Alice until its Manager has sent its permission to sign"""
+        a, b = self.a, self.b
+        a.open_manager()
+        a.start_watch(), b.start_watch()
+        original = a.head()
+        b.edit("peas on strings")
+        self.expect("B uploaded it, and warned her to open the Manager", self.until(
+            lambda: b.said("Uploaded.") and b.said("Open the Manager here")))
+        before = len(b.lines)
+        b.edit("garlic by the gate")
+        self.expect("B repeated the reminder with the next upload", self.until(
+            lambda: any("Uploaded." in line and "Keep this computer on" in line for line in b.lines[before:])))
+        time.sleep(8)
+        self.expect("A still had the original line", a.head() == original)
+        b.open_manager()
+        self.leave_when_told(b.manager)
+        self.expect("B gave the full instructions once", sum("shut this computer down" in line for line in b.lines) == 1)
+
+    def warning_key(self):
+        """B's sender key is replaced, and its Hub can't deliver the new one for a while"""
+        a, b = self.a, self.b
+        _shut_down(b.hub)
+        b.start_hub(faulty=True)
+        b.wait_for_hub()
+        self.warm_up()
+        self.until(lambda: b.said("Uploaded."))
+        self.expect("B said it isn't needed", self.until(lambda: b.said("uploads without it")))
+        before, lines = a.head(), len(b.lines)
+        b.edit("chard in the corner")
+        self.expect("B's next edit reached A", self.until(self.settled_after(before)))
+        time.sleep(3)
+        self.expect("B said only that it saved and uploaded it",
+                    [line.split("  ")[1].split(" ")[0] for line in b.lines[lines:]] == ["Saved", "Uploaded."])
+        b.fault.write_text("key")
+        provisioning.rotate_team_sender_key(b.root, b.alice, TEAM)
+        anyio.run(self.manager_b._tell_hub_team_changed, TEAM)
+        b.edit("basil by the door")
+        self.expect("B warned her to leave this computer on", self.until(lambda: b.said("Leave this computer on", lines)))
+        self.expect("It did not send her to the Manager", not b.said("Open the Manager here", lines))
+        self.until(lambda: b.said(f"Uploaded. ({b.head()[:12]})") and b.head() != a.head())
+        time.sleep(5)
+        self.expect("A could not use the edit", a.head() != b.head())
+        b.lines.clear()
+        b.fault.unlink()
+        self.leave_when_told()
+
+    def linked_from(self):
+        """A edits just after linking B, with no Manager open, and loses power as soon as it has uploaded"""
+        a, b = self.a, self.b
+        a.start_watch(), b.start_watch()
+        a.edit("peas on strings")
+        self.until(lambda: a.said("Uploaded."))
+        time.sleep(2)  # Any warning follows at once.
+        self.expect("A uploaded it, with no warning", a.said("Uploaded.") and not a.said("down yet"))
+        before = a.head()
+        a.edit("garlic by the gate")
+        self.until(lambda: a.head() != before)
+        self.until(lambda: a.said(f"Uploaded. ({a.head()[:12]})"))
+        for process in (a.hub, a.watcher):
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        a.watcher = None
+        say(f"A is gone, {'before' if b.head() != a.head() else 'after'} B had its last edit.")
+        left = time.monotonic()
+        self.expect("B had both edits with A gone", self.until(self.in_step, 40))
+        say(f"It took {time.monotonic() - left:.1f}s.")
+
     def interactive(self):
         print("\nThese folders are temporary. Run one command in each of two terminals, then edit either folder.\n")
         for computer in (self.a, self.b):
@@ -861,24 +965,141 @@ class Run:
                 self.bring_core_to_a()
                 say("Done.")
 
+    # -- a session with a person --------------------------------------------------
+
+    def session(self, task):
+        """Set up one task of files-lid-session.md, then do what the facilitator types."""
+        a, b = self.a, self.b
+        a_manager = a.open_manager()
+        if task == "ordinary":
+            a.start_watch(), b.start_watch()
+            b.open_manager()
+            before = a.head()
+            b.edit("peas on strings")
+            if not self.until(self.settled_after(before), 120):
+                raise SystemExit("B's earlier edit never reached A")
+            a.stop_watch(), b.stop_watch()
+            _shut_down(b.manager)
+            b.manager = None
+        # Otherwise B's first warning could name something besides its Manager.
+        if not self.until(lambda: "hub" not in b.watch_reply()["keep_open"], 120):
+            raise SystemExit("B's Hub still has something to send")
+        say(f"B needs to stay on for: {', '.join(b.watch_reply()['keep_open']) or 'nothing'}.")
+        for computer in (a, b):
+            self.write_watch_script(computer)
+        print(f"\nIn the terminal the participant will see, run:\n    sh {shlex.quote(str(b.home / 'watch.sh'))}\n"
+              f"In a hidden terminal, run:\n    sh {shlex.quote(str(a.home / 'watch.sh'))}\n", flush=True)
+        if not self.until(lambda: all(self.files_pid(c) for c in (a, b)), 600):
+            raise SystemExit("Files was not started on both computers")
+        print(f"\nB's file: {b.folder / 'beds.txt'}\nA's file: {a.folder / 'beds.txt'} (hide it)\n"
+              f"A's Manager: {a_manager} (hide it)\n\n"
+              "manager  open the Manager on B\nclose    close B's lid\nopen     open B's lid\n"
+              "status   say where B's last edit is\nquit     stop everything and delete both computers\n", flush=True)
+        say("Ready.")
+        self.lid_closed = None
+        try:
+            for line in sys.stdin:
+                command = line.strip()
+                if command == "quit":
+                    return
+                if command == "status":
+                    self.say_where_the_edit_is()
+                elif command == "manager" and not self.lid_closed:
+                    self.b_manager = self.b_manager if b.manager else b.open_manager(connect=False)
+                    say(f"B's Manager: {self.b_manager}")
+                elif command == "close" and not self.lid_closed:
+                    self.say_where_the_edit_is()
+                    self.signal_b(signal.SIGSTOP)
+                    say("B's lid is closed.")
+                    self.lid_closed = threading.Event()
+                    threading.Thread(target=self.report_arrival, args=(self.lid_closed,), daemon=True).start()
+                elif command == "open" and self.lid_closed:
+                    self.lid_closed.set()
+                    self.lid_closed = None
+                    self.signal_b(signal.SIGCONT)
+                    say("B's lid is open.")
+                elif command:
+                    say(f"Can't do '{command}' now.")
+        finally:
+            if self.lid_closed:
+                self.lid_closed.set()
+                self.signal_b(signal.SIGCONT)
+            for computer in (a, b):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(self.files_pid(computer), signal.SIGINT)
+
+    def write_watch_script(self, computer):
+        # The outer shell stays in front of Files, so that stopping Files
+        # doesn't hand the terminal back to the person's own shell.
+        command = shlex.join(["ssc-files", "watch", TEAM, NICHE])
+        inner = f"echo $$ > {shlex.quote(str(computer.home / 'files.pid'))}; exec {command}"
+        (computer.home / "watch.sh").write_text(
+            f"export PATH={shlex.quote(str(BIN))}:$PATH GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n"
+            f"export SMALL_SEA_FILES_CONFIG={shlex.quote(computer.env['SMALL_SEA_FILES_CONFIG'])}\n"
+            f"clear\necho '$ {command}'\nsh -c {shlex.quote(inner)}\nexit $?\n")
+
+    def files_pid(self, computer):
+        path = computer.home / "files.pid"
+        return int(path.read_text() or 0) if path.exists() else 0
+
+    def signal_b(self, number):
+        """Stop or continue everything running on B, as closing or opening its lid would."""
+        for process in filter(None, (self.b.hub, self.b.manager)):
+            os.killpg(process.pid, number)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(self.files_pid(self.b), number)
+
+    def a_has_the_edit(self):
+        return self.a.contents().get("beds.txt") == self.b.contents().get("beds.txt")
+
+    def say_where_the_edit_is(self):
+        a, b = self.a, self.b
+        saved = subprocess.run(["git", "--git-dir", files._niche_git_dir(b.files_root, b.context, NICHE), "show", "HEAD:beds.txt"],
+                               capture_output=True).stdout
+        last = files.last_upload(b.files_root, b.alice, b.context, NICHE)
+        where = ("A has it" if self.a_has_the_edit() else
+                 "in B's folder, not yet saved by Files" if saved != b.contents().get("beds.txt") else
+                 "uploaded, but A doesn't have it" if last and last["head"] == b.head() else
+                 "saved on B, not uploaded")
+        needs = "" if self.lid_closed else f" B must stay on for: {', '.join(b.watch_reply()['keep_open']) or 'nothing'}."
+        say(f"B's last edit: {where}.{needs}")
+
+    def report_arrival(self, opened):
+        closed = time.monotonic()
+        while not opened.is_set():
+            if self.a_has_the_edit():
+                say(f"A had B's last edit {time.monotonic() - closed:.0f}s after the lid closed.")
+                return
+            opened.wait(0.5)
+        say(f"A never got B's last edit in the {time.monotonic() - closed:.0f}s the lid was closed.")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", choices=["first_edit", "open_managers", "everyday", "pauses", "interruptions", "new_key", "idle",
                                              "leave_after_upload", "missed_counter", "missed_counter_and_storage",
-                                             "missed_announcement", "late_counter", "missed_core_count", "quiet_looks"])
+                                             "missed_announcement", "late_counter", "missed_core_count", "quiet_looks", "warning", "warning_key", "linked_from"])
     parser.add_argument("--hub-interval", type=int, default=5,
                         help="seconds between the Hubs' background rounds (a Hub's own default is 60)")
     parser.add_argument("--ntfy", action="store_true", help="turn off the Hubs' polling and use a local ntfy server")
     parser.add_argument("--keep-polling", action="store_true", help="with --ntfy, leave the Hubs' polling on too")
     parser.add_argument("--look-every", type=int, default=0,
                         help="seconds between the Hubs' reminders to look in storage (a Hub's own default is 300)")
+    parser.add_argument("--session", choices=["ordinary", "warning"],
+                        help="set up a task for a person, with ntfy and the Hubs' and Files' own default intervals")
     args = parser.parse_args()
+    if args.session:
+        if args.check:
+            parser.error("choose --check or --session")
+        args.ntfy = args.keep_polling = True
+        args.hub_interval, args.look_every = 60, 300
     Computer.look_interval = args.look_every
     if args.check in ("missed_counter_and_storage", "quiet_looks") and not args.look_every:
         parser.error(f"{args.check} needs --look-every")
     if args.check == "missed_announcement" and not (args.ntfy and args.keep_polling):
         parser.error("missed_announcement needs --ntfy --keep-polling")
+    if args.check == "warning_key" and args.ntfy and not args.keep_polling:
+        parser.error("warning_key needs polling, because the Hub retries a failed key delivery on a later pass")
     if args.check == "missed_counter" and args.ntfy and not args.look_every:
         parser.error("missed_counter counts the Hubs' polling rounds, which --ntfy turns off")
     with contextlib.ExitStack() as stack:
@@ -897,7 +1118,7 @@ def main():
                 run.expect(f"{computer.name}'s watcher stopped cleanly", computer.stop_watch() == 0)
         else:
             with contextlib.suppress(KeyboardInterrupt):
-                run.interactive()
+                run.session(args.session) if args.session else run.interactive()
     if run.failed:
         raise SystemExit(f"{len(run.failed)} check(s) failed: {'; '.join(run.failed)}")
     say("Finished; every process is stopped.")

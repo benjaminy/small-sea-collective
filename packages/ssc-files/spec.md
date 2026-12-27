@@ -286,6 +286,11 @@ It says which folder it will sync and what is waiting there before it exchanges 
 - After being stopped partway, it works out what remains from local history, its own upload records and the store.
   If Git still has a merge open, Files cannot tell who started it.
   Even a clean result may be waiting for a person's review.
+- After its first upload, it warns the user not to shut the computer down while their other devices still need something from this one to use its uploads.
+  It gives full instructions when the action changes and adds a short reminder to each later upload while the warning still applies.
+  If team changes are pending, Files asks the user to review them in the Manager.
+  Once the Hub reports no further dependency, the watcher waits for a successful exchange and checks for an open merge, unsaved changes and unsent commits before clearing the warning.
+  `ssc-files push` checks once after pushing and gives the same initial warning.
 - It never fetches or merges a teammate's publications.
 
 It pauses, and keeps every version, in these cases.

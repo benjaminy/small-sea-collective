@@ -33,6 +33,13 @@ def _stamp_future_version(db_path, version):
         conn.commit()
 
 
+def _mark_as_version(conn, version):
+    """Make a device-local database pass for an older one: take out what schema 24 added."""
+    for column in ("core_head", "sender_chain_id"):
+        conn.execute(f"ALTER TABLE pending_linked_team_bootstrap DROP COLUMN {column}")
+    conn.execute(f"PRAGMA user_version = {version}")
+
+
 def test_fresh_shared_db_has_a_nullable_user_device_label(tmp_path):
     """The participant's own device labels live here, not in any team database."""
     db_path = tmp_path / "core.db"
@@ -157,7 +164,7 @@ def test_schema_13_upgrade_preserves_keys_credentials_and_other_tables(tmp_path)
         conn.execute("DROP TABLE old_peer")
         conn.execute("INSERT INTO cloud_storage_credential (cloud_storage_id, secret_key) VALUES (?, ?)",
                      (b"cloud", "keep-this-secret"))
-        conn.execute("PRAGMA user_version = 13")
+        _mark_as_version(conn, 13)
     tables_before = _table_names(db_path)
 
     initialize_device_local_db(db_path)
@@ -203,7 +210,7 @@ def test_schema_20_upgrade_keeps_a_pending_join_and_the_epoch_key(tmp_path):
             "INSERT INTO note_to_self_epoch_key (key_id, key, created_at) VALUES (?, ?, 'now')",
             (b"epoch", b"key"),
         )
-        conn.execute("PRAGMA user_version = 20")
+        _mark_as_version(conn, 20)
 
     initialize_device_local_db(db_path)
 
@@ -234,7 +241,7 @@ def test_schema_21_and_22_upgrades_keep_delivery_records_and_any_known_start(tmp
             conn.execute("INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then', 3)", row)
         else:
             conn.execute("INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then')", row)
-        conn.execute(f"PRAGMA user_version = {version}")
+        _mark_as_version(conn, version)
 
     initialize_device_local_db(db_path)
 
@@ -245,3 +252,21 @@ def test_schema_21_and_22_upgrades_keep_delivery_records_and_any_known_start(tmp
         assert conn.execute("SELECT * FROM redistribution_start").fetchall() == (
             [(b"team", b"sender", b"chain", b"target", 3)] if version == 22 else [])
     assert "first_iteration" not in _columns(db_path, "redistribution_delivery")
+
+
+def test_schema_23_upgrade_keeps_earlier_links_without_guessing_what_they_brought(tmp_path):
+    db_path = tmp_path / "device_local.db"
+    initialize_device_local_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        _mark_as_version(conn, 23)
+        conn.execute(
+            "INSERT INTO pending_linked_team_bootstrap VALUES (?, ?, ?, ?, 'bundle', 'then')",
+            (b"link", b"team", b"device", b"key"),
+        )
+
+    initialize_device_local_db(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT bootstrap_bundle, core_head, sender_chain_id FROM pending_linked_team_bootstrap"
+        ).fetchall() == [("bundle", None, None)]

@@ -10,6 +10,7 @@ from typing import Any
 import anyio
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
@@ -30,6 +31,7 @@ from small_sea_manager.provisioning import (
 )
 
 _template_dir = pathlib.Path(__file__).parent / "templates"
+_static_dir = pathlib.Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=_template_dir)
 
 _NOTETOSELF = "NoteToSelf"
@@ -267,6 +269,7 @@ def create_app(
             background.cancel_scope.cancel()
 
     app = FastAPI(title="Small Sea Manager", lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=_static_dir))
     app.state.manager = TeamManager(root_dir, participant_hex, hub_port)
 
     _NTS_TEAM = "NoteToSelf"

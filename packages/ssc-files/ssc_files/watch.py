@@ -82,6 +82,8 @@ class FolderWatch:
         self.last_state = None
         self.refreshed_for = None  # the readers marker we last uploaded everything again for
         self.news = True  # whether the store may hold something this watcher hasn't dealt with
+        self.keep_open = []  # what the Hub says our other computers still need from this one
+        self.warning = None  # the advice the user was last given about that
         self.failed = False  # whether the last exchange failed in a way that only time may fix
 
     def say_once(self, state, text):
@@ -154,7 +156,8 @@ class FolderWatch:
                 async with sync.hub_http(**self.hub) as http:
                     while True:
                         session = SmallSeaSession(http, sync.cached_session_token(self.team))
-                        latest = (await session.watch_notifications(marker, timeout=HUB_WAIT))["marker"]
+                        reply = await session.watch_notifications(marker, timeout=HUB_WAIT)
+                        latest, self.keep_open = reply["marker"], reply["keep_open"]
                         self.news = self.news or latest != marker
                         marker = latest
             except self.RETRY_LATER:
@@ -176,6 +179,7 @@ class FolderWatch:
                 retry_at = time.monotonic() + retry if self.failed else math.inf
             else:
                 self.news = self.news or look
+            self.report_keep_open()
             await anyio.sleep(LOCAL_INTERVAL)
 
     async def poll(self, look=True):
@@ -328,7 +332,16 @@ class FolderWatch:
         except sync.PushConflictError:
             self.say("Another of your computers uploaded first. Looking at its changes.")
             return False
-        self.say_once("in step", "Up to date with your storage.")
+        if self.warning and not self.keep_open:
+            # Another edit may have landed while we waited for storage.
+            self.require_checkout()
+            if self.merge_in_progress() or self.status() or self.unsent_commits():
+                return False
+            self.warning = None
+            self.last_state = "in step"
+            self.say("Your other computers can now use this computer's uploads without it.")
+        elif not self.keep_open:
+            self.say_once("in step", "Up to date with your storage.")
         return True
 
     def compare(self, repo, stored, outstanding):
@@ -373,7 +386,7 @@ class FolderWatch:
         except self.RETRY_LATER as exc:
             self.report_failure("upload", exc)
             return False
-        self.say(f"Uploaded. ({commit[:12]})")
+        self.say_uploaded(f"Uploaded. ({commit[:12]})")
         self.record("uploaded", commit)
         return True
 
@@ -388,7 +401,7 @@ class FolderWatch:
             if marker is None or marker == self.refreshed_for:
                 return True
             await self.call(sync.push_via_hub, only_this_niche=True)
-            self.say("Uploaded everything again, because who can read this team's files has changed.")
+            self.say_uploaded("Uploaded everything again, because who can read this team's files has changed.")
         except sync.NothingToPushError:
             pass
         except sync.PushConflictError:
@@ -398,6 +411,23 @@ class FolderWatch:
             return False
         self.refreshed_for = marker
         return True
+
+    def say_uploaded(self, message):
+        if self.keep_open and self.warning == sync.keep_open_advice(self.keep_open, self.team):
+            message += " Keep this computer on. Your other computers still need it."
+        self.say(message)
+
+    def report_keep_open(self):
+        """Give full instructions once, and again if the action changes."""
+        if not self.keep_open:
+            return
+        advice = sync.keep_open_advice(self.keep_open, self.team)
+        if advice == self.warning or not files.last_upload(
+            self.files_root, self.participant_hex, self.context, self.niche
+        ):
+            return
+        self.warning = advice
+        self.say(advice)
 
     async def call(self, operation, **options):
         return await operation(self.files_root, self.participant_hex, self.team, self.niche, **self.hub, **options)

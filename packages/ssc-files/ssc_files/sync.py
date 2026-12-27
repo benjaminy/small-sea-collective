@@ -937,6 +937,24 @@ class SelfFetchPartialError(FilesSyncError):
         self.niche_error = niche_error
 
 
+def keep_open_advice(keep_open, team_name):
+    """What to do before leaving a computer whose uploads the user's other computers can't use yet."""
+    if "manager" in keep_open:
+        action = (f"Open the Manager here, request a session for '{team_name}', and leave it open. "
+                  "Review any pending team changes in the Manager. Until you decide what to share, "
+                  "your other computers may be unable to verify this upload.")
+    else:
+        action = "Leave this computer on. If this doesn't clear in a few minutes, turn on your other computers too."
+    return ("Don't shut this computer down yet. Your other computers can't use its uploads "
+            f"until it has sent them something more.\n{action}")
+
+
+async def keep_open(team_name, *, hub_port, _http_client=None) -> list:
+    """What must keep running here before the user's other computers can use what this one uploads."""
+    async with hub_http(hub_port, _http_client) as http:
+        return (await get_team_session(team_name, http).watch_notifications(timeout=0))["keep_open"]
+
+
 def advice_for_own_update(exc, team_name, then):
     """What to do if this computer lacks the records that show who signed the user's own upload, else None.
 

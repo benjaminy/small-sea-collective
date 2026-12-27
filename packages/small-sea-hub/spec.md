@@ -988,7 +988,7 @@ Errors: `404` if the peer's `signals.yaml` does not exist yet.
 
 Response:
 ```json
-{ "marker": "<opaque>", "peers": { "<teammate_id_hex>": <push count>, ... }, "own_count": <push count> }
+{ "marker": "<opaque>", "peers": { "<teammate_id_hex>": <push count>, ... }, "own_count": <push count>, "keep_open": ["manager"] }
 ```
 
 The marker stands for the state the reply describes.
@@ -1003,6 +1003,11 @@ The state covers:
 - What this device knows of the team: its team database and which sender keys it has.
   The reply doesn't say what changed there.
   An app that was refused for lack of a permission or a key tries again.
+- `keep_open`: what must keep running on this computer before the participant's other devices can use what this app uploads.
+  It lists `"manager"` while another device of theirs can't get this device's permission to sign for the app, and `"hub"` while one has yet to be sent this device's sender key.
+  A device that this one linked got both as they stood then.
+  Empty means that the other devices can finish without this one, not that they have.
+  It names both if the Hub can't tell, and is always empty for someone with one device.
 - How many times apps were due to look anyway.
   The marker changes every `SMALL_SEA_LOOK_INTERVAL` seconds (300 by default) even without news, in case news went missing.
   For example, an upload whose push count never rose is in storage, but no Hub can report it.

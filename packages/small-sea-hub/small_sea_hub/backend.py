@@ -67,7 +67,10 @@ from small_sea_note_to_self.bootstrap_status import (
 )
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
 from small_sea_note_to_self.db import attached_note_to_self_connection, device_local_db_path
-from small_sea_manager.provisioning import ensure_signing_is_set_up, list_teammates, save_distribution_starts
+from small_sea_manager.provisioning import (
+    ensure_signing_is_set_up, last_stored_core_file, list_teammates, needed_by_own_devices,
+    save_distribution_starts,
+)
 from cod_sync.work_context import (
     FRAMEWORK_PURPOSES, WorkContextError, context_from_commit_bytes, purpose_app,
 )
@@ -352,6 +355,9 @@ class SmallSeaBackend:
         #: Berths whose push count this Hub has yet to raise after an upload, for
         #: the server to retry: (participant, berth) → (session, its token).
         self.unraised_counts: dict[tuple[bytes, bytes], tuple] = {}
+        #: The last answer keep_open worked out for each session's berth, and the
+        #: state of the files it came from.
+        self._keep_open: dict[tuple, tuple] = {}
         #: The last index this Hub read for each indexed berth it writes,
         #: keyed by allocation, account and location, so a replaced
         #: allocation never sees the old one's entries.
@@ -1864,6 +1870,34 @@ class SmallSeaBackend:
             ).fetchall()
         return [database.st_mtime_ns, database.st_size, keys]
 
+    def keep_open(self, ss_session):
+        """What must keep running here before the participant's other devices can use this app's uploads.
+
+        A list of "manager" and "hub". Empty for NoteToSelf and for a session
+        that doesn't encrypt with a team sender key.
+        """
+        if ss_session.team_name == "NoteToSelf" or ss_session.mode != "encrypted":
+            return []
+        participant_hex = ss_session.participant_id.hex()
+        berth = (participant_hex, ss_session.team_name, ss_session.berth_id)
+        files = (
+            ss_session.participant_path / ss_session.team_name / "Sync" / "core.db",
+            device_local_db_path(self.root_dir, participant_hex),
+            last_stored_core_file(self.root_dir, participant_hex, ss_session.team_name),
+        )
+        # Every waiting app asks this at every change, and working it out takes tens of milliseconds.
+        stats = [path.stat() if path.exists() else None for path in map(pathlib.Path, files)]
+        state = [stat and (stat.st_mtime_ns, stat.st_size) for stat in stats]
+        if self._keep_open.get(berth, (None,))[0] == state:
+            return self._keep_open[berth][1]
+        try:
+            needed = needed_by_own_devices(self.root_dir, *berth)
+            self._keep_open[berth] = (state, needed)
+            return needed
+        except Exception as exc:
+            self.logger.warning(f"cannot tell what our other devices still need from here: {exc!r}")
+            return ["manager", "hub"]
+
     def list_peers(self, session_hex):
         """Return peer details visible to the current team session.
 
@@ -2094,8 +2128,9 @@ class SmallSeaBackend:
             result = adapter.upload_if_match(path, data, expected_etag)
         else:
             result = adapter.upload_overwrite(path, data)
-        if result[0]:
-            self._bump_berth_signal(core_view, session_hex)
+        if result[0] and self._bump_berth_signal(core_view, session_hex) is None:
+            # Nobody will look for it, so it must be delivered again, even after a restart.
+            return False, None, "stored, but its push count could not be raised"
         return result
 
     def download_runtime_artifact_from_cloud(self, session_hex, path):

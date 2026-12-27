@@ -388,7 +388,9 @@ class SmallSeaSession:
     ) -> dict:
         """Wait up to timeout seconds for news: a push, or a change in what the Hub knows of the team.
 
-        Returns {"marker", "peers": {teammate_id_hex: pushes}, "own_count": pushes}.
+        Returns {"marker", "peers": {teammate_id_hex: pushes}, "own_count": pushes,
+        "keep_open": [...]}. keep_open names what must keep running here, "manager"
+        or "hub", before your other devices can use what this app uploads.
         Pass the marker back as `since` once everything in the reply is dealt
         with. The reply holds the same marker if nothing changed. Without
         `since`, returns at once. Your own pushes from this device count as news.

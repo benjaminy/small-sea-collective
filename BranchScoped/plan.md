@@ -1,7 +1,8 @@
 # Can Alice just save the file and leave?
 
 **For [issue 322](https://github.com/benjaminy/small-sea-collective/issues/322), Files can now [find the last edit when its notification goes missing](#completed-handoff--find-the-last-edit-when-its-news-goes-missing).
-The next step is not chosen yet.**
+B also [warns Alice while A can't use her edits without it](files-uploaded-warning.md).
+Next, [prepare a session with someone who hasn't seen Files](#next-files-handoff).**
 Alice saves in her usual editor.
 When she opens the same folder on another computer, she expects her work to be there.
 On a good day she never reaches for a sync control.
@@ -34,6 +35,105 @@ It gave us a reason to separate receiving a change from applying it.
 It also gave Files a way to notice when someone may need a fresh upload.
 That readers marker cannot tell Alice whether her phone can use this edit.
 
+## Next Files handoff
+
+### Would Alice leave with the edit still on the laptop?
+
+**The [facilitator script](files-lid-session.md) is ready and rehearsed.
+A human still needs to recruit someone and run it.**
+Start with one person who hasn't seen the warnings.
+Give them a reason to leave, let them decide what to do and find out what they expect on the other computer.
+The [two-computer runs](files-uploaded-warning.md#what-happened) tested what the machines could do.
+We haven't seen whether a person notices the message, understands the next action or knows when to stop waiting.
+
+Aim for about 15 minutes.
+Hand back a script another teammate can run, a blank record sheet and notes from a rehearsal.
+Leave recruiting and running the first participant session for a human.
+Keep the current wording and behavior through the first session.
+
+### What the participant sees
+
+Use Alice's editor and the real `ssc-files watch Garden plans` output on laptop B.
+A is the computer at the garden.
+Hide A, the harness and the facilitator's notes until the participant decides to leave.
+Use an ordinary terminal width, keep the scrollback and let the person choose whether to look at it.
+Don't highlight a line, stop after “Uploaded” to ask a question or read a warning aloud.
+
+Give the facilitator a short introduction along these lines.
+
+> You're updating the planting plan at home.
+> You need the new instructions on the computer at the garden, and you're leaving this laptop here.
+> Finish the changes on this card and tell me when you're ready to go.
+> Tell me what you'd like to do and I'll operate anything you don't want to drive yourself.
+
+Explain that they can stop at any time and that we're trying out Files.
+Use disposable data.
+Keep “close the lid,” “warning,” “Manager,” and the intended failure out of the initial prompt.
+If they ask what they should do, ask what they would do at home.
+Record any help they need.
+
+### Prepare two short tasks
+
+Give each task different concrete changes to `plans/beds.txt`.
+Write the task cards without the facilitator's labels below.
+Make the final instruction easy to recognize on A.
+
+| Facilitator's setup | What to watch for |
+| --- | --- |
+| An ordinary edit after both devices have exchanged everything they need. | Does Alice leave after the upload, wait for a message that never comes, or check A? |
+| Several edits on a newly linked B with its Manager closed and its sender key already delivered. | Does Alice notice the instruction, know which computer to use, request a Garden session and recognize when B has finished? If she keeps editing, does the short reminder beside the last upload affect her decision? |
+
+One warning task is enough for each person.
+A second would mostly show what they learned from the first.
+Give Alice the planting changes one at a time, with time for separate saves and uploads.
+If she fixes the problem at once, let her.
+Record that she never needed the reminder.
+Don't manufacture a missed warning by withholding a requested action.
+
+### Prepare the facilitator's controls
+
+Use [the watcher harness](files_watch_run.py), which sets up a fresh pair for each task.
+
+```sh
+.venv/bin/python BranchScoped/files_watch_run.py --session ordinary
+.venv/bin/python BranchScoped/files_watch_run.py --session warning
+```
+
+The facilitator can type `manager`, `close` and `open` to start B's Manager, close its lid and open it again.
+Closing the lid suspends B's Hub, Manager and Files, so Alice can go home and open the laptop.
+Use local ntfy and the ordinary intervals, so that the waits are close to real ones.
+Keep the key replacement in `--check warning_key` as an optional debrief example.
+
+Give exact steps to prepare, reset and clean up each task.
+Opening the Manager once may permanently remove that condition for the pair.
+Keep A's Manager connected and its watcher running.
+On B, leave the Manager closed until Alice asks for it.
+For the ordinary task, establish that an earlier edit reached A before starting.
+Keep other team decisions out of the rehearsal data.
+
+Run it live.
+The [earlier session guide](files-handoff-demo.md#session-script) has useful neutral replies.
+Its simulated controls and statuses differ from today's Files command.
+
+### Record the decision before revealing A
+
+When Alice says she's ready, ask “How are you leaving the laptop?”
+The warning tells her to keep it on, so leaving it running may be the right decision.
+Close B's lid only if she would.
+Record whether A already had the last edit, could finish after B left or still needed B.
+If the evidence is only a timeout, record the wait and leave the cause open.
+
+Before revealing A, ask “What do you expect to find when you get there?” and “What made you decide?”
+Record the final visible lines, actions, prompts, the person's own words and the observed outcome in separate columns.
+Distinguish believing that A already has the edit from believing that A can collect it later.
+After showing A, let the person try to recover before offering help, including going home to open the laptop.
+
+Finish with the earliest moment their expectation differed from what happened.
+Did they miss the line, misread it, struggle to act on it or need a fact Files couldn't tell them?
+If their decision worked, record what helped.
+Keep rehearsal results separate from participant observations.
+Leave the [automatic versus manual comparison](#later--try-the-handoff-with-people) for another session.
+
 ## Completed handoff — find the last edit when its news goes missing
 
 **Completed on 2026-12-25; see the [results](files-missed-notifications.md).**
@@ -59,7 +159,7 @@ A look costs about 6 requests for one folder and an open Manager.
 
 Still open:
 
-- Nothing on B warns Alice that A cannot verify B's edits yet.
+- We don't know whether a person understands [B's warning](files-uploaded-warning.md) or when they would close the lid.
 - A Hub that stops forgets a count it had yet to raise.
 - We have not measured a look with a long history, a large team or a real provider.
 
@@ -700,7 +800,7 @@ Test whether the laptop can say something useful about its own remaining work in
 
 ## Where to stop
 
-Stop once we know which missed updates A can recover with B gone and what that recovery costs while idle.
+Stop this handoff once a second facilitator has enough information to run the two tasks and record the decision without coaching.
 Keep both demos runnable.
 Use the results to decide what still stands in the way of making automatic sync the default.
 The participant comparison can follow separately.

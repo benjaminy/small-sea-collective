@@ -49,6 +49,9 @@ class _StubBackend:
     def team_facts(self, _ss_session):
         return self.facts
 
+    def keep_open(self, _ss_session):
+        return []
+
     def list_peers(self, _session_hex):
         return [{"teammate_id": PEER_BOB}]
 

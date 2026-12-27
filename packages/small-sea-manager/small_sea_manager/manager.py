@@ -1902,8 +1902,7 @@ class TeamManager:
         )
 
     def _push_status_file(self, team_name: str) -> pathlib.Path:
-        # Stored alongside (not inside) the Sync git repo to avoid polluting it.
-        return self.root_dir / "Participants" / self.participant_hex / team_name / ".ss_last_push"
+        return provisioning.last_stored_core_file(self.root_dir, self.participant_hex, team_name)
 
     def _last_published_head(self, team_name: str) -> Optional[str]:
         status_file = self._push_status_file(team_name)
@@ -2012,6 +2011,7 @@ class TeamManager:
         # another Manager action moved main during session setup. Every other
         # disposition raised before this point and left the marker alone.
         self._push_status_file(team_name).write_text(result.attempted_head)
+        await self._tell_hub_team_changed(team_name)  # apps may be waiting for this device's keys to be stored
         return result.disposition
 
     async def _tell_hub_team_changed(self, team_name):
@@ -2076,7 +2076,9 @@ class TeamManager:
             anything, only_device_facts = own_devices.unpublished(repo, head, stored)
             if not anything:
                 # The store already holds everything in this head.
-                self._push_status_file(team_name).write_text(head)
+                if self._last_published_head(team_name) != head:
+                    self._push_status_file(team_name).write_text(head)
+                    await self._tell_hub_team_changed(team_name)
                 return "up_to_date"
             if not only_device_facts:
                 return "waiting_for_push"

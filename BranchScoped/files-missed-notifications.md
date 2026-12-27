@@ -88,7 +88,7 @@ B still has to come back when:
 - the edit was saved but not uploaded, which B says.
 
 We tried the first of these [earlier](files-first-use.md#with-bs-manager-closed-on-2026-12-24); the second follows from how keys are delivered.
-Nothing on B warns Alice about either.
+B now [warns Alice about both](files-uploaded-warning.md).
 
 ## Before the look
 

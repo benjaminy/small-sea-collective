@@ -240,6 +240,8 @@ def test_marker_names_the_head_cod_sync_published_when_main_moves_during_setup(
     real_open = env.manager._hub_session
 
     async def open_after_another_commit(*a, **kw):
+        # Once: the push opens another session afterwards, to tell the Hub.
+        monkeypatch.setattr(env.manager, "_hub_session", real_open)
         with sqlite3.connect(str(env.core_db)) as conn:
             conn.execute("PRAGMA user_version = 7")
         env.manager._signing_team_repo(_TEAM).commit_paths(["core.db"], "Concurrent change")

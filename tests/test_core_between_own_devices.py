@@ -3,6 +3,7 @@
 Uses the capstone's two installations, two in-process Hubs and one MinIO.
 B is newly linked, and has signed for Files but never published Core.
 """
+import functools
 import sqlite3
 from contextlib import closing
 
@@ -13,6 +14,8 @@ from cod_sync.protocol import LocalHeadChangedError, PublicationIntegrationRequi
 from small_sea_manager import provisioning
 from small_sea_client.client import SmallSeaSession
 from small_sea_manager.manager import TeamManager
+from ssc_files import files, sync
+from ssc_files.sync import HUB_APP_NAME
 from test_files_two_device_capstone import TEAM, _Device, _two_devices_until_b_has_files
 from test_support import accept_and_export
 
@@ -64,9 +67,81 @@ def test_a_new_devices_signing_key_reaches_the_other_device_and_the_exchange_set
 
     heads = _head(a), _head(b)
     assert [_exchange(m) for m in (b, a, b, a)] == ["up_to_date"] * 4
-    assert told == [True]  # A's Manager told its Hub once, when it had the new key
+    # A's Manager told its Hub when it had the new key, and when it knew all its Core was stored.
+    assert told == [True, True]
     assert heads == (_head(a), _head(b))
     assert a.get_team_sync_status(TEAM) == b.get_team_sync_status(TEAM) == "synced"
+
+
+def _needed(device):
+    """What the Hub says this computer must keep running before the other can use its Files uploads."""
+    backend = device.backend
+    (files_session,) = [s for s in map(backend._lookup_session, backend.all_session_tokens()) if s.app_name == HUB_APP_NAME]
+    return backend.keep_open(files_session)
+
+
+def test_b_is_needed_until_its_permission_and_key_are_stored(linked, monkeypatch):
+    b, manager_b = linked.b, linked.manager_b
+    assert "manager" in _needed(b)
+    b.watcher_pass()  # B's Hub delivers its sender key, if it hasn't yet.
+    assert _needed(b) == ["manager"]
+    assert _exchange(manager_b) == "published"
+    assert _needed(b) == []
+
+    # B's Hub stores its new key, but can't raise the count that tells A's Hub to collect it.
+    provisioning.rotate_team_sender_key(manager_b.root_dir, manager_b.participant_hex, TEAM)
+    assert _needed(b) == ["hub"]
+    with monkeypatch.context() as broken:
+        broken.setattr(b.backend, "_raise_count", lambda *_: None)
+        b.watcher_pass()
+        assert _needed(b) == ["hub"]
+    b.watcher_pass()
+    assert _needed(b) == []
+
+
+def test_stored_permission_ignores_local_replacement_objects(linked):
+    b = linked.manager_b
+    repo = b._team_repo(TEAM)
+    original = repo._run(["rev-list", "--max-parents=0", "HEAD"]).stdout.split()[0]
+    assert _exchange(b) == "published"
+    berth = bytes.fromhex(linked.ctx_b.berth_id)
+    public = provisioning.get_workhorse_signing_public_key(b.root_dir, b.participant_hex, berth)
+    assert provisioning._core_commit_delegates(repo.git_dir, repo.head(), berth, public)
+    repo._run(["replace", original, repo.head()])
+    assert not provisioning._core_commit_delegates(repo.git_dir, original, berth, public)
+    assert not provisioning._core_commit_delegates(repo.git_dir, "", berth, public)
+
+
+def test_a_is_not_needed_for_what_linking_gave_b(linked, monkeypatch):
+    a, b, manager_a = linked.a, linked.b, linked.manager_a
+    assert _needed(a) == []  # Its Hub and Manager have sent nothing since.
+    edit = linked.original + b"garlic by the gate\n"
+    (linked.checkout_a / "beds.txt").write_bytes(edit)
+    a.use_files()
+    monkeypatch.setattr(sync, "commit_signer", a.signer)
+    signer = anyio.run(functools.partial(a.signer, TEAM, _http_client=a.http))
+    files.publish(a.files_root, linked.alice_hex, linked.ctx_a, linked.niche, str(linked.checkout_a), message="A2", signer=signer)
+    anyio.run(functools.partial(sync.push_via_hub, a.files_root, linked.alice_hex, TEAM, linked.niche, _http_client=a.http))
+    assert _needed(a) == []
+
+    # B, which verifies what it fetches, finishes from storage alone.
+    b.use_files()
+    monkeypatch.setattr(sync, "commit_signer", b.signer)
+    fetch = (b.files_root, linked.alice_hex, TEAM, linked.niche)
+    anyio.run(functools.partial(sync.fetch_self_via_hub, *fetch, _http_client=b.http))
+    anyio.run(functools.partial(sync.merge_self, *fetch, _http_client=b.http))
+    assert (linked.checkout_b / "beds.txt").read_bytes() == edit
+
+    # What changed since linking still has to be sent.
+    provisioning.rotate_team_sender_key(manager_a.root_dir, manager_a.participant_hex, TEAM)
+    assert _needed(a) == ["hub"]
+    berths = {row[0] for row in _rows(manager_a, "team_app_berth")}
+    manager_a.register_app_for_participant("Notes")
+    manager_a.activate_app_for_team(TEAM, "Notes")
+    (notes,) = {row[0] for row in _rows(manager_a, "team_app_berth")} - berths
+    provisioning.ensure_signing_is_set_up(manager_a.root_dir, manager_a.participant_hex, TEAM, notes)
+    assert provisioning.needed_by_own_devices(
+        manager_a.root_dir, manager_a.participant_hex, TEAM, notes) == ["manager", "hub"]
 
 
 def test_a_persons_decision_waits_for_them_and_can_then_be_pushed(linked):
@@ -187,6 +262,9 @@ def test_one_device_has_nothing_to_exchange(playground_root):
     alice = provisioning.create_new_participant(playground_root, "Alice")
     provisioning.create_team(playground_root, alice, TEAM)
     assert provisioning.self_teammate_with_other_devices(playground_root, alice, TEAM) is None
+    core = provisioning._team_core_berth_id_from_db(provisioning._team_sync_dir(playground_root, alice, TEAM) / "core.db")
+    provisioning.ensure_signing_is_set_up(playground_root, alice, TEAM, core)
+    assert provisioning.needed_by_own_devices(playground_root, alice, TEAM, core) == []
 
 
 @pytest.fixture

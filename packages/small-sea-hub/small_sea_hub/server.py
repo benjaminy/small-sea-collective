@@ -1814,7 +1814,7 @@ def _looks() -> tuple[int, float]:
     return int(looks), interval - since_last
 
 
-def _watch_marker(ss_session) -> str:
+def _watch_marker(ss_session, keep_open: list) -> str:
     """An opaque value that changes when anything /notifications/watch reports does."""
     berth_id_hex = ss_session.berth_id.hex()
     return hashlib.sha256(json.dumps([
@@ -1822,6 +1822,7 @@ def _watch_marker(ss_session) -> str:
                if berth == berth_id_hex),
         getattr(app.state, "own_counts", {}).get(_own_count_key(ss_session), 0),
         app.state.backend.team_facts(ss_session),
+        keep_open,
         _looks()[0],
     ]).encode()).hexdigest()
 
@@ -1838,14 +1839,16 @@ async def watch_notifications(
     """
     ss_session = app.state.backend._lookup_session(session_hex)
     berth_id_hex = ss_session.berth_id.hex()
-    marker = _watch_marker(ss_session)
+    keep_open = app.state.backend.keep_open(ss_session)
+    marker = _watch_marker(ss_session, keep_open)
     if req.timeout > 0:
         with anyio.move_on_after(req.timeout):
             while marker == req.since:
                 with anyio.move_on_after(_looks()[1]):
                     # _pulse_berth_event sets this event and puts a new one in its place.
                     await app.state.peer_signal_events.setdefault(berth_id_hex, anyio.Event()).wait()
-                marker = _watch_marker(ss_session)
+                keep_open = app.state.backend.keep_open(ss_session)
+                marker = _watch_marker(ss_session, keep_open)
     peer_counts = getattr(app.state, "peer_counts", {})
     return {
         "marker": marker,
@@ -1854,6 +1857,7 @@ async def watch_notifications(
             for peer in app.state.backend.list_peers(session_hex)
         },
         "own_count": getattr(app.state, "own_counts", {}).get(_own_count_key(ss_session), 0),
+        "keep_open": keep_open,
     }
 
 

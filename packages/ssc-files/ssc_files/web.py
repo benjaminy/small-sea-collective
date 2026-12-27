@@ -5,12 +5,14 @@ import secrets
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from small_sea_client import client as hub_client
 
 from ssc_files import sync, files
 
 _template_dir = pathlib.Path(__file__).parent / "templates"
+_static_dir = pathlib.Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=_template_dir)
 
 
@@ -22,6 +24,7 @@ def create_app(
 ) -> FastAPI:
     """Create a configured FastAPI application."""
     app = FastAPI(title="Small Sea Files")
+    app.mount("/static", StaticFiles(directory=_static_dir))
     app.state.files_root = files_root
     app.state.participant_hex = participant_hex
     app.state.hub_port = hub_port

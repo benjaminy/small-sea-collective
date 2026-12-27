@@ -519,14 +519,14 @@ def running(garden, monkeypatch):
     """Run A's watcher with a Hub whose news the micro test controls, and count its looks in the store."""
     monkeypatch.setattr(watch, "LOCAL_INTERVAL", 0.01)
     monkeypatch.setattr(sync, "cached_session_token", lambda _team: "token")
-    hub = SimpleNamespace(marker=0, up=True, looks=0)
+    hub = SimpleNamespace(marker=0, up=True, looks=0, keep_open=[])
 
     async def watch_notifications(_session, since=None, timeout=30):
         while hub.up and since == hub.marker:
             await anyio.sleep(0.01)
         if not hub.up:
             raise SmallSeaHubUnavailable("no Hub")
-        return {"marker": hub.marker, "peers": {}, "own_count": 0}
+        return {"marker": hub.marker, "peers": {}, "own_count": 0, "keep_open": hub.keep_open}
 
     async def start():
         pass
@@ -621,3 +621,82 @@ def test_running_stops_when_the_folder_goes_away(garden, running):
     with pytest.raises(BaseExceptionGroup) as stopped:
         running(scenario)
     assert stopped.group_contains(WatchStopped, depth=1)  # depth 1 is this micro test's own task group
+
+
+def test_it_warns_while_other_computers_need_this_one_and_says_when_they_dont(garden, running):
+    a = garden.a
+    warnings = lambda: [line for line in a.lines if "shut this computer down" in line]  # noqa: E731
+
+    async def scenario(hub, until, quiet):
+        await quiet()
+        assert not a.said("without it")  # nothing was ever missing
+
+        hub.keep_open = ["manager", "hub"]
+        hub.marker += 1
+        await until(warnings)
+        assert "Open the Manager here" in warnings()[0]
+        assert "Review any pending team changes" in warnings()[0]
+        (a.folder / "beds.txt").write_text("garlic")
+        await until(lambda: a.said("Keep this computer on"))
+        assert "Uploaded." in a.lines[-1]
+        assert "Keep this computer on" in a.lines[-1]
+        hub.keep_open = ["manager"]
+        hub.marker += 1
+        await quiet()
+        assert len(warnings()) == 1  # she would do the same thing about it
+        hub.keep_open = ["hub"]
+        hub.marker += 1
+        await until(lambda: len(warnings()) == 2)
+        assert "Manager" not in warnings()[1]
+        hub.marker += 1
+        await quiet()
+        assert len(warnings()) == 2 and not a.said("without it")
+
+        hub.keep_open = []
+        hub.marker += 1
+        await until(lambda: a.said("can now use this computer's uploads without it"))
+
+    running(scenario)
+
+
+def test_warning_cannot_clear_while_a_commit_is_unsent(garden, running):
+    a = garden.a
+
+    async def scenario(hub, until, quiet):
+        hub.keep_open = ["manager"]
+        hub.marker += 1
+        await until(lambda: a.said("Open the Manager here"))
+        garden.online[0] = False
+        (a.folder / "beds.txt").write_text("peas")
+        await until(lambda: a.said("Couldn't check for changes"))
+        hub.keep_open = []
+        hub.marker += 1
+        await quiet()
+        assert a.watcher.unsent_commits() == 1
+        assert not a.said("without it")
+        garden.online[0] = True
+        hub.marker += 1
+        await until(lambda: a.said("uploads without it"))
+        assert a.watcher.unsent_commits() == 0
+
+    running(scenario)
+
+
+def test_an_edit_during_exchange_delays_the_all_clear(garden, monkeypatch):
+    a = garden.a
+    a.watcher.keep_open = ["hub"]
+    a.watcher.report_keep_open()
+    a.watcher.keep_open = []
+    fetch = sync.fetch_self_via_hub
+
+    async def edit_during_fetch(*args, **kwargs):
+        result = await fetch(*args, **kwargs)
+        (a.folder / "beds.txt").write_text("peas")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "fetch_self_via_hub", edit_during_fetch)
+        assert not a.poll()
+        assert not a.said("without it")
+    assert a.poll()
+    assert a.said("Uploaded.") and a.said("uploads without it")

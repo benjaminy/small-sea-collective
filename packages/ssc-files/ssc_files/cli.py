@@ -149,6 +149,13 @@ def push_cmd(team_name, niche_name, files_root, participant, hub_port):
         _die(str(exc))
 
     click.echo(f"Pushed niche '{niche_name}' for team '{team_name}'.")
+    try:
+        keep_open = _run(sync.keep_open, team_name, hub_port=hub_port)
+    except (sync.FilesSyncError, *FolderWatch.RETRY_LATER) as exc:
+        click.echo(f"Couldn't check whether your other computers still need this one: {exc}")
+    else:
+        if keep_open:
+            click.echo(sync.keep_open_advice(keep_open, team_name))
 
 
 @cli.command("watch")

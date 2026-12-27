@@ -10,6 +10,7 @@
 import base64
 import contextlib
 import fcntl
+import functools
 import hashlib
 import hmac
 import json
@@ -521,7 +522,9 @@ def _store_pending_linked_team_bootstrap(
     team_id: bytes,
     peer_device_id: bytes,
     peer_team_device_public_key: bytes,
-    bootstrap_bundle: str | None = None,
+    bootstrap_bundle: str,
+    core_head: str,
+    sender_chain_id: bytes,
 ) -> None:
     # Intentionally retained after finalize for create-side store-and-replay.
     # Cleanup of completed breadcrumbs is deferred for now.
@@ -530,8 +533,8 @@ def _store_pending_linked_team_bootstrap(
             """
             INSERT OR REPLACE INTO pending_linked_team_bootstrap (
                 bootstrap_id, team_id, peer_device_id, peer_team_device_public_key,
-                bootstrap_bundle, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                bootstrap_bundle, created_at, core_head, sender_chain_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 bootstrap_id,
@@ -540,6 +543,8 @@ def _store_pending_linked_team_bootstrap(
                 peer_team_device_public_key,
                 bootstrap_bundle,
                 _now_iso(),
+                core_head,
+                sender_chain_id,
             ),
         )
         conn.commit()
@@ -3061,6 +3066,8 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         peer_device_id=device_id,
         peer_team_device_public_key=proposed_team_device_public_key,
         bootstrap_bundle=bootstrap_bundle,
+        core_head=core_head,
+        sender_chain_id=sender_distribution.sender_chain_id,
     )
     return {
         "bootstrap_id_hex": bootstrap_id.hex(),
@@ -4626,6 +4633,87 @@ def readers_marker(root_dir, participant_hex, team_name) -> str:
         sender.chain_id.hex() if sender else None,
         sorted(key.hex() for keys in recipients.values() for key in keys),
     ])).hexdigest()
+
+
+def last_stored_core_file(root_dir, participant_hex, team_name) -> pathlib.Path:
+    """Where the Manager keeps the last head of the team's Core that it knows is in storage."""
+    # Beside the Sync git repo, not inside it, to avoid polluting it.
+    return _team_sync_dir(root_dir, participant_hex, team_name).with_name(".ss_last_push")
+
+
+@functools.lru_cache(maxsize=64)
+def _core_commit_delegates(git_dir, commit: str, berth_id: bytes, workhorse_public_key: str) -> bool:
+    """Whether the Core in this commit gives the key permission to sign for the berth."""
+    if not commit:  # Git would read :core.db from the local index.
+        return False
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.deserialize(_Repo(git_dir)._run_binary(["--no-replace-objects", "cat-file", "blob", f"{commit}:core.db"]).stdout)
+        return conn.execute(
+            "SELECT 1 FROM workhorse_delegation WHERE berth_id = ? AND workhorse_public_key = ?",
+            (berth_id, workhorse_public_key),
+        ).fetchone() is not None
+
+
+def _signing_permission_is_in(root_dir, participant_hex, team_name, berth_id: bytes, core_heads) -> bool:
+    """Whether any of these versions of Core holds this device's permission to sign for the berth.
+
+    True if this device has never signed for it, since then nothing needs one.
+    """
+    with attached_note_to_self_connection(root_dir, participant_hex) as conn:
+        device_id = _current_device_row(conn)[0]
+    if not _workhorse_signing_key_path(root_dir, participant_hex, device_id, berth_id).exists():
+        return True
+    git_dir = _team_sync_dir(root_dir, participant_hex, team_name) / ".git"
+    public_key = get_workhorse_signing_public_key(root_dir, participant_hex, berth_id)
+    return any(_core_commit_delegates(git_dir, head, berth_id, public_key) for head in core_heads)
+
+
+def _brought_by_link(root_dir, participant_hex, team_id: bytes, device_public_key: bytes) -> tuple[set, set]:
+    """The versions of our Core and the sender chains that we gave a device when we linked it."""
+    with closing(sqlite3.connect(device_local_db_path(root_dir, participant_hex))) as conn:
+        rows = conn.execute(
+            "SELECT core_head, sender_chain_id FROM pending_linked_team_bootstrap "
+            "WHERE team_id = ? AND peer_team_device_public_key = ? AND core_head IS NOT NULL",
+            (team_id, device_public_key),
+        ).fetchall()
+    return {head for head, _chain in rows}, {chain for _head, chain in rows}
+
+
+def needed_by_own_devices(root_dir, participant_hex, team_name, berth_id: bytes) -> list[str]:
+    """What must keep running here before our other devices can use what this device uploads to a berth.
+
+    "manager" while a device of ours can't get this device's permission to sign,
+    and "hub" while one has yet to be sent our sender key. A device that we
+    linked got both as they stood then. Empty means that they can finish without
+    this device, not that they have.
+    """
+    team_id, self_in_team = _team_row(root_dir, participant_hex, team_name)
+    ours = get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name).get(self_in_team, [])
+    _private_key, this_device = get_current_team_device_key(root_dir, participant_hex, team_name)
+    others = [key for key in ours if key != this_device]
+    if not others:
+        return []
+    links = {key: _brought_by_link(root_dir, participant_hex, team_id, key) for key in others}
+    stored = last_stored_core_file(root_dir, participant_hex, team_name)
+    stored_heads = {stored.read_text().strip()} if stored.exists() else set()
+    needed = []
+    if not all(
+        _signing_permission_is_in(root_dir, participant_hex, team_name, berth_id, stored_heads | heads)
+        for heads, _chains in links.values()
+    ):
+        needed.append("manager")
+    sender = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
+    prekeys = _current_signed_prekey_ids(root_dir, participant_hex, team_name, team_id, {self_in_team: others})
+    if sender is None or not all(
+        sender.chain_id in chains or _delivery_exists(
+            root_dir, participant_hex, team_id=team_id, sender_device_key_id=sender.sender_device_key_id,
+            sender_chain_id=sender.chain_id, target_device_key_id=key_id_from_public(key),
+            target_signed_prekey_id=prekeys.get(key_id_from_public(key)),
+        )
+        for key, (_heads, chains) in links.items()
+    ):
+        needed.append("hub")
+    return needed
 
 
 def _receipt_exists(

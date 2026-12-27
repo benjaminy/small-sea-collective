@@ -88,7 +88,10 @@ CREATE TABLE IF NOT EXISTS pending_linked_team_bootstrap (
     peer_device_id BLOB NOT NULL,
     peer_team_device_public_key BLOB NOT NULL,
     bootstrap_bundle TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- What the bundle brings to the new device, so that needn't be sent again.
+    core_head TEXT,
+    sender_chain_id BLOB
 );
 
 CREATE TABLE IF NOT EXISTS redistribution_prekey_state (
