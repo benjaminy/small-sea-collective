@@ -111,7 +111,7 @@ def test_merge_self_refuses_unauthorized_parked_head(playground_dir, monkeypatch
     subprocess.run(["git", "--git-dir", str(git_dir), "update-ref", ref, fetched], check=True)
     monkeypatch.setattr(files.CS, "outstanding_parked_heads", lambda _repo: [(ref, fetched)])
     with pytest.raises(files.UnauthorizedHistoryError):
-        anyio.run(files._merge_parked_self_refs, git_dir, checkout, _verifying_signer(PEER_TEAM, _history("wrong_scope", "wrong scope")))
+        anyio.run(files._merge_parked_self_refs, git_dir, checkout, _verifying_signer(PEER_TEAM, _history("wrong_scope", "wrong scope")), "niche")
     assert _head(git_dir) is None
 
 

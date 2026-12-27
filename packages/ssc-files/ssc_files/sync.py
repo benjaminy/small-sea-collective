@@ -132,6 +132,22 @@ class PullConflictError(FilesSyncError):
         super().__init__(f"{scope} merge conflict: {path_text}")
 
 
+class WouldConflictError(FilesSyncError):
+    """A merge told to refuse conflicts might have one, and changed nothing.
+
+    paths is empty when several unrelated versions are waiting, because then
+    the merge is refused without working out which files conflict.
+    """
+
+    def __init__(self, scope: str, paths: list[str]):
+        self.scope = scope
+        self.paths = paths
+        super().__init__(
+            f"Merging would conflict in: {', '.join(paths)}" if paths
+            else "Several unrelated versions are waiting to be merged"
+        )
+
+
 class UnauthorizedHistoryError(FilesSyncError):
     """A fetched head contains commits rejected by the Hub verifier."""
 
@@ -917,6 +933,7 @@ async def merge_self(
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
+    refuse_conflicts: bool = False,
 ) -> SelfMergeResult:
     """Integrate parked heads from this participant's own cloud chains.
 
@@ -927,11 +944,22 @@ async def merge_self(
     Preflights the niche checkout before merging anything, for the same reason
     merge_via_hub does: a blocked niche merge must not leave the registry
     already integrated.
+
+    A conflicting merge normally leaves conflict markers in the checkout and
+    raises PullConflictError. With refuse_conflicts it raises
+    WouldConflictError instead and changes neither the registry nor the niche,
+    so a caller can run this unattended. It also refuses when several unrelated
+    heads are parked in either one, even if they would combine. "No conflict" is Git's judgment about
+    the text; the combined file may still not say what anyone meant.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
 
     try:
         files._require_clean_checkout(files_root, participant_hex, context, niche_name)
+        if refuse_conflicts:
+            files.require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name)
+    except files.MergeWouldConflictError as exc:
+        raise WouldConflictError(exc.scope, exc.paths) from exc
     except files.DirtyCheckoutError as exc:
         raise DirtyCheckoutError(exc.paths) from exc
     except files.NoCheckoutError as exc:
@@ -943,7 +971,9 @@ async def merge_self(
 
     try:
         registry_shas = await files.merge_self_registry(files_root, participant_hex, context,
-                                                  signer=signer)
+                                                  signer=signer, refuse_conflicts=refuse_conflicts)
+    except files.MergeWouldConflictError as exc:
+        raise WouldConflictError(exc.scope, exc.paths) from exc
     except files.MergeConflictError as exc:
         raise PullConflictError("registry", exc.paths) from exc
     except files.UnauthorizedHistoryError as exc:
@@ -951,8 +981,11 @@ async def merge_self(
 
     try:
         niche_shas = await files.merge_self_niche(
-            files_root, participant_hex, context, niche_name, signer=signer
+            files_root, participant_hex, context, niche_name, signer=signer,
+            refuse_conflicts=refuse_conflicts,
         )
+    except files.MergeWouldConflictError as exc:
+        raise WouldConflictError(exc.scope, exc.paths) from exc
     except files.MergeConflictError as exc:
         raise PullConflictError("niche", exc.paths) from exc
     except files.UnauthorizedHistoryError as exc:

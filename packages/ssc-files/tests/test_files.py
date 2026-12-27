@@ -282,6 +282,36 @@ def test_status(playground_dir):
     entries = status(playground_dir, PARTICIPANT, TEAM, "pics", str(dest))
     assert len(entries) == 0
 
+    # Git marks an edited file with a leading space, which must not shift the path
+    (dest / "cat.jpg").write_bytes(b"still not a jpeg")
+    (dest / "dog.jpg").write_bytes(b"nor is this")
+    entries = status(playground_dir, PARTICIPANT, TEAM, "pics", str(dest))
+    assert entries == [{"status": "M", "path": "cat.jpg"}, {"status": "??", "path": "dog.jpg"}]
+
+
+def test_status_reports_plain_file_names(playground_dir):
+    """Spaces, accents and quotes come back as typed, and a rename as its new name."""
+    from ssc_files import files as files_module
+
+    _init(playground_dir)
+    create_niche(playground_dir, PARTICIPANT, TEAM, "pics", signer=local_files_signer(TEAM))
+    dest = pathlib.Path(playground_dir) / "checkout" / "pics"
+    add_checkout(playground_dir, PARTICIPANT, TEAM, "pics", str(dest))
+    (dest / "old name.txt").write_text("the same contents under both names\n")
+    (dest / "caf\u00e9.txt").write_text("v1\n")
+    publish(playground_dir, PARTICIPANT, TEAM, "pics", str(dest), message="add", signer=local_files_signer(TEAM))
+
+    (dest / "caf\u00e9.txt").write_text("v2\n")
+    (dest / 'my "best" photo.jpg').write_bytes(b"not really a jpeg")
+    git = ["--git-dir", str(files_module._niche_git_dir(playground_dir, TEAM, "pics")),
+           "--work-tree", str(dest)]
+    files_module.gitCmd(git + ["mv", str(dest / "old name.txt"), str(dest / "new name.txt")])
+
+    entries = status(playground_dir, PARTICIPANT, TEAM, "pics", str(dest))
+    assert sorted((e["status"], e["path"]) for e in entries) == [
+        ("??", 'my "best" photo.jpg'), ("M", "caf\u00e9.txt"), ("R", "new name.txt"),
+    ]
+
 
 def test_selective_publish(playground_dir):
     _init(playground_dir)

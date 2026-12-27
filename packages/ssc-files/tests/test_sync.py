@@ -10,6 +10,7 @@ from cod_sync.protocol import PublicationIntegrationRequiredError, parked_ref_na
 from cod_sync.store import LocalFolderStore
 from ssc_files import sync
 from ssc_files.files import (
+    MergeWouldConflictError,
     NicheResidency,
     _niche_git_dir,
     _registry_git_dir,
@@ -22,6 +23,7 @@ from ssc_files.files import (
     init_files,
     materialize_team,
     merge_niche,
+    merge_self_niche,
     publish,
     push_niche,
     push_registry,
@@ -289,6 +291,154 @@ def test_web_offers_and_runs_the_self_store_merge(playground_dir, monkeypatch):
     assert "Merge Changes" not in merged.text
 
 
+def _split_shared_file(env, *, base, a_text, b_text, attributes=None):
+    """Give both devices one base, then a different edit each; B parks A's head."""
+    def save(device, text, message):
+        (env[f"checkout_{device}"] / "shared.txt").write_text(text)
+        publish(env[f"root_{device}"], PARTICIPANT, TEAM, "notes", str(env[f"checkout_{device}"]),
+                message=message, signer=local_files_signer(TEAM))
+
+    def push(device):
+        anyio.run(functools.partial(push_niche, env[f"root_{device}"], PARTICIPANT, TEAM, "notes",
+                                    LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+
+    if attributes is not None:
+        (env["checkout_a"] / ".gitattributes").write_text(attributes)
+    save("a", base, "base")
+    push("a")
+    anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, "notes",
+                                LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    save("a", a_text, "a")
+    push("a")
+    save("b", b_text, "b")
+    with pytest.raises(PublicationIntegrationRequiredError) as exc_info:
+        push("b")
+    return exc_info.value.observed_head
+
+
+_merge_self_refusing = functools.partial(sync.merge_self, refuse_conflicts=True)
+
+
+def test_merge_self_refusing_conflicts_combines_separate_lines(playground_dir):
+    env = _two_device_conflict(playground_dir)
+    base = "one\ntwo\nthree\nfour\nfive\n"
+    a_head = _split_shared_file(
+        env, base=base, a_text=base.replace("one", "ONE"), b_text=base.replace("five", "FIVE"))
+
+    result = anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+
+    assert result.niche_shas == [a_head]
+    assert (env["checkout_b"] / "shared.txt").read_text() == "ONE\ntwo\nthree\nfour\nFIVE\n"
+
+
+@pytest.mark.parametrize("a_text, b_text, attributes", [
+    ("from A\n", "from B\n", None),
+    # These would combine as text, but the folder says never to.
+    ("ONE\n2\n3\n4\nfive\n", "one\n2\n3\n4\nFIVE\n", "*.txt -merge\n"),
+])
+def test_merge_self_refusing_conflicts_changes_nothing(playground_dir, a_text, b_text, attributes):
+    """Neither the niche nor a registry head that would merge on its own moves."""
+    env = _two_device_conflict(playground_dir)
+    a_head = _split_shared_file(
+        env, base="one\n2\n3\n4\nfive\n", a_text=a_text, b_text=b_text, attributes=attributes)
+    # B needs a registry with history, and a parked registry head ahead of it.
+    create_niche(env["root_b"], PARTICIPANT, TEAM, "other", signer=local_files_signer(TEAM))
+    registry_git = _registry_git_dir(env["root_b"], TEAM)
+    registry_head = _git(registry_git, "rev-parse", "HEAD")
+    _git(registry_git, "update-ref", "refs/cod-sync/parked/registry", _git(
+        registry_git, "commit-tree", _git(registry_git, "rev-parse", "HEAD^{tree}"),
+        "-p", registry_head, "-m", "parked registry head"))
+    niche_git = _niche_git_dir(env["root_b"], TEAM, "notes")
+    niche_head = _git(niche_git, "rev-parse", "HEAD")
+
+    with pytest.raises(sync.WouldConflictError) as exc_info:
+        anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+
+    assert exc_info.value.scope == "niche"
+    assert exc_info.value.paths == ["shared.txt"]
+    assert _git(niche_git, "rev-parse", "HEAD") == niche_head
+    assert _resolve_ref(niche_git, "MERGE_HEAD") is None
+    assert (env["checkout_b"] / "shared.txt").read_text() == b_text
+    assert _git(registry_git, "rev-parse", "HEAD") == registry_head
+    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, "notes")
+    assert status.niche_shas == [a_head]
+
+    # Without the option the same merge conflicts, so the refusal was right.
+    with pytest.raises(sync.PullConflictError):
+        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+
+
+def test_registry_refusal_when_niche_also_diverged(playground_dir):
+    env = _two_device_conflict(playground_dir)
+    _diverge(env, a_text="a", b_text="b")
+    root = env["root_b"]
+    create_niche(root, PARTICIPANT, TEAM, "other", signer=local_files_signer(TEAM))
+    registry = _registry_git_dir(root, TEAM)
+    head = _git(registry, "rev-parse", "HEAD")
+    tree = _git(registry, "rev-parse", "HEAD^{tree}")
+    for name in ("first", "second"):
+        parked = _git(registry, "commit-tree", tree, "-p", head, "-m", name)
+        _git(registry, "update-ref", f"refs/cod-sync/parked/{name}", parked)
+
+    with pytest.raises(sync.WouldConflictError) as refusal:
+        anyio.run(_merge_self_refusing, root, PARTICIPANT, TEAM.team_name, "notes")
+    assert refusal.value.scope == "registry"
+    assert refusal.value.paths == []
+    assert _git(registry, "rev-parse", "HEAD") == head
+    assert sync.self_conflict_status(root, PARTICIPANT, TEAM, "notes").niche_shas
+
+
+def test_merge_conflict_reports_the_plain_file_name(playground_dir):
+    env = _two_device_conflict(playground_dir)
+    name = "caf\u00e9 menu.txt"
+    for device, text in (("a", "from A\n"), ("b", "from B\n")):
+        (env[f"checkout_{device}"] / name).write_text(text)
+    _diverge(env, a_text="a\n", b_text="b\n")
+
+    with pytest.raises(sync.PullConflictError) as exc_info:
+        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    assert exc_info.value.paths == [name]
+
+
+def test_merge_self_refusing_conflicts_refuses_two_unrelated_heads(playground_dir):
+    """Each head merges cleanly with B's work, but the two conflict with each other."""
+    env = _two_device_conflict(playground_dir)
+    base = "one\ntwo\nthree\nfour\nfive\n"
+    b_text = base.replace("five", "FIVE")
+    first = _split_shared_file(env, base=base, a_text=base.replace("one", "ONE"), b_text=b_text)
+
+    # Rewind A to the base and change the same line another way.
+    a_git = _niche_git_dir(env["root_a"], TEAM, "notes")
+    _git(a_git, "--work-tree", str(env["checkout_a"]), "reset", "--hard", f"{first}^")
+    (env["checkout_a"] / "shared.txt").write_text(base.replace("one", "uno"))
+    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]),
+            message="another a", signer=local_files_signer(TEAM))
+    second = _git(a_git, "rev-parse", "HEAD")
+    niche_git = _niche_git_dir(env["root_b"], TEAM, "notes")
+    _git(niche_git, "fetch", str(a_git), "main:refs/cod-sync/parked/zz-second")
+    niche_head = _git(niche_git, "rev-parse", "HEAD")
+
+    def assert_unchanged():
+        assert _git(niche_git, "rev-parse", "HEAD") == niche_head
+        assert _resolve_ref(niche_git, "MERGE_HEAD") is None
+        assert (env["checkout_b"] / "shared.txt").read_text() == b_text
+        status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, "notes")
+        assert sorted(status.niche_shas) == sorted([first, second])
+
+    with pytest.raises(sync.WouldConflictError) as exc_info:
+        anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    assert exc_info.value.paths == []
+    assert_unchanged()
+
+    # merge_self_niche makes the same promise to a caller that skips the preflight.
+    with pytest.raises(MergeWouldConflictError):
+        anyio.run(functools.partial(
+            merge_self_niche, env["root_b"], PARTICIPANT, TEAM, "notes",
+            signer=local_files_signer(TEAM), refuse_conflicts=True))
+    assert_unchanged()
+
+
 def test_merge_self_leaves_an_already_integrated_parked_ref_alone(playground_dir):
     """Two parked refs, one already absorbed: only the outstanding one merges.
 
@@ -428,10 +578,7 @@ def test_merge_self_reports_every_unusable_checkout_state(playground_dir):
     (checkout / "shared.txt").write_text("uncommitted\n")
     with pytest.raises(sync.DirtyCheckoutError) as dirty_info:
         anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, "notes")
-    # Only that the dirty file is reported: the exact path text is unreliable
-    # because files.status strips the whole porcelain output before slicing, so
-    # the first entry loses a character. Pre-existing, not this branch's.
-    assert dirty_info.value.paths
+    assert dirty_info.value.paths == ["shared.txt"]
     (checkout / "shared.txt").write_text("v1\n")
 
     # Registered checkout directory removed from disk.
@@ -469,6 +616,22 @@ def test_cli_merge_requires_exactly_one_source(monkeypatch, tmp_path):
     assert both.exit_code != 0
     assert "exactly one" in neither.output
     assert "exactly one" in both.output
+
+
+def test_cli_status_escapes_control_characters(monkeypatch):
+    from click.testing import CliRunner
+    from ssc_files import files
+    from ssc_files.cli import cli
+
+    name = 'café "menu"\n\x1b[2J.txt'
+    plain = 'café "menu".txt'
+    monkeypatch.setattr(sync, "resolve_team_context", lambda *_: TEAM)
+    monkeypatch.setattr(files, "status", lambda *_: [
+        {"status": "M", "path": plain}, {"status": "??", "path": name},
+    ])
+    result = CliRunner().invoke(cli, ["status", "root", PARTICIPANT, TEAM.team_name, "notes", "dest"])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [f"  M  {plain}", f"  ??  {name!r}"]
 
 
 def test_cli_merge_from_self_reports_nothing_parked(monkeypatch, tmp_path):

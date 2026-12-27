@@ -36,6 +36,11 @@ def _resolve_sync(files_root=None, participant=None, hub_port=None):
     )
 
 
+def display_path(path: str) -> str:
+    """Keep ordinary names readable and terminal control characters visible."""
+    return path if path.isprintable() else repr(path)
+
+
 def _die(message: str) -> None:
     click.echo(f"Error: {message}", err=True)
     raise SystemExit(1)
@@ -277,7 +282,7 @@ def merge_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
         if exc.paths:
             click.echo("Clean up these files before merging:", err=True)
             for path in exc.paths:
-                click.echo(f"  {path}", err=True)
+                click.echo(f"  {display_path(path)}", err=True)
         raise SystemExit(1)
     except sync.StaleCheckoutError as exc:
         _die(str(exc))
@@ -288,7 +293,7 @@ def merge_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
         if exc.paths:
             click.echo("Conflicting files:", err=True)
             for path in exc.paths:
-                click.echo(f"  {path}", err=True)
+                click.echo(f"  {display_path(path)}", err=True)
         raise SystemExit(1)
     except sync.UnauthorizedHistoryError as exc:
         _die(str(exc))
@@ -337,7 +342,7 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
         if exc.paths:
             click.echo("Clean up these files before pulling:", err=True)
             for path in exc.paths:
-                click.echo(f"  {path}", err=True)
+                click.echo(f"  {display_path(path)}", err=True)
         raise SystemExit(1)
     except sync.StaleCheckoutError as exc:
         _die(str(exc))
@@ -348,7 +353,7 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
         if exc.paths:
             click.echo("Conflicting files:", err=True)
             for path in exc.paths:
-                click.echo(f"  {path}", err=True)
+                click.echo(f"  {display_path(path)}", err=True)
         raise SystemExit(1)
     except sync.UnauthorizedHistoryError as exc:
         _die(str(exc))
@@ -442,7 +447,7 @@ def status_cmd(files_root, participant_hex, team_name, niche_name, checkout_path
         click.echo("Clean.")
         return
     for entry in entries:
-        click.echo(f"  {entry['status']}  {entry['path']}")
+        click.echo(f"  {entry['status']}  {display_path(entry['path'])}")
 
 
 @cli.command("publish")

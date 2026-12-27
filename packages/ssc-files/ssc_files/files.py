@@ -30,7 +30,7 @@ from typing import Awaitable, Callable
 import cod_sync.protocol as CS
 from cod_sync.protocol import CodSync as _AsyncCodSync
 from cod_sync.async_repo import Repo as _AsyncRepo
-from cod_sync.git import GitCmdFailed, gitCmd, signing_git_env
+from cod_sync.git import GitCmdFailed, gitCmd, gitCmdBinary, signing_git_env
 from cod_sync.repo import Repo
 from cod_sync.work_context import WorkContext, commit_message_with_context
 
@@ -66,6 +66,22 @@ class MergeConflictError(RuntimeError):
     def __init__(self, paths):
         self.paths = paths
         super().__init__("Merge conflict during pull")
+
+
+class MergeWouldConflictError(RuntimeError):
+    """Raised, before anything changes, when a merge told to refuse conflicts might have one.
+
+    paths is empty when the merge was refused because several unrelated heads
+    are parked, which says nothing about which files conflict.
+    """
+
+    def __init__(self, scope, paths):
+        self.scope = scope
+        self.paths = paths
+        super().__init__(
+            f"Merging would conflict in: {', '.join(paths)}" if paths
+            else "Several unrelated versions are waiting to be merged"
+        )
 
 
 class UnauthorizedHistoryError(RuntimeError):
@@ -662,16 +678,50 @@ def _is_checkout_clean(checkout_path, git_dir):
     return result.returncode == 0 and result.stdout.strip() == ""
 
 
+def _nul_fields(result):
+    """Split the output of a Git command run with -z, which leaves file names unquoted."""
+    return result.stdout.decode("utf-8", "replace").split("\0")[:-1]
+
+
 def _conflict_paths(git_dir, work_tree):
     """Return unresolved merge-conflict paths for a git/work tree pair."""
-    result = gitCmd(
+    result = gitCmdBinary(
         [
             "--git-dir", str(git_dir), "--work-tree", str(work_tree),
-            "diff", "--name-only", "--diff-filter=U",
+            "diff", "--name-only", "--diff-filter=U", "-z",
         ],
         raise_on_error=False,
     )
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return _nul_fields(result)
+
+
+def _require_no_merge_conflict(git_dir, work_tree, sha, scope):
+    """Raise MergeWouldConflictError if merging sha into HEAD would conflict.
+
+    Git computes the merge without touching HEAD, the index or the work tree.
+    It runs inside the work tree so that it reads the .gitattributes there, as
+    the merge itself will.
+    """
+    command = [
+        "-C", str(work_tree), "--git-dir", str(pathlib.Path(git_dir).resolve()), "--work-tree", ".",
+        "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", sha,
+    ]
+    result = gitCmdBinary(command, raise_on_error=False)
+    if result.returncode == 1:
+        # The first field is the tree Git wrote; the conflicted paths follow.
+        raise MergeWouldConflictError(scope, [path for path in _nul_fields(result)[1:] if path])
+    if result.returncode != 0:
+        raise GitCmdFailed(command, result.returncode, result.stdout, result.stderr)
+
+
+def _require_at_most_one_head(heads, scope):
+    """Raise MergeWouldConflictError if several parked heads need merging.
+
+    Each might merge cleanly into HEAD yet conflict with another, and that
+    would only show once the first had already changed the checkout.
+    """
+    if len(heads) > 1:
+        raise MergeWouldConflictError(scope, [])
 
 
 def _resolve_ref(git_dir, ref_name):
@@ -699,7 +749,7 @@ def _peer_ref_name(teammate_id, branch="main"):
     return f"refs/peers/{teammate_id}/{branch}"
 
 
-async def _merge_parked_self_refs(git_dir, checkout, signer, recheck=None):
+async def _merge_parked_self_refs(git_dir, checkout, signer, scope, recheck=None, refuse_conflicts=False):
     """Merge every outstanding parked self-store ref into checkout.
 
     Returns the SHAs actually merged, in merge order, and an empty list when
@@ -708,14 +758,19 @@ async def _merge_parked_self_refs(git_dir, checkout, signer, recheck=None):
     arbitrary ref-name order could make the ancestor create a conflict that
     merging the descendant directly avoids. Ancestry is still retested before
     each merge because one incomparable merge can absorb another ref.
+
+    With refuse_conflicts, several outstanding heads are refused outright.
     """
     maximal = CS.outstanding_parked_heads(Repo(git_dir))
+    if refuse_conflicts:
+        _require_at_most_one_head(maximal, scope)
 
     merged = []
     for ref, sha in maximal:
         if _has_commits(git_dir) and _is_ancestor(git_dir, sha, "HEAD"):
             continue
-        await _cod_merge_ref(git_dir, checkout, ref, signer, recheck)
+        await _cod_merge_ref(git_dir, checkout, ref, signer, recheck,
+                             refuse_scope=scope if refuse_conflicts else None)
         merged.append(sha)
     return merged
 
@@ -798,7 +853,7 @@ async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
     return result.pinned_head
 
 
-async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None):
+async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None, *, refuse_scope=None):
     """Merge a parked peer ref into the user checkout.
 
     Uses explicit --git-dir/--work-tree flags throughout.
@@ -807,12 +862,17 @@ async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None):
     detach the checkout or attach another. recheck, when given, returns the
     checkout to write into or raises; it runs after authorization, with no
     await between it and Git.
+
+    With refuse_scope set, a merge that would conflict raises
+    MergeWouldConflictError and changes nothing.
     """
     checked_sha = await _authorize_history(git_dir, ref_name, signer)
     if recheck is not None:
         checkout = recheck()
     git_prefix = ["--git-dir", str(git_dir), "--work-tree", str(checkout)]
     if _has_commits(git_dir):
+        if refuse_scope is not None:
+            _require_no_merge_conflict(git_dir, checkout, checked_sha, refuse_scope)
         command = git_prefix + ["merge", "-m", signer.message(
             f"Merge {checked_sha}", MERGE_PURPOSE), checked_sha]
         result = gitCmd(command, raise_on_error=False, env=signer.env)
@@ -1026,19 +1086,25 @@ def publish(files_root, participant_hex, context, niche_name, checkout_path,
 
 
 def status(files_root, participant_hex, context, niche_name, checkout_path):
-    """Get git status for a checkout. Returns list of {status, path} dicts."""
+    """Get git status for a checkout. Returns list of {status, path} dicts.
+
+    A renamed file is listed under its new name only.
+    """
     context = _validate_context(participant_hex, context)
     git_dir = _niche_git_dir(files_root, context, niche_name)
     checkout = pathlib.Path(checkout_path)
-    result = gitCmd(
+    result = gitCmdBinary(
         ["--git-dir", str(git_dir), "--work-tree", str(checkout),
-         "status", "--porcelain"],
+         "status", "--porcelain", "-z"],
         raise_on_error=False,
     )
     entries = []
-    for line in result.stdout.strip().splitlines():
-        if line:
-            entries.append({"status": line[:2].strip(), "path": line[3:]})
+    fields = iter(_nul_fields(result))
+    for field in fields:
+        code = field[:2].strip()
+        entries.append({"status": code, "path": field[3:]})
+        if "R" in code or "C" in code:
+            next(fields)  # the name it had before
     return entries
 
 
@@ -1123,7 +1189,7 @@ async def merge_registry(files_root, participant_hex, context, teammate_id, *, s
     return parked_sha
 
 
-async def merge_self_registry(files_root, participant_hex, context, *, signer):
+async def merge_self_registry(files_root, participant_hex, context, *, signer, refuse_conflicts=False):
     """Integrate parked self-store registry heads into the registry checkout.
 
     A parked head came from this participant's own registry chain, written by
@@ -1135,7 +1201,8 @@ async def merge_self_registry(files_root, participant_hex, context, *, signer):
     _ensure_registry(files_root, participant_hex, context)
     git_dir = _registry_git_dir(files_root, context)
     checkout = _registry_checkout_dir(files_root, context)
-    return await _merge_parked_self_refs(git_dir, checkout, signer)
+    return await _merge_parked_self_refs(
+        git_dir, checkout, signer, "registry", refuse_conflicts=refuse_conflicts)
 
 
 async def push_niche(files_root, participant_hex, context, niche_name, remote, *, signer):
@@ -1288,7 +1355,7 @@ def self_conflict_status(files_root, participant_hex, context, niche_name):
     return {"registry_shas": registry_shas, "niche_shas": niche_shas}
 
 
-async def merge_self_niche(files_root, participant_hex, context, niche_name, *, signer):
+async def merge_self_niche(files_root, participant_hex, context, niche_name, *, signer, refuse_conflicts=False):
     """Integrate parked self-store niche heads into the user checkout.
 
     Same checkout contract as merge_niche: a CACHED niche with no checkout, a
@@ -1300,9 +1367,30 @@ async def merge_self_niche(files_root, participant_hex, context, niche_name, *, 
     git_dir = _niche_git_dir(files_root, context, niche_name)
     checkout = _require_clean_checkout(files_root, participant_hex, context, niche_name)
     return await _merge_parked_self_refs(
-        git_dir, checkout, signer,
+        git_dir, checkout, signer, "niche",
         _rechecker(files_root, participant_hex, context, niche_name),
+        refuse_conflicts,
     )
+
+
+def require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name):
+    """Raise MergeWouldConflictError if merging parked self-store heads might conflict.
+
+    Checks the registry and the niche against local history as it stands now,
+    so a caller can refuse both before merging either.
+    """
+    context = _validate_context(participant_hex, context)
+    _ensure_registry(files_root, participant_hex, context)
+    checkout = _require_clean_checkout(files_root, participant_hex, context, niche_name)
+    for scope, git_dir, work_tree in (
+        ("registry", _registry_git_dir(files_root, context), _registry_checkout_dir(files_root, context)),
+        ("niche", _niche_git_dir(files_root, context, niche_name), checkout),
+    ):
+        heads = CS.outstanding_parked_heads(Repo(git_dir))
+        _require_at_most_one_head(heads, scope)
+        if _has_commits(git_dir):
+            for _ref, sha in heads:
+                _require_no_merge_conflict(git_dir, work_tree, sha, scope)
 
 
 def registry_conflict_paths(files_root, participant_hex, context):
