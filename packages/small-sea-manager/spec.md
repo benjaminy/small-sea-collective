@@ -348,6 +348,7 @@ Current same-teammate flow:
    bootstrap breadcrumb.
    Payload version 5 signs the team origin and carries a Constitution bundle inside the encrypted response.
    The sibling publishes the new device's prekey bundle in the same Core commit as the link, after checking that the new device signed it.
+   If the sibling already has a newer bundle for that device, it keeps the newer one.
    So any device that learns of the link can send the new device its sender key.
    Without that, a new device that finds Core encrypted with a key it lacks could neither read it nor publish the bundle that would bring it the key.
    The founder's device signs the sibling's `add_device` event before exporting the Core baseline.

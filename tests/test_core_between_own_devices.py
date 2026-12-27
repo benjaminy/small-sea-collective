@@ -4,6 +4,7 @@ Uses the capstone's two installations, two in-process Hubs and one MinIO.
 B is newly linked, and has signed for Files but never published Core.
 """
 import functools
+import json
 import sqlite3
 from contextlib import closing
 
@@ -13,7 +14,12 @@ import pytest
 from cod_sync.protocol import LocalHeadChangedError, PublicationIntegrationRequiredError
 from small_sea_manager import provisioning
 from small_sea_client.client import SmallSeaSession
-from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
+from small_sea_manager.manager import (
+    PeerSenderKeyUnavailableError,
+    TeamManager,
+    bootstrap_existing_identity,
+    create_identity_join_request,
+)
 from ssc_files import files, sync
 from ssc_files.sync import HUB_APP_NAME
 from test_files_two_device_capstone import TEAM, _Device, _two_devices_until_b_has_files
@@ -306,7 +312,7 @@ def test_a_third_device_joins_and_all_three_settle(linked, tmp_path, monkeypatch
     assert _rows(linking, "admission_proposal") == _rows(c, "admission_proposal") == _rows(other, "admission_proposal") != []
 
 
-@pytest.mark.parametrize("d_first", [False, True], ids=["c_publishes_first", "d_publishes_first"])
+@pytest.mark.parametrize("d_first", [False, True], ids=["c_checks_first", "d_checks_first"])
 def test_two_devices_linked_at_once_through_different_devices_all_settle(linked, tmp_path, monkeypatch, d_first):
     a, b = linked.manager_a, linked.manager_b
     _exchange(b)
@@ -321,7 +327,7 @@ def test_two_devices_linked_at_once_through_different_devices_all_settle(linked,
     managers = (a, b, d, c) if d_first else (a, b, c, d)
     exchanges = []
     for _round in range(2):
-        # Raises if a computer lacks the sender key that the stored Core needs.
+        # Neither new computer has anything of its own to publish, so nobody should lack a sender key.
         exchanges.append([_exchange(m) for m in managers])
         for device in (linked.a, linked.b, device_c, device_d):
             device.watcher_pass()
@@ -330,6 +336,79 @@ def test_two_devices_linked_at_once_through_different_devices_all_settle(linked,
     # Both links are kept, and every computer trusts all four.
     assert len({frozenset(_rows(m, "spine_object")) for m in managers}) == 1
     assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [4] * 4
+
+
+def _replace_prekey(manager):
+    provisioning._publish_local_device_prekey_bundle(
+        manager.root_dir, manager.participant_hex, TEAM, commit_message="Replace prekey", refresh=True)
+
+
+def _prekey_generations(manager):
+    return sorted(json.loads(bundle)["payload"]["generation"]
+                  for _id, bundle, *_ in _rows(manager, "device_prekey_bundle"))
+
+
+@pytest.mark.parametrize("d_first", [False, True], ids=["c_publishes_first", "d_publishes_first"])
+def test_two_new_devices_that_both_publish_recover_from_a_missing_key(linked, tmp_path, monkeypatch, d_first):
+    a, b = linked.manager_a, linked.manager_b
+    _exchange(b)
+    linked.a.watcher_pass()
+    _exchange(a)
+    device_c, c = _link_another_device(linked, tmp_path, monkeypatch, a, "C")
+    anyio.run(b.refresh_note_to_self)
+    device_d, d = _link_another_device(linked, tmp_path, monkeypatch, b, "D")
+    for new in (c, d):
+        _replace_prekey(new)  # Gives each new computer something only it can publish.
+
+    first, second = (d, c) if d_first else (c, d)
+    managers = (a, b, first, second)
+    devices = (linked.a, linked.b, device_c, device_d)
+    _exchange(a)
+    _exchange(b)
+    assert _exchange(first) == "published"
+    # The first one's key hasn't been delivered yet. That must not stop the second for good.
+    with pytest.raises(PeerSenderKeyUnavailableError):
+        _exchange(second)
+    for device in devices:
+        device.watcher_pass()
+    # A hears of D here, from a missing key. If A first met D's commits inside
+    # Core that C had published, it couldn't check them or learn who D is.
+    _exchange(a)
+    _exchange(b)
+    assert _exchange(second) == "published"
+    for device in devices:
+        device.watcher_pass()
+    assert [_exchange(m) for m in managers] == ["up_to_date"] * 4
+
+    for table in ("spine_object", "device_prekey_bundle"):
+        assert len({frozenset(_rows(m, table)) for m in managers}) == 1, table
+    assert _prekey_generations(a)[-2:] == [2, 2]
+    assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [4] * 4
+
+
+def test_an_old_join_request_does_not_bring_back_an_old_prekey(linked, tmp_path, monkeypatch):
+    a, b = linked.manager_a, linked.manager_b
+    _exchange(b)
+    linked.a.watcher_pass()
+    _exchange(a)
+    requests = []
+    create = a.create_linked_device_bootstrap
+    monkeypatch.setattr(a, "create_linked_device_bootstrap",
+                        lambda team, request: requests.append(request) or create(team, request))
+    device_c, c = _link_another_device(linked, tmp_path, monkeypatch, a)
+    anyio.run(b.refresh_note_to_self)
+    _exchange(a)
+    _replace_prekey(c)
+    assert _exchange(c) == "published"
+    for device in (linked.a, linked.b, device_c):
+        device.watcher_pass()
+    _exchange(b)
+    current = set(_rows(c, "device_prekey_bundle"))
+    assert set(_rows(b, "device_prekey_bundle")) == current
+
+    # A handled this request. B has no record of it, so it handles the request as new.
+    b.create_linked_device_bootstrap(TEAM, requests[0])
+    assert set(_rows(b, "device_prekey_bundle")) == current
 
 
 def test_one_device_has_nothing_to_exchange(playground_root):

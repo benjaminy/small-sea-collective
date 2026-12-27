@@ -5749,9 +5749,10 @@ def _issue_device_link(root_dir, participant_hex, team_name, linked_device_publi
                 linked_device_public_key,
             )
             if prekey_bundle is not None:
-                _upsert_device_prekey_bundle(
-                    conn, device_key_id=key_id_from_public(linked_device_public_key),
-                    signed_bundle=prekey_bundle, published_at=prekey_bundle["payload"]["published_at"],
+                # The request may be an old one that another of our devices already handled.
+                _merge_device_prekey_bundle(
+                    conn, key_id_from_public(linked_device_public_key), json.dumps(prekey_bundle),
+                    team_id=team_id, trusted_public_key=linked_device_public_key,
                 )
     finally:
         engine.dispose()
