@@ -165,10 +165,17 @@ class PeerStorageUnknownError(CoreFetchError):
 
 
 class CorePublicationPendingError(CoreFetchError):
-    """Local publication evidence needs resolution before this fetch can proceed."""
+    """Local publication evidence needs resolution before this fetch can proceed.
 
-    def __init__(self, reason: str, detail: str):
+    `missing_commit`, when known, is the Core commit this device needs from
+    elsewhere. It is the publisher's claim, so only a hint about what to look for.
+    """
+
+    def __init__(self, reason: str, detail: str, missing_commit: str | None = None,
+                 unreadable_latest_head: str | None = None):
         self.reason = reason
+        self.missing_commit = missing_commit
+        self.unreadable_latest_head = unreadable_latest_head
         super().__init__(detail)
 
 
@@ -1872,6 +1879,7 @@ class TeamManager:
         report["acceptance_token"] = provisioning.build_acceptance_courier_token(
             acceptance_token,
             provisioning.serialize_berth_storage_announcement(announcement),
+            provisioning.acceptance_prekey_bundle(self.root_dir, self.participant_hex, team_name),
         )
         return report
 
@@ -2094,7 +2102,9 @@ class TeamManager:
                 str(exc), exc.sender_device_key_id_hex, exc.sender_chain_id_hex
             ) from exc
         except _StorePublicationPendingError as exc:
-            raise CorePublicationPendingError(exc.reason, str(exc)) from exc
+            raise CorePublicationPendingError(
+                exc.reason, str(exc), exc.missing_commit, exc.unreadable_latest_head
+            ) from exc
         except _StoreError as exc:
             raise CoreFetchRemoteError(str(exc)) from exc
         except (SmallSeaHubUnavailable, SmallSeaError) as exc:

@@ -246,7 +246,9 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
     linked_device_notification_revision = session_info.get("linked_device_notification_revision")
     linked_device_retry_needed = bool(session_info.get("linked_device_notification_retry_needed"))
     revision_changed = revision != team_db_revision
-    should_run_reconciliation = revision_changed
+    should_run_reconciliation = (
+        revision_changed or bool(session_info.get("redistribution_retry_needed"))
+    )
     should_run_notifications = (
         revision != linked_device_notification_revision
         or linked_device_retry_needed
@@ -255,6 +257,7 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
         return False
 
     ss_session = app.state.backend._lookup_session(session_hex)
+    upload_failed = False
     if should_run_reconciliation:
         result = Provisioning.reconcile_runtime_state(
             app.state.backend.root_dir,
@@ -279,6 +282,7 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
                     target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
                 )
             else:
+                upload_failed = True
                 app.state.logger.warning(
                     "Runtime artifact upload failed for %s -> %s: %s",
                     artifact["sender_device_key_id_hex"][:8],
@@ -295,6 +299,9 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
         # When reconciliation itself writes the team DB, the next pass re-runs and
         # finds nothing left to deliver.
         session_info["team_db_revision"] = revision
+        # A failed upload needs another pass even if the team DB stays the same.
+        # Kept apart from the revision so that a retry does not wake the berth.
+        session_info["redistribution_retry_needed"] = upload_failed
     return revision_changed
 
 
@@ -799,6 +806,7 @@ def _register_session_peers(session_hex: str):
             "berth_id_hex": berth_id_hex,
             "team_db_path": team_db_path,
             "team_db_revision": None,
+            "redistribution_retry_needed": False,
             "linked_device_notification_revision": None,
             "linked_device_notification_retry_needed": False,
             "own_core_signal_etag": None,

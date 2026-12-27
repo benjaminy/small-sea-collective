@@ -5,8 +5,8 @@ from dataclasses import replace
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cuttlefish.group import (_advance_chain_key, _derive_message_key, ContextMismatch,
-                              GroupMessage, InvalidIteration, SenderHeaderMismatch, group_decrypt,
-                              group_encrypt)
+                              GroupMessage, InvalidIteration, MessageKeyUnavailable,
+                              SenderHeaderMismatch, group_decrypt, group_encrypt)
 from small_sea_note_to_self.db import device_local_db_path
 from small_sea_note_to_self.epoch_keys import (EPOCH_KEY_ID_BYTES, load_current_epoch_key,
                                                load_epoch_key)
@@ -50,6 +50,17 @@ class SenderKeyUnavailableExn(PublicationPendingExn):
         super().__init__(detail)
         self.sender_device_key_id = sender_device_key_id
         self.sender_chain_id = sender_chain_id
+
+
+class PublishedBeforeSenderKeyExn(PublicationPendingExn):
+    """The peer published this before the point where this device's sender key starts.
+
+    Reported only for bytes the expected publisher signed. Waiting does not
+    help by itself: this device needs the older key, or another copy of the
+    contents from someone who could read them.
+    """
+
+    error_code = "published_before_sender_key"
 
 
 class EpochKeyUnavailableExn(PublicationPendingExn):
@@ -390,6 +401,13 @@ def decrypt_group_payload(
             raise PublicationNotAuthenticExn("header_mismatch", str(exn)) from exn
         except ContextMismatch as exn:
             raise PublicationNotAuthenticExn("context_mismatch", str(exn)) from exn
+        except MessageKeyUnavailable as exn:
+            # Name the wrong publisher first: old work from someone else is not
+            # history this reader should go looking for.
+            _require_expected_publisher(
+                message.sender_device_key_id, expected_publisher, device_ownership
+            )
+            raise PublishedBeforeSenderKeyExn(str(exn)) from exn
         except InvalidTag as exn:
             raise PublicationNotAuthenticExn(
                 "ciphertext_invalid", "Publication ciphertext failed authenticated decryption"

@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
-from cod_sync.store import StoreTransportError
+from cod_sync.store import PublicationPendingError
 from fastapi.testclient import TestClient
 
 from small_sea_hub.backend import SmallSeaBackend
@@ -182,6 +182,27 @@ def put(env, token, path, data):
 
 
 # --- Own reads ---
+
+
+def test_app_upload_records_start_for_new_teammate_before_core(routed):
+    env = routed
+    token = open_session(env, "Alice", app_name="OtherApp")
+    db = device_local_db_path(env.root, env.alice)
+    sender = load_team_sender_key(db, env.team_id)
+
+    def start():
+        with sqlite3.connect(db) as conn:
+            return conn.execute(
+                "SELECT first_iteration FROM redistribution_start "
+                "WHERE sender_chain_id=? AND target_device_key_id=?",
+                (sender.chain_id, env.bob_sender.sender_device_key_id),
+            ).fetchone()
+
+    assert start() is None
+    assert put(env, token, OBJECT_PATH, b"first").status_code == 200
+    assert start() == (sender.iteration,)
+    assert put(env, token, OTHER_PATH, b"second").status_code == 200
+    assert start() == (sender.iteration,)
 
 
 def test_an_own_read_accepts_only_its_own_object(routed):
@@ -534,8 +555,9 @@ def test_a_newcomers_cod_sync_fetch_fails_on_a_link_published_before_it_joined(r
     bob_repo = Repo.init(bob_work / ".git").with_work_tree(bob_work)
     bob_store = PeerSmallSeaStore(bob_token, env.alice_teammate.hex(), async_hub_client(env.http))
     env.requested.clear()
-    with pytest.raises(StoreTransportError, match="No skipped key for iteration"):
+    with pytest.raises(PublicationPendingError) as refused:
         fetch_main(bob_repo, bob_store)
+    assert refused.value.reason == "published_before_sender_key"
 
     # The head and the newest bundle were published after the join and read
     # fine; the fetch stops at the archived pre-join link.

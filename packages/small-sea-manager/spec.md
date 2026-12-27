@@ -738,7 +738,8 @@ invitee's currently selected signed Core route beside it:
 { "envelope": "invitation_acceptance_courier",
   "admission_acceptance": "<the stored base acceptance token>",
   "route": { announcement_id, teammate_id, berth_id, protocol, url,
-             location, announced_at, signer_key_id, signature, read_url } | null }
+             location, announced_at, signer_key_id, signature, read_url } | null,
+  "prekey_bundle": { payload, signature } | null }
 ```
 
 The route is never part of the acceptance's signed fields. Admission is an
@@ -777,6 +778,12 @@ association would prove whether the invitee sent a route, and that would make
 route presence part of the acceptance protocol. For now, stripping and stale
 valid replay are surfaced denial-of-service risks; the stronger association and
 a repair path are follow-up work.
+
+The courier also carries the invitee device's signed prekey bundle, as optional and as separate from the acceptance as the route is.
+Teammates who take the inviter's Core get the bundle from it, so their devices can send the invitee their sender keys before they have read the invitee's own Core.
+The inviter stores it only if the admitted device signed it for this team, and only if completing the acceptance also finalizes the admission.
+If the admission still needs endorsements, `prekey_delivery` is `not_stored`, and teammates wait for the bundle in the invitee's own Core.
+A courier that strips the bundle causes the same wait.
 
 #### Complete invitation transcript (inviter side)
 
@@ -823,7 +830,8 @@ Route delivery is optional and never blocks admission: when preparation and impo
 After the inviter publishes the completed transcript, the new teammate publishes their own sender key via `redistribute_sender_key(...)`.
 When the new teammate imports the admission package, their device also publishes its signed prekey bundle in their Core.
 It does so even if Core integration delivered the admission events first; importing the package again changes nothing once both the events and the bundle are present.
-Without it, no teammate's device can send them a sender key, so they could read only the inviter's key from the invitation.
+It is the same prekey that the acceptance courier carried.
+Without either, no teammate's device can send them a sender key, so they could read only the inviter's key from the invitation.
 The general post-admission storage-configuration flow (B7) — a teammate adding storage later, or changing providers — is not implemented.
 Whether a peer accepts those publications or distributes future key material depends on that peer's admission and encryption policy.
 

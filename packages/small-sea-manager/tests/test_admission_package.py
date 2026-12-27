@@ -426,3 +426,33 @@ def test_import_after_core_integration_still_publishes_the_bundle(playground_dir
     after = _bob_state(root, bob_hex)
     assert provisioning.import_admission_package(root, bob_hex, "ProjectX", raw) is False
     assert _bob_state(root, bob_hex) == after
+
+
+@pytest.mark.parametrize("preset, role", [("steward", "read-write"), ("contributor", "read-only")])
+def test_earlier_invitee_can_activate_app_after_later_admission(playground_dir, preset, role):
+    root = pathlib.Path(playground_dir)
+    alice, bob, _, package = _steward_package(root)
+    provisioning.import_admission_package(root, bob, "ProjectX", package)
+    carol = provisioning.create_new_participant(root, "Carol")
+    acceptance = _admit(root, alice, carol, root / "alice-cloud", label="Carol",
+                        mode_plan=provisioning.mode_plan_for_preset(preset))
+    teammate = bytes.fromhex(acceptance["author_teammate_id"])
+    source = provisioning._team_db_path(root, alice, "ProjectX").parent
+    db = provisioning._team_db_path(root, bob, "ProjectX")
+    subprocess.run(["git", "-C", str(db.parent), "fetch", "--no-tags", str(source), "HEAD"], check=True)
+
+    def integrate():
+        return provisioning.integrate_core_events(root, bob, "ProjectX", "FETCH_HEAD")["outcome"]
+
+    assert integrate() == "integrated"
+    assert integrate() == "no_change"
+    # Repair a copy that integrated the events before it knew to project roles.
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("DELETE FROM berth_role WHERE teammate_id=?", (teammate,)).rowcount == 1
+    assert integrate() == "integrated"
+    provisioning.activate_app_for_team(root, bob, "ProjectX", "Garden")
+    with sqlite3.connect(db) as conn:
+        assert dict(conn.execute(
+            "SELECT a.name, r.role FROM berth_role r JOIN team_app_berth b ON b.id=r.berth_id "
+            "JOIN app a ON a.id=b.app_id WHERE r.teammate_id=?", (teammate,)
+        )) == {"SmallSeaCollectiveCore": role, "Garden": role}

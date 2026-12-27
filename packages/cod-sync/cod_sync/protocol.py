@@ -29,6 +29,7 @@ What a publication may move
 
 import logging
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set
@@ -51,7 +52,7 @@ from cod_sync.repo import (
     RefDivergedError,
     RefImmutableConflictError,
 )
-from cod_sync.store import CasConflictError, ObjectNotFoundError, StoreError
+from cod_sync.store import CasConflictError, ObjectNotFoundError, PublicationPendingError, StoreError
 
 logger = logging.getLogger("cod_sync")
 
@@ -113,6 +114,16 @@ def outstanding_parked_heads(repo: Repo) -> List[tuple]:
             continue
         maximal.append((ref_name, sha))
     return maximal
+
+
+@contextmanager
+def _naming_missing_commit(head: Optional[str]):
+    """Record which commit was wanted if this device cannot open what carries it."""
+    try:
+        yield
+    except PublicationPendingError as exc:
+        exc.missing_commit = head
+        raise
 
 
 def _comparable(etag: Optional[str]) -> bool:
@@ -872,8 +883,16 @@ class CodSync:
         Returns the entries still needing import, oldest first, along with how
         many links were read and how many bundles were downloaded. Every bundle
         is downloaded once, to its own path.
+
+        If this device cannot open a link or bundle yet, the
+        `PublicationPendingError` names the commit it would have supplied.
         """
-        entry = await self._download_and_check(latest, work)
+        try:
+            entry = await self._download_and_check(latest, work)
+        except PublicationPendingError as exc:
+            exc.unreadable_latest_head = latest.head
+            exc.missing_commit = None if await self.repo.has_commit(latest.head) else latest.head
+            raise
         links_read = 1
         downloads = 1
 
@@ -896,7 +915,8 @@ class CodSync:
                 )
             visited.add(previous_uid)
             try:
-                previous_bytes = await self.store.get_link(previous_uid)
+                with _naming_missing_commit(current.previous.head):
+                    previous_bytes = await self.store.get_link(previous_uid)
             except ObjectNotFoundError as exc:
                 raise ChainError(
                     "the chain names a predecessor the store does not hold",
@@ -905,7 +925,8 @@ class CodSync:
             previous = decode_link(previous_bytes)
             links_read += 1
             self._require_predecessor_consistent(current, previous)
-            pending.append(await self._download_and_check(previous, work))
+            with _naming_missing_commit(previous.head):
+                pending.append(await self._download_and_check(previous, work))
             downloads += 1
             current = previous
 

@@ -48,7 +48,7 @@ import anyio  # noqa: E402
 import boto3  # noqa: E402
 import pytest  # noqa: E402
 from botocore.awsrequest import AWSResponse  # noqa: E402
-from botocore.exceptions import BotoCoreError  # noqa: E402
+from botocore.exceptions import BotoCoreError, EndpointConnectionError  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 
@@ -68,7 +68,7 @@ from forge_restore_experiment import (  # noqa: E402
 )
 from small_sea_client.client import SmallSeaSession  # noqa: E402
 from small_sea_hub.backend import SmallSeaBackend  # noqa: E402
-from small_sea_manager.manager import CoreFetchRemoteError, TeamManager  # noqa: E402
+from small_sea_manager.manager import TeamManager  # noqa: E402
 from test_support import (  # noqa: E402
     accept_and_export, acceptance_record_from_courier, async_hub_client, minio_server_gen,
 )
@@ -290,6 +290,7 @@ class Traffic:
         self.calls = []  # hub and storage are the names of their owners; size is None if a read failed
         self.replay = {}  # (storage, key): bytes to answer with, in place of what that server holds
         self.replayed = 0
+        self.down = set()  # owners whose servers cannot be reached for reads, as a simulation
         real_client = boto3.client
 
         def client(*args, **kwargs):
@@ -316,6 +317,8 @@ class Traffic:
                     self.calls[-1].size = parsed["ContentLength"]
 
             def replay(request, **_):
+                if storage in self.down:
+                    raise EndpointConnectionError(endpoint_url=request.url)
                 body = self.replay.get((storage, self.calls[-1].key))
                 if body is None:
                     return None
@@ -396,84 +399,112 @@ class Person(capstone._Device):
         self.forge = forge
 
 
-def set_up_team(root, monkeypatch, stack, traffic):
-    print("\nThree homes, one team")
-    for name in ("carol", "alice", "bob"):
-        traffic.people.append(Person(name, root, monkeypatch, stack.enter_context(contextlib.ExitStack())))
-    carol, alice, bob = traffic.people
-
+def start_team(root, monkeypatch, stack, traffic, names=("carol", "alice", "bob")):
+    """Give each person a home, a Hub and a storage server, and let Carol create the team."""
+    print(f"\n{len(names)} homes, one team")
+    for name in names:
+        add_person(name, root, monkeypatch, stack, traffic)
+    carol = traffic.people[0]
     harness("Carol's Manager creates the team and turns the forge on for it")
     carol.teammate_id = carol.manager.create_team(TEAM)["teammate_id_hex"]
     carol.manager.activate_app_for_team(TEAM, APP)
     carol.ready_route()
     carol.ready_route(app_name=APP)
     carol.push_core()
+    return traffic.people
 
-    for person in (alice, bob):
-        harness(f"Carol invites {person.name.capitalize()}; three messages pass between them by hand")
-        invitation = carol.manager.create_invitation(TEAM, invitee_label=person.name.capitalize())
-        carol.push_core()
-        acceptance = accept_and_export(person.manager, invitation)
-        person.teammate_id = acceptance_record_from_courier(acceptance)["author_teammate_id"]
-        report = carol.manager.complete_invitation_acceptance(TEAM, acceptance)
-        assert report["admission"] == "finalized" and report["route_delivery"] == "imported", report
-        assert person.manager.import_admission_package(TEAM, report["admission_package"])
+
+def add_person(name, root, monkeypatch, stack, traffic):
+    person = Person(name, root, monkeypatch, stack.enter_context(contextlib.ExitStack()))
+    traffic.people.append(person)
+    return person
+
+
+def invite(carol, person, *, export=accept_and_export, receive=TeamManager.complete_invitation_acceptance):
+    """Admit one person. export and receive handle the acceptance at its two ends."""
+    harness(f"Carol invites {person.name.capitalize()}; three messages pass between them by hand")
+    invitation = carol.manager.create_invitation(TEAM, invitee_label=person.name.capitalize())
     carol.push_core()
+    acceptance = export(person.manager, invitation)
+    person.teammate_id = acceptance_record_from_courier(acceptance)["author_teammate_id"]
+    report = receive(carol.manager, TEAM, acceptance)
+    assert report["admission"] == "finalized" and report["route_delivery"] == "imported", report
+    assert person.manager.import_admission_package(TEAM, report["admission_package"])
 
-    harness("Alice's and Bob's Managers take Carol's Core, where each learns of the other")
-    for person in (alice, bob):
+
+def join_up(root, traffic):
+    """Everyone takes Carol's Core, and those who are new set up their forge."""
+    carol, *others = traffic.people
+    carol.push_core()
+    names = " and ".join(f"{person.name.capitalize()}'s" for person in others)
+    harness(f"{names} Manager{'s take' if len(others) > 1 else ' takes'} Carol's Core")
+    for person in others:
         person.take_core_from(carol)
 
     devices = {person.device_key_id(): person.name for person in traffic.people}
     for person in traffic.people:
         person.devices = devices
 
-    harness("Alice's and Bob's Managers set up forge storage")
-    for person in (alice, bob):
-        person.ready_route(app_name=APP)
-    for person in traffic.people:
+    new = [person for person in traffic.people if not hasattr(person, "forge")]
+    for person in new:
+        if person is not carol:
+            harness(f"{person.name.capitalize()}'s Manager sets up forge storage")
+            person.ready_route(app_name=APP)
+    for person in new:
         person.open_forge(root / person.name / "forge")
 
-    # A sender key opens only what is published after it was handed over, so
-    # each Hub sends its key before its owner publishes Core or forge data.
-    # Sending one takes the recipient's prekey, which is in the recipient's own
-    # Core. Alice cannot read Bob's Core until she has his key, so the prekeys
-    # have to come through Carol, who can read both.
-    harness("Alice's and Bob's Hubs send Carol their sender keys, then their Managers publish Core")
-    for person in (alice, bob):
+
+def publish_first_core(people):
+    # Each Hub sends its key before its owner publishes Core or forge data.
+    # Sending one takes the recipient's prekey, which came with their acceptance
+    # and which Carol's Core passed on.
+    names = " and ".join(f"{person.name.capitalize()}'s" for person in people)
+    harness(f"{names} Hubs send their sender keys to everyone whose prekey they have, then their Managers publish Core")
+    for person in people:
         person.watcher_pass()
         person.push_core()
-    for person, other in ((alice, bob), (bob, alice)):
-        assert other.name not in person.sender_key_owners(), "Alice and Bob need no relay after all"
+
+
+def admit_team(root, monkeypatch, stack, traffic):
+    """Create the team, up to where Alice and Bob have each published Core once and Carol has read neither."""
+    carol, alice, bob = start_team(root, monkeypatch, stack, traffic)
+    for person in (alice, bob):
+        invite(carol, person)
+    join_up(root, traffic)
+    publish_first_core((alice, bob))
+    return carol, alice, bob
+
+
+def relay_through_carol(carol, alice, bob):
+    """Carol passes on both Cores, and then Alice and Bob exchange sender keys."""
     harness("Carol's Hub collects the keys; her Manager takes both Cores and publishes the combined one")
     carol.watcher_pass()
     for person in (alice, bob):
         carol.take_core_from(person)
     carol.push_core()
-    harness("Alice's and Bob's Managers take Carol's Core again, which now carries each other's prekeys")
+    harness("Alice's and Bob's Managers take Carol's Core again, which now carries both of theirs")
     for person in (alice, bob):
         person.take_core_from(carol)
     harness("Alice's and Bob's Hubs send each other sender keys and collect them")
     for _ in range(2):
         for person in (alice, bob):
             person.watcher_pass()
-    for person in traffic.people:
+    for person in (carol, alice, bob):
         check(f"{person.name.capitalize()}'s device holds everyone's sender key",
               person.sender_key_owners() == {"alice", "bob", "carol"})
 
-    # The link each published for Carol was sealed before the other had a key,
-    # and a reader who has none of a Core chain must read all of it. So this stays
-    # broken, and what Alice and Bob know of each other's Core is what Carol passed on.
+
+def set_up_team(root, monkeypatch, stack, traffic):
+    carol, alice, bob = admit_team(root, monkeypatch, stack, traffic)
+    relay_through_carol(carol, alice, bob)
+
     for person in (alice, bob):
         person.push_core()
     for person, other in ((alice, bob), (bob, alice)):
-        try:
-            person.take_core_from(other)
-            refusal = None
-        except CoreFetchRemoteError as exc:
-            refusal = str(exc)
-        check(f"known gap: {person.name.capitalize()} cannot read {other.name.capitalize()}'s Core directly, even now",
-              refusal and "No skipped key" in refusal)
+        person.take_core_from(other)
+        heads = [h.head_sha for h in person.manager.list_core_source_heads(TEAM) if h.teammate_id == other.teammate_id]
+        check(f"{person.name.capitalize()} reads {other.name.capitalize()}'s Core directly, up to its latest head",
+              heads == [other.manager._last_published_head(TEAM)])
     return carol, alice, bob
 
 
@@ -709,12 +740,17 @@ def split_copies(root, traffic, carol, alice, bob):
               str(refusal.value) == f"{a}/{kind}/false.json was not signed by its owner")
 
 
+def switch_off(root, person):
+    """Put a person's computer out of reach. Its Hub runs in process, so nothing calls it again."""
+    person.http = person.forge = person.manager = None
+    (root / person.name).rename(root / f"{person.name}-is-away")
+
+
 def pull_the_plug(root, carol, alice, bob):
     print("\nAlice's storage is gone, and both writers' computers are out of reach")
     alice.storage.close()
     for person in (alice, bob):
-        person.http = person.forge = person.manager = None
-        (root / person.name).rename(root / f"{person.name}-is-away")
+        switch_off(root, person)
     (root / "carol" / "forge").rename(root / "carols-old-forge")
     carol.open_forge(root / "carol" / "forge")
     check("Carol's new forge starts with nothing", not carol.forge.root.exists())

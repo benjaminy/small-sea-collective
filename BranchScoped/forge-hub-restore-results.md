@@ -136,7 +136,7 @@ That first piece was encrypted before the other had a key, and the rest of the c
 Both reads fail with `No skipped key for iteration 1`.
 The forge still works, because storage locations and signing permissions also reach them through Carol's Core.
 We expect that a later change to Bob's Core, such as a new storage location, would reach Alice only after Carol passes it on.
-The [next experiment](forge-independent-peers.md) tests whether Alice and Bob can still exchange new work and learn about a new app without her.
+The [next experiment](forge-independent-peers-results.md) confirmed that new Core changes do not get through without her, though new forge work does.
 
 ## What it costs
 

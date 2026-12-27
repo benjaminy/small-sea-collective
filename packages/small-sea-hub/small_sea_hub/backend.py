@@ -65,7 +65,7 @@ from small_sea_note_to_self.bootstrap_status import (
 )
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
 from small_sea_note_to_self.db import attached_note_to_self_connection, device_local_db_path
-from small_sea_manager.provisioning import ensure_signing_is_set_up, list_teammates
+from small_sea_manager.provisioning import ensure_signing_is_set_up, list_teammates, save_distribution_starts
 from cod_sync.work_context import (
     FRAMEWORK_PURPOSES, WorkContextError, context_from_commit_bytes, purpose_app,
 )
@@ -1900,6 +1900,8 @@ class SmallSeaBackend:
                 publication_context(ss_session.team_id, ss_session.berth_id, path),
             )
         elif ss_session.mode == "encrypted":
+            # Any app can publish before Core or the first watcher pass.
+            save_distribution_starts(self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
             next_sender_key, data = prepare_encrypted_upload(
                 ss_session,
                 data,

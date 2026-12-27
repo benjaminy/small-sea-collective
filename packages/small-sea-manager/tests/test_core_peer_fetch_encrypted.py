@@ -35,7 +35,6 @@ from fastapi.testclient import TestClient
 from small_sea_hub.server import _register_session_peers, _watcher_pass
 from small_sea_hub.server import app as hub_app
 from small_sea_manager.manager import (
-    CoreFetchRemoteError,
     PeerSenderKeyUnavailableError,
     TeamManager,
     core_peer_latest_ref,
@@ -233,7 +232,6 @@ def test_admission_import_alone_does_not_let_the_inviter_read_the_invitee(teams)
     The artifact is only returned to the caller here.
     Delivering it to Alice runs in the Hub's runtime watch, which this probe
     does not start, so Alice never receives Bob's sender key.
-    Whether delivery would then make the read work is not tested.
     """
     root, alice, bob = teams["root"], teams["alice"], teams["bob"]
     assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
@@ -252,19 +250,13 @@ def test_admission_import_alone_does_not_let_the_inviter_read_the_invitee(teams)
         anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
 
 
-def test_delivered_sender_key_cannot_read_a_link_published_before_it(teams):
-    """Delivering Bob's sender key still leaves Alice unable to read his chain (#228, #280, task 100).
+@pytest.mark.parametrize("prekey_known", [True, False])
+def test_a_sender_key_prepared_after_publication_still_covers_it(teams, monkeypatch, prekey_known):
+    """Bob publishes Core before his Hub prepares his sender key for Alice, and she can still read it.
 
-    Continues task 99's probe.
-    Bob's redistribution artifact is handed to Alice's Provisioning directly,
-    the same call the Hub's runtime inbox makes on receipt; the Hub delivery
-    path itself is not exercised.
-    Alice now holds Bob's sender key, but at the chain position Bob had reached
-    when he distributed it.
-    Bob's `latest-link.yaml` was encrypted one step earlier, and a chain key
-    cannot be wound backward, so the fetch fails.
-    This is #280's pre-join problem seen from the inviter's side.
-    Not tested: whether a link Bob publishes after the delivery is readable.
+    The Hub saves where her distribution must start, even if Bob has yet to
+    learn her prekey. Bob's artifact is handed to Alice's Provisioning directly,
+    the same call the Hub's runtime inbox makes on receipt.
     """
     root, alice, bob = teams["root"], teams["alice"], teams["bob"]
     assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
@@ -274,16 +266,20 @@ def test_delivered_sender_key_cannot_read_a_link_published_before_it(teams):
         ids = [row[0].hex() for row in conn.execute("SELECT id FROM teammate")]
     (bob_id,) = [i for i in ids if i != teams["alice_teammate_id"]]
 
-    anyio.run(bob.push_team, _ALICE_TEAM)
-    report = bob.reconcile_runtime_state(_ALICE_TEAM)
-    (artifact,) = report["redistribution_artifacts"]
+    with monkeypatch.context() as patch:
+        if not prekey_known:
+            patch.setattr(Provisioning, "_load_device_prekey_bundle", lambda *args, **kwargs: None)
+        anyio.run(bob.push_team, _ALICE_TEAM)
+        if not prekey_known:
+            assert bob.reconcile_runtime_state(_ALICE_TEAM)["redistribution_artifacts"] == []
+    (artifact,) = bob.reconcile_runtime_state(_ALICE_TEAM)["redistribution_artifacts"]
 
     Provisioning.receive_sender_key_distribution(
         root, teams["alice_hex"], _ALICE_TEAM, artifact["distribution_payload"],
         expected_teammate_id=bytes.fromhex(bob_id),
     )
-    with pytest.raises(CoreFetchRemoteError, match="No skipped key for iteration"):
-        anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
+    fetched = anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
+    assert fetched.observed_head_sha == _team_repo(root, teams["bob_hex"], _ALICE_TEAM).head()
 
 
 def _bob_sender_keys_held_by_alice(teams):
@@ -302,14 +298,14 @@ def _bob_sender_keys_held_by_alice(teams):
 def test_the_hub_watcher_delivers_the_invitees_sender_key_to_the_inviter(teams):
     """The Hub's runtime watch carries Bob's sender key to Alice (#235).
 
-    Task 100 handed Bob's redistribution artifact to Alice's Provisioning by
+    The test above handed Bob's redistribution artifact to Alice's Provisioning by
     hand. Here nobody touches the artifact: Bob's Hub session reconciles and
     uploads it to Bob's storage, and Alice's session finds it when Bob's peer
     signal changes.
     The test calls the watcher pass directly instead of running the Hub's
     background loop, and both sessions share one Hub backend, as the rest of
     this file does.
-    Not tested: whether Alice can then read Bob's chain (task 100 says not yet).
+    Not tested here: whether Alice can then read Bob's chain; the test above covers that.
     """
     bob = teams["bob"]
     assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True

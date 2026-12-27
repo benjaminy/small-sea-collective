@@ -104,6 +104,14 @@ class InvalidIteration(ValueError):
     """The message iteration cannot be represented in the authenticated header."""
 
 
+class MessageKeyUnavailable(ValueError):
+    """An authentic message precedes the record's chain step, and its key was not kept.
+
+    A chain key derives only later message keys, so nothing in the record can
+    open this message.
+    """
+
+
 # --- Data types ---
 
 
@@ -277,7 +285,7 @@ def group_decrypt(
     SenderHeaderMismatch when the authenticated header disagrees with the
     record, ContextMismatch when the object context is not the expected one,
     InvalidIteration when the iteration is outside the header's range, and
-    ValueError if the message key cannot be derived.
+    MessageKeyUnavailable when the message is older than the keys the record holds.
     """
     if not isinstance(message.iteration, int) or not 0 <= message.iteration <= _MAX_ITERATION:
         raise InvalidIteration(f"Invalid iteration: {message.iteration!r}")
@@ -313,7 +321,7 @@ def group_decrypt(
         # Out-of-order: look up previously skipped key
         message_key = sender_key.skipped_message_keys.get(target_iteration)
         if message_key is None:
-            raise ValueError(
+            raise MessageKeyUnavailable(
                 f"No skipped key for iteration {target_iteration} "
                 f"(current iteration: {sender_key.iteration})"
             )

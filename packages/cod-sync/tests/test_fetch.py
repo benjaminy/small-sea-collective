@@ -32,7 +32,7 @@ from cod_sync.protocol import (
     NoPublishedHeadError,
     PinIntegrationRequiredError,
 )
-from cod_sync.store import LocalFolderStore
+from cod_sync.store import LocalFolderStore, PublicationPendingError
 
 pytestmark = pytest.mark.anyio
 
@@ -529,3 +529,83 @@ async def test_a_replayed_older_latest_link_is_refused_or_flagged(scratch_dir):
 
     with pytest.raises(ChainError):
         await make_cod_sync(bob, store_at(publication)).fetch(pin_to_ref=PIN)
+
+
+# ----------------------------------------------- work this device can't open #
+
+
+class UnreadableStore(CountingStore):
+    """Refuses one link or bundle, as the Hub does when this device lacks its key."""
+
+    def __init__(self, inner, unreadable):
+        super().__init__(inner)
+        self.unreadable = unreadable
+
+    def _check(self, uid):
+        if uid == self.unreadable:
+            raise PublicationPendingError("published_before_sender_key", "too old")
+
+    async def get_latest_link(self):
+        self._check("latest")
+        return await super().get_latest_link()
+
+    async def get_link(self, link_uid):
+        self._check(link_uid)
+        return await super().get_link(link_uid)
+
+    async def download_bundle(self, bundle_uid, local_path):
+        self._check(bundle_uid)
+        return await super().download_bundle(bundle_uid, local_path)
+
+
+@pytest.mark.parametrize("unreadable,missing", [
+    ("latest", None),
+    ("latest bundle", 3),
+    ("older link", 1),
+    ("older bundle", 1),
+])
+async def test_a_fetch_that_cannot_open_older_work_names_the_missing_commit(scratch_dir, unreadable, missing):
+    scratch = pathlib.Path(scratch_dir)
+    alice, publication, heads = await build_chain(scratch, 4)
+    store = store_at(publication)
+    newest = decode_link((await store.get_latest_link())[0])
+    third = decode_link(await store.get_link(newest.previous.link_id))
+    second = decode_link(await store.get_link(third.previous.link_id))
+    uid = {"latest": "latest", "latest bundle": newest.bundle_id,
+           "older link": second.link_id, "older bundle": second.bundle_id}[unreadable]
+
+    bob = reader(scratch)
+    with pytest.raises(PublicationPendingError) as stopped:
+        await make_cod_sync(bob, UnreadableStore(store, uid)).fetch(pin_to_ref=PIN)
+    assert stopped.value.reason == "published_before_sender_key"
+    assert stopped.value.missing_commit == (None if missing is None else heads[missing])
+    assert all_refs(bob) == {}
+
+    if missing is not None:
+        # A verified copy supplies the history. Only the publisher can supply its latest bundle.
+        copy = make_store(scratch / "copy")
+        alice._run(["update-ref", MAIN_REF, heads[missing]])
+        await make_cod_sync(alice, copy).publish()
+        keeper = "refs/keepers/carol/alice"
+        await make_cod_sync(bob, copy).fetch(pin_to_ref=keeper)
+        if unreadable == "latest bundle":
+            assert stopped.value.unreadable_latest_head == heads[-1]
+            with pytest.raises(PublicationPendingError) as retry:
+                await make_cod_sync(bob, UnreadableStore(store, uid)).fetch(pin_to_ref=PIN)
+            assert retry.value.unreadable_latest_head == heads[-1]
+            assert retry.value.missing_commit is None
+            assert all_refs(bob) == {keeper: heads[-1]}
+            commit_file(alice, "next.txt", "next")
+            heads.append((await make_cod_sync(alice, store).publish()).observed_head)
+        result = await make_cod_sync(bob, UnreadableStore(store, uid)).fetch(pin_to_ref=PIN)
+        assert result.pinned_head == heads[-1]
+
+
+async def test_no_commit_is_missing_when_the_reader_already_holds_the_latest(scratch_dir):
+    scratch = pathlib.Path(scratch_dir)
+    alice, publication, _heads = await build_chain(scratch, 1)
+    store = store_at(publication)
+    latest = decode_link((await store.get_latest_link())[0])
+    with pytest.raises(PublicationPendingError) as stopped:
+        await make_cod_sync(alice, UnreadableStore(store, latest.bundle_id)).fetch()
+    assert stopped.value.missing_commit is None

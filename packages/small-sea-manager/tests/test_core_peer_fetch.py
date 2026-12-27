@@ -355,6 +355,7 @@ def test_a_teammate_that_has_not_published_is_its_own_failure(env):
     [
         (StorePeerStorageUnknownError("no route"), PeerStorageUnknownError),
         (StorePeerSenderKeyUnavailableError("no key"), PeerSenderKeyUnavailableError),
+        (StorePublicationPendingError("published_before_sender_key", "too old"), CorePublicationPendingError),
         (StorePublicationPendingError("device_ownership_unavailable", "no owner"), CorePublicationPendingError),
         (StorePublicationPendingError("device_ownership_ambiguous", "two owners"), CorePublicationPendingError),
         (StorePublicationPendingError("ownership_projection_absent", "no projection"), CorePublicationPendingError),
@@ -363,6 +364,8 @@ def test_a_teammate_that_has_not_published_is_its_own_failure(env):
     ],
 )
 def test_store_failures_keep_their_distinctions(env, monkeypatch, store_failure, expected):
+    store_failure.missing_commit = "c0" * 20
+    store_failure.unreadable_latest_head = "c0" * 20
     _FailingPeerStore.failure = store_failure
     monkeypatch.setattr(manager_module, "AsyncPeerSmallSeaStore", _FailingPeerStore)
 
@@ -373,6 +376,8 @@ def test_store_failures_keep_their_distinctions(env, monkeypatch, store_failure,
         store_failure, StorePeerSenderKeyUnavailableError
     ):
         assert excinfo.value.reason == store_failure.reason
+        assert excinfo.value.missing_commit == "c0" * 20
+        assert excinfo.value.unreadable_latest_head == "c0" * 20
     assert _alice_repo(env).resolve_ref(core_peer_latest_ref(_BOB)) is None
 
 

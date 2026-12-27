@@ -211,6 +211,7 @@ class TransitionalView:
     identifier: bytes
     trusted_keys: dict          # teammate_id -> frozenset of team-device public keys
     standing: dict              # (teammate_id, berth_id) -> Standing
+    initial_modes: dict        # unambiguous signed modes for missing local roles
     delegations: tuple          # accepted WorkhorseDelegation records
     effective_removals: tuple   # event ids
     disputed_removals: tuple    # event ids
@@ -456,6 +457,13 @@ def _build_view(*, team_id, anchor_public_key, certs, mode_changes, delegations,
         identifier=VIEW_VERSION + b":" + h.digest(),
         trusted_keys={t: frozenset(k) for t, k in trusted.items()},
         standing=standing,
+        initial_modes={
+            (r.teammate_id, r.berth_id): r.mode
+            for r in used_modes
+            if r.teammate_id in trusted and r.teammate_id not in paused
+            and standing.get((r.author_teammate_id, r.berth_id)) is Standing.HELD
+            and standing.get((r.teammate_id, r.berth_id)) is not Standing.AMBIGUOUS
+        },
         delegations=tuple(sorted(accepted, key=lambda d: d.record_id)),
         effective_removals=tuple(sorted({r.event_id for r in candidates})),
         disputed_removals=tuple(sorted({r.event_id for r in disputed})),

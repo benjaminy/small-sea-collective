@@ -9,6 +9,7 @@ import cuttlefish.group as group_module
 from cuttlefish.group import (
     ContextMismatch,
     GroupMessage,
+    MessageKeyUnavailable,
     SenderHeaderMismatch,
     create_sender_key,
     group_decrypt,
@@ -179,7 +180,7 @@ def test_duplicate_message_replay():
     assert pt == b"msg-0"
 
     # Replay msg0 — skipped key was consumed, should fail
-    with pytest.raises(ValueError, match="No skipped key"):
+    with pytest.raises(MessageKeyUnavailable):
         group_decrypt(msg0, bob_has_alice, CONTEXT)
 
 

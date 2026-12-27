@@ -21,6 +21,7 @@ from small_sea_hub.crypto import (
     DeviceOwnershipUnavailableExn,
     OwnershipProjectionAbsentExn,
     PublicationNotAuthenticExn,
+    PublishedBeforeSenderKeyExn,
     SenderKeyUnavailableExn,
     UnexpectedPublisherExn,
     commit_encrypted_upload,
@@ -353,8 +354,18 @@ def test_newcomer_cannot_read_a_message_published_before_it_joined(reader):
     _hand_current_key_to_newcomer(env, "alice_d")
     after_join = publish(env, "alice_d", b"published after join")
 
-    with pytest.raises(ValueError, match="No skipped key for iteration 0"):
+    held = receiver_state(env)
+    with pytest.raises(PublishedBeforeSenderKeyExn):
         accept(env, before_join)
+
+    # Only the expected publisher's own bytes are called old: forged bytes and
+    # another teammate's work keep their own refusals.
+    with pytest.raises(PublicationNotAuthenticExn) as forged:
+        accept(env, _with_extra_ciphertext(before_join))
+    assert forged.value.reason == "invalid_signature"
+    with pytest.raises(UnexpectedPublisherExn):
+        accept(env, before_join, publisher=b"another-teammate")
+    assert receiver_state(env) == held
 
     assert accept(env, after_join) == b"published after join"
 

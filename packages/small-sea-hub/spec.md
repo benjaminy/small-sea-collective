@@ -539,6 +539,14 @@ Signature and header verification precede all iteration-driven key derivation, i
 The envelope carries `"format": "small-sea/group-publication/1"`.
 Any other value is refused; there is no fallback to an older unbound envelope.
 
+### Publishing before sender keys reach teammates
+
+Before encrypting a team object, the Hub records the earliest sender-chain position to cover for each current recipient device that the Manager recognizes.
+This applies even when an app publishes before Core or the first watcher pass.
+It lets a later distribution include retained message keys from that position.
+The upload can proceed before recipients collect their distributions.
+A recipient still needs a distribution to read the upload, and a device that joins later may need another copy of the history.
+
 ### Expected publisher
 
 Object coordinates and device ownership are separate facts.
@@ -567,6 +575,7 @@ Missing evidence and refused publications stay distinguishable, and neither may 
 | Outcome | HTTP | `error` |
 |---|---|---|
 | No sender key for the named device and chain yet | 409 | `sender_key_unavailable`, with `sender_device_key_id` and `sender_chain_id` from the unauthenticated sender header |
+| The expected publisher signed the bytes before the point where this device's sender key starts | 409 | `published_before_sender_key` |
 | No ownership projection for this session at all | 409 | `ownership_projection_absent` |
 | Projection present, no accepted row for the device | 409 | `device_ownership_unavailable` |
 | Device associated with more than one teammate | 409 | `device_ownership_ambiguous` |
@@ -575,9 +584,15 @@ Missing evidence and refused publications stay distinguishable, and neither may 
 | Provider-confirmed absence | 404 | — |
 
 An iteration outside the unsigned 64-bit header range is rejected with reason `invalid_iteration`.
-Cod Sync's Hub stores preserve prerequisite codes in `PublicationPendingError.reason`; Manager's peer Core fetch preserves ownership prerequisite codes in `CorePublicationPendingError.reason` and keeps its distinct missing-sender-key error.
+Cod Sync's Hub stores preserve prerequisite codes in `PublicationPendingError.reason`; Manager's peer Core fetch preserves them in `CorePublicationPendingError.reason` and keeps its distinct missing-sender-key error.
 
 The 409 outcomes are prerequisites, not verdicts.
+Waiting alone does not resolve `published_before_sender_key`: the reader needs the older key, or a copy of the contents from a teammate who could read them.
+When a fetch stops on any of these outcomes, the error's `missing_commit` names the commit to look for, if a link that the reader could open names it.
+It is the publisher’s claim, so a reader still verifies whatever copy it finds.
+If the latest link opens but its bundle does not, `unreadable_latest_head` names the advertised head even when the reader already has that commit.
+A verified keeper copy lets the reader open the history under the keeper’s ref.
+Cod Sync still requires a readable and verified publication to advance the publisher’s ref.
 Ownership outcomes are reported only for bytes whose signature, header, and context already verify; altered bytes are refused with 502 even when ownership evidence is also missing.
 A missing sender key is reported before any check, since nothing can be verified without it.
 A new invitee's own read waits this way until its accepted ownership row reaches its Core snapshot; reads from an already recognized teammate continue meanwhile.

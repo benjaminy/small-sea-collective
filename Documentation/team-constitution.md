@@ -228,7 +228,10 @@ Its format is `v0` and deliberately not frozen: research data may be discarded w
 
 Not yet built: size limits, genesis and origin rules, requesting missing parents from teammates, active-tip parking, and retention.
 The current integration assumes every copy of Core keeps every event; that is stronger than this document requires, and retention rules may relax it.
-Other Core data (app registrations, berth roles, settings) is still unsigned and not integrated; what it must agree on is open (#226).
+When integration reveals a later admission, the Manager fills missing roles for locally known berths from signed modes that its anchored view finds unambiguous.
+It keeps existing roles and skips disputed grants.
+It never copies the sender’s unsigned role table.
+App registrations and settings still do not travel through integration (#226).
 Admission records (proposals, endorsements, the inviter-published `finalization`) are not events yet, and several of them still look up signer standing through mutable membership tables.
 Those are current application-policy choices, not settled core protocol rules.
 

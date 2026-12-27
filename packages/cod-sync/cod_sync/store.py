@@ -136,10 +136,18 @@ class PeerStorageUnknownError(StoreError):
 
 
 class PublicationPendingError(StoreError):
-    """Local evidence is missing or ambiguous; `reason` identifies what to resolve."""
+    """Local evidence is missing or ambiguous; `reason` identifies what to resolve.
+
+    `missing_commit` names absent history a keeper may have. If the latest
+    bundle itself cannot be opened, `unreadable_latest_head` names the commit
+    its link advertised, even if already local. A copy can supply that history
+    but cannot validate the publisher's bundle. Both IDs are hints only.
+    """
 
     def __init__(self, reason: str, detail: str):
         self.reason = reason
+        self.missing_commit: Optional[str] = None
+        self.unreadable_latest_head: Optional[str] = None
         super().__init__(detail)
 
 
@@ -467,6 +475,9 @@ class _HubStore:
                 body.get("sender_chain_id"),
             )
         if resp.status_code == 409 and error_code in _OWNERSHIP_PREREQUISITES:
+            return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
+        if resp.status_code == 409 and error_code == "published_before_sender_key":
+            # This device's key for the peer starts after these bytes were published.
             return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
         if resp.status_code == 409 and error_code == "epoch_key_unavailable":
             # This device lacks the NoteToSelf key, so it can neither write nor read (#270).

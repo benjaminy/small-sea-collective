@@ -498,6 +498,7 @@ def _run_full_invitation_flow(playground_dir, minio_server_gen, *, link_invitee_
     assert completion == {
         "route_delivery": "imported",
         "route_reason": None,
+        "prekey_delivery": "imported",
         "admission": "finalized",
     }
 

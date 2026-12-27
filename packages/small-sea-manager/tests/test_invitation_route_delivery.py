@@ -701,6 +701,7 @@ def test_sidecar_delivers_the_route_and_finalizes_admission(playground_dir):
     assert result == {
         "route_delivery": "imported",
         "route_reason": None,
+        "prekey_delivery": "imported",
         "admission": "finalized",
     }
 
@@ -801,6 +802,7 @@ def test_a_signed_non_utf8_sidecar_never_costs_admission(playground_dir):
     assert result == {
         "route_delivery": "invalid",
         "route_reason": "malformed",
+        "prekey_delivery": "imported",
         "admission": "finalized",
     }
     assert _alice_route_rows(root, alice_hex, bob_teammate_id.hex()) == []
@@ -959,6 +961,7 @@ def test_a_route_less_acceptance_still_completes(playground_dir):
     assert result == {
         "route_delivery": "missing",
         "route_reason": "absent",
+        "prekey_delivery": "missing",
         "admission": "finalized",
     }
 
@@ -1272,3 +1275,84 @@ def test_create_team_refuses_existing_directory_before_writing(playground_dir):
     with pytest.raises(ValueError, match="already exists"):
         provisioning.create_team(root, alice_hex, TEAM)
     assert TEAM not in [t["name"] for t in provisioning.list_teams(root, alice_hex)]
+
+
+# --------------------------------------------------------------------------- #
+# The invitee's prekey bundle travels beside the acceptance too
+# --------------------------------------------------------------------------- #
+
+
+def _stored_bundles(root, participant_hex) -> dict:
+    with sqlite3.connect(_sync_dir(root, participant_hex) / "core.db") as conn:
+        return dict(conn.execute("SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"))
+
+
+def test_couriered_prekey_lets_the_inviter_send_the_invitee_a_sender_key(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice_hex, bob_hex, alice_cloud = _setup(root)
+    courier = _prepared_bob(root, alice_cloud, alice_hex, bob_hex, _invite(root, alice_hex, alice_cloud))
+    bob_device = provisioning.derive_team_join_state(root, bob_hex, TEAM)["device_key_id"]
+
+    result = provisioning.complete_invitation_acceptance(root, alice_hex, TEAM, courier)
+    assert (result["admission"], result["prekey_delivery"]) == ("finalized", "imported")
+    distribution = provisioning.redistribute_sender_key(root, alice_hex, TEAM, [bob_device])
+    assert distribution["skipped_device_key_ids_hex"] == []
+    [artifact] = distribution["artifacts"]
+
+    # Importing the package publishes the same prekey, and Bob can open what was sent to the early one.
+    package = provisioning.decode_admission_package_token(result["admission_package"])
+    assert provisioning.import_admission_package(root, bob_hex, TEAM, package) is True
+    early, own = (json.loads(_stored_bundles(root, who)[bob_device])["payload"]["prekey_bundle"]
+                  for who in (alice_hex, bob_hex))
+    assert early == own
+    provisioning.receive_sender_key_distribution(
+        root, bob_hex, TEAM, artifact["distribution_payload"],
+        expected_teammate_id=provisioning.derive_team_join_state(root, alice_hex, TEAM)["self_in_team"],
+    )
+
+
+@pytest.mark.parametrize("bad", [
+    "stripped", "malformed", "damaged", "another device's", "signed by another device", "another team's",
+    "unstorable date",
+])
+def test_a_bad_prekey_sidecar_never_costs_admission(playground_dir, bad):
+    root = pathlib.Path(playground_dir)
+    alice_hex, bob_hex, alice_cloud = _setup(root)
+    courier = _prepared_bob(root, alice_cloud, alice_hex, bob_hex, _invite(root, alice_hex, alice_cloud))
+    bob_device = provisioning.derive_team_join_state(root, bob_hex, TEAM)["device_key_id"]
+    bobs_key, _public = provisioning.get_current_team_device_key(root, bob_hex, TEAM)
+    alices_key, _public = provisioning.get_current_team_device_key(root, alice_hex, TEAM)
+
+    def resign(bundle, key, **payload):
+        payload = {**bundle["payload"], **payload}
+        return {"payload": payload,
+                "signature": provisioning._sign_bytes(key, provisioning._device_prekey_bundle_bytes(payload)).hex()}
+
+    token = json.loads(base64.b64decode(courier))
+    good = token["prekey_bundle"]
+    token["prekey_bundle"] = {
+        "stripped": lambda: None,
+        "malformed": lambda: ["not a bundle"],
+        "damaged": lambda: {**good, "signature": "00" * 64},
+        "another device's": lambda: provisioning.acceptance_prekey_bundle(root, alice_hex, TEAM),
+        "signed by another device": lambda: resign(good, alices_key),
+        "another team's": lambda: resign(good, bobs_key, team_id="00" * 16),
+        "unstorable date": lambda: resign(good, bobs_key, published_at="\ud800"),
+    }[bad]()
+
+    result = provisioning.complete_invitation_acceptance(root, alice_hex, TEAM, base64.b64encode(json.dumps(token).encode()).decode())
+    assert (result["admission"], result["route_delivery"]) == ("finalized", "imported")
+    assert result["prekey_delivery"] == ("missing" if bad == "stripped" else "invalid")
+    assert bob_device not in _stored_bundles(root, alice_hex)
+
+
+def test_a_prekey_is_not_stored_while_admission_is_pending(playground_dir):
+    root = pathlib.Path(playground_dir)
+    alice_hex, bob_hex, alice_cloud = _setup(root)
+    provisioning.set_team_admission_policy(root, alice_hex, TEAM, quorum=2)
+    courier = _prepared_bob(root, alice_cloud, alice_hex, bob_hex, _invite(root, alice_hex, alice_cloud))
+    bob_device = provisioning.derive_team_join_state(root, bob_hex, TEAM)["device_key_id"]
+
+    result = provisioning.complete_invitation_acceptance(root, alice_hex, TEAM, courier)
+    assert (result["admission"], result["prekey_delivery"]) == ("pending", "not_stored")
+    assert bob_device not in _stored_bundles(root, alice_hex)

@@ -193,6 +193,39 @@ def test_watcher_reconciliation_uploads_runtime_artifact_once(playground_dir, mo
     assert len(uploads) == 1
 
 
+def test_watcher_retries_a_failed_runtime_artifact_upload(playground_dir, monkeypatch):
+    root = Path(playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    alice_hex = provisioning.create_new_participant(playground_dir, "alice")
+    provisioning.create_team(playground_dir, alice_hex, "ProjectX")
+    linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
+    app.state.backend = backend
+    app.state.watched_sessions = {}
+    app.state.watched_peers = {}
+    app.state.peer_counts = {}
+    app.state.peer_signal_events = {}
+    app.state.logger = backend.logger
+    with TestClient(app) as client:
+        session_hex = _request_and_confirm(client)
+    _register_session_peers(session_hex)
+
+    uploads = []
+
+    def _fail_twice(session_hex_arg, path, data, expected_etag=None):
+        uploads.append(path)
+        return (False, None, "offline") if len(uploads) <= 2 else (True, None, "")
+
+    monkeypatch.setattr(backend, "upload_runtime_artifact", _fail_twice)
+
+    # The team DB never changes here, so only the first pass may wake the berth.
+    changed = [
+        anyio.run(_run_runtime_reconciliation_for_session, app, session_hex) for _ in range(5)
+    ]
+    assert changed == [True, False, False, False, False]
+    assert len(uploads) == 3
+    assert all(linked_device_key_id.hex() in path for path in uploads)
+
+
 def test_a_device_linked_during_an_upload_gets_a_later_reconciliation(playground_dir, monkeypatch):
     root = Path(playground_dir)
     backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)

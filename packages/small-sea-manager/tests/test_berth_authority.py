@@ -259,6 +259,8 @@ def test_self_grants_and_cycles_do_not_escape_ambiguity():
     view = team.view()
     assert view.holds(team.bob_id, BERTH) is Standing.AMBIGUOUS
     assert view.holds(carol_id, BERTH) is Standing.AMBIGUOUS
+    assert (team.bob_id, BERTH) not in view.initial_modes
+    assert (carol_id, BERTH) not in view.initial_modes
     assert _judge(view, carol_key).result is R.AMBIGUOUS_AUTHORITY
 
 
@@ -371,6 +373,7 @@ def test_effective_removal_suppresses_target_keys_and_grants():
     assert public in team.view().workhorse_public_keys()
     view = team.view(removals=[_removal(team)])
     assert team.bob_id not in view.trusted_keys
+    assert (team.bob_id, BERTH) not in view.initial_modes
     assert view.holds(team.bob_id, BERTH) is None
     assert view.delegations == ()
 

@@ -4335,11 +4335,40 @@ def serialize_berth_storage_announcement(
     }
 
 
-def build_acceptance_courier_token(acceptance_token: str, route: dict | None) -> str:
-    """Wrap the stored base acceptance, attaching a signed route beside it.
+def acceptance_prekey_bundle(root_dir, participant_hex, team_name) -> dict:
+    """This device's signed prekey bundle, to courier beside its acceptance.
 
-    The acceptance token is carried verbatim: the route is never part of the
-    admission record's signed fields, so attaching or changing it leaves the
+    With it, the devices of teammates who take the inviter's Core can send
+    this device their sender keys before they have read its own Core. The
+    device publishes the same prekey itself when it imports the admission
+    package. The bundle carries the prekey's stored date, so exporting again
+    gives the same bytes.
+    """
+    team_id, _teammate_id = _team_row(root_dir, participant_hex, team_name)
+    private_key, public_key = get_current_team_device_key(root_dir, participant_hex, team_name)
+    device_key_id = key_id_from_public(public_key)
+    identity, signed_prekey, _signed_prekey_private_key = _ensure_redistribution_prekey_material(
+        root_dir, participant_hex, team_id=team_id,
+    )
+    return _signed_device_prekey_bundle(
+        team_id=team_id, device_key_id=device_key_id,
+        prekey_bundle=build_prekey_bundle(
+            participant_id=device_key_id, identity=identity,
+            signed_prekey=signed_prekey, one_time_prekeys=[],
+        ),
+        private_key=private_key,
+        published_at=_redistribution_prekey_state_row(root_dir, participant_hex, team_id)["published_at"],
+        generation=1,
+    )
+
+
+def build_acceptance_courier_token(
+    acceptance_token: str, route: dict | None, prekey_bundle: dict | None = None,
+) -> str:
+    """Wrap the stored base acceptance, attaching a signed route and prekey bundle beside it.
+
+    The acceptance token is carried verbatim: neither sidecar is part of the
+    admission record's signed fields, so attaching or changing one leaves the
     acceptance's canonical bytes and `record_id` untouched.
     """
     return _tokenize(
@@ -4347,6 +4376,7 @@ def build_acceptance_courier_token(acceptance_token: str, route: dict | None) ->
             "envelope": ACCEPTANCE_COURIER_ENVELOPE,
             "admission_acceptance": acceptance_token,
             "route": route,
+            "prekey_bundle": prekey_bundle,
         }
     )
 
@@ -4526,8 +4556,8 @@ def _distribution_start(
 ) -> int:
     """Earliest iteration a distribution to this target must cover.
 
-    Record it at linking for the authorizing sibling, or when preparing a
-    distribution for other recipients. Record before upload so the
+    Record it at linking for the authorizing sibling, or for other recipients
+    before an encrypted team upload or when preparing a distribution. Record before upload so the
     start survives an upload whose delivery record is lost. The earliest one
     wins: an overlapping call that read the sender later may record first.
     """
@@ -4540,7 +4570,8 @@ def _distribution_start(
                 first_iteration
             ) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT DO UPDATE
-            SET first_iteration = MIN(first_iteration, excluded.first_iteration)
+            SET first_iteration = excluded.first_iteration
+            WHERE excluded.first_iteration < first_iteration
             """,
             (*key, current_iteration),
         )
@@ -4554,6 +4585,30 @@ def _distribution_start(
         ).fetchone()
         conn.commit()
     return first_iteration
+
+
+def save_distribution_starts(root_dir, participant_hex, team_name) -> None:
+    """Save where each current recipient device's distribution must start, before we publish.
+
+    A sender key prepared after the publication then still covers it. This
+    needs no prekey, so it includes a device whose prekey has yet to reach us.
+    """
+    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
+    sender = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
+    if sender is None:
+        return
+    recipients = get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name)
+    for public_keys in recipients.values():
+        for public_key in public_keys:
+            device_key_id = key_id_from_public(public_key)
+            if device_key_id != sender.sender_device_key_id:
+                _distribution_start(
+                    root_dir, participant_hex, team_id=team_id,
+                    sender_device_key_id=sender.sender_device_key_id,
+                    sender_chain_id=sender.chain_id,
+                    target_device_key_id=device_key_id,
+                    current_iteration=sender.iteration,
+                )
 
 
 def _receipt_exists(
@@ -4957,18 +5012,22 @@ def _sender_not_expected_device():
     return ValueError("Distribution payload signer is not a device of the expected current teammate")
 
 
-def _anchored_trusted_keys(conn, root_dir, participant_hex, team_id) -> dict[bytes, frozenset]:
-    """Each teammate's devices in the view rooted at the adopted anchor.
+def _anchored_view(conn, root_dir, participant_hex, team_id):
+    """Return the authority view rooted at the adopted anchor.
 
     The view applies effective removals. Without an adopted anchor, or with an
-    ambiguous Core berth, no device is trusted.
+    ambiguous Core berth, return None.
     """
     try:
         anchor = _adopted_anchor_or_pause(root_dir, participant_hex, team_id)
-        view = _load_transitional_view(conn, team_id, anchor)
+        return _load_transitional_view(conn, team_id, anchor)
     except (berth_authority.MissingAuthorityAnchor, AmbiguousCoreBerthError):
-        return {}
-    return dict(view.trusted_keys)
+        return None
+
+
+def _anchored_trusted_keys(conn, root_dir, participant_hex, team_id) -> dict[bytes, frozenset]:
+    view = _anchored_view(conn, root_dir, participant_hex, team_id)
+    return dict(view.trusted_keys) if view else {}
 
 
 def _anchored_owners(conn, root_dir, participant_hex, team_id, public_key) -> set[bytes]:
@@ -6873,6 +6932,28 @@ def _store_announcement_row(conn, announcement) -> str:
     return "new" if result.rowcount else "present"
 
 
+def _import_acceptance_prekey_sidecar(
+    conn, *, sidecar, team_id: bytes, invitee_device_public_key: bytes,
+) -> str:
+    """Store the invitee's couriered prekey bundle if the admitted device signed it.
+
+    Call it once admission has added the device's row, which the bundle's row
+    refers to. As with the route, no problem here may abort the admission.
+    Returns `imported`, `missing`, or `invalid`.
+    """
+    if sidecar is None:
+        return "missing"
+    try:
+        stored = _merge_device_prekey_bundle(
+            conn, key_id_from_public(invitee_device_public_key), json.dumps(sidecar),
+            team_id=team_id, trusted_public_key=invitee_device_public_key,
+        )
+    except UnicodeEncodeError:
+        # A signed date that SQLite cannot store as text.
+        return "invalid"
+    return "imported" if stored else "invalid"
+
+
 def complete_invitation_acceptance(
     root_dir, participant_hex, team_name, acceptance_b64
 ):
@@ -6888,9 +6969,14 @@ def complete_invitation_acceptance(
     describe local processing only, and say nothing about whether the invitee's
     storage is reachable now.
 
-    Returns `{"route_delivery", "route_reason", "admission",
-    "admission_package"}` where `route_delivery` is `imported`, `missing`,
-    `invalid`, or `conflict` and `admission` is `finalized` or `pending`.
+    It may also carry the invitee device's signed prekey bundle, equally
+    optional. The bundle is stored only if this call finalizes the admission.
+
+    Returns `{"route_delivery", "route_reason", "prekey_delivery",
+    "admission", "admission_package"}` where `route_delivery` is `imported`,
+    `missing`, `invalid`, or `conflict`, `prekey_delivery` is `imported`,
+    `missing`, `invalid`, or `not_stored` while admission is pending, and
+    `admission` is `finalized` or `pending`.
     `admission_package` holds a copy-paste token wrapping the bytes from
     export_admission_package for the inviter to deliver to the invitee, or
     None while admission is pending.
@@ -6901,11 +6987,12 @@ def complete_invitation_acceptance(
     courier = _untokenize(acceptance_b64)
     if courier.get("envelope") == ACCEPTANCE_COURIER_ENVELOPE:
         route_sidecar = courier.get("route")
+        prekey_sidecar = courier.get("prekey_bundle")
         acceptance = _untokenize(courier["admission_acceptance"])
     else:
         # A bare acceptance record: the test-only low-level return path, and
         # any courier that stripped the envelope.
-        route_sidecar = None
+        route_sidecar = prekey_sidecar = None
         acceptance = courier
     acceptance_record_id = bytes.fromhex(acceptance["record_id"])
     invitee_teammate_id = bytes.fromhex(acceptance["author_teammate_id"])
@@ -6991,6 +7078,7 @@ def complete_invitation_acceptance(
 
     failure_reason = None
     route_delivery, route_reason = "missing", "absent"
+    prekey_delivery = "missing" if prekey_sidecar is None else "not_stored"
     admission = "pending"
     with engine.begin() as conn:
         proposal_row = _load_proposal_row(conn, proposal_id)
@@ -7076,6 +7164,10 @@ def complete_invitation_acceptance(
                 )
                 if stored_device_key_id != author_device_key_id:
                     raise ValueError("Acceptance device_key_id does not match invitee public key")
+                prekey_delivery = _import_acceptance_prekey_sidecar(
+                    conn, sidecar=prekey_sidecar, team_id=team_id,
+                    invitee_device_public_key=invitee_device_public_key,
+                )
                 _append_finalization(
                     conn,
                     proposal_row=proposal_row,
@@ -7112,6 +7204,7 @@ def complete_invitation_acceptance(
     return {
         "route_delivery": route_delivery,
         "route_reason": route_reason,
+        "prekey_delivery": prekey_delivery,
         "admission": admission,
         "admission_package": package_token,
     }
@@ -7351,6 +7444,18 @@ def _announcement_row_well_formed(announcement) -> bool:
     )
 
 
+def _fill_missing_berth_roles(conn, view):
+    """Learn later admissions without copying unsigned roles or replacing local decisions."""
+    berths = {row[0] for row in conn.execute(text("SELECT id FROM team_app_berth"))}
+    existing = set(conn.execute(text("SELECT teammate_id, berth_id FROM berth_role")))
+    changed = False
+    for (teammate, berth), mode in view.initial_modes.items():
+        if berth in berths and (teammate, berth) not in existing:
+            _project_berth_role(conn, teammate, berth, mode)
+            changed = True
+    return changed
+
+
 def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dict:
     """Union the signed Constitution events and berth storage announcements
     stored in one parked Core commit, and take newer device prekey bundles.
@@ -7435,11 +7540,11 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                         new_announcements += 1
                 # Checked against anchored trust as it stands after this
                 # source's events, so a device admitted in this source counts.
+                view = _anchored_view(conn, root_dir, participant_hex, team_id)
+                roles_added = view is not None and _fill_missing_berth_roles(conn, view)
                 trusted_keys_by_id = {
                     key_id_from_public(public_key): public_key
-                    for public_keys in _anchored_trusted_keys(
-                        conn, root_dir, participant_hex, team_id,
-                    ).values()
+                    for public_keys in (view.trusted_keys.values() if view else ())
                     for public_key in public_keys
                 }
                 for device_key_id, bundle_json in prekey_bundle_rows:
@@ -7454,7 +7559,7 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                         )
                     ):
                         new_prekey_bundles += 1
-                if new_events == 0 and new_announcements == 0 and new_prekey_bundles == 0:
+                if not roles_added and new_events == 0 and new_announcements == 0 and new_prekey_bundles == 0:
                     conn.rollback()
                     if repo.work_tree_paths_differ_from_head(["core.db"]):
                         conn.exec_driver_sql("BEGIN IMMEDIATE")

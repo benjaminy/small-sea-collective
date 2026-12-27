@@ -278,10 +278,45 @@ Compare losing Alice’s storage with removing her from the team on Carol’s ex
 Leave replacement-device setup for a separate run.
 The [restore results](forge-hub-restore-results.md) also exposed a dependence on Carol, who invited both writers.
 
-**Next forge handoff.**
+**Independent peers.**
 [Can Alice and Bob keep working after Carol disappears?](forge-independent-peers.md)
-Test signed replies in both directions and a new Manager change after Carol’s device and storage go away.
+Test automatic signed receipts in both directions and a new Manager change after Carol’s device and storage go away.
 Compare losing her before and after she passes on both teammates’ Core updates.
+The [first runs](forge-independent-peers-results.md) exposed an ordering problem that stopped Core changes.
+Both invitees can now activate apps locally, but activation still does not travel through Core.
+
+**History without the inviter.**
+[Can teammates read history without relying on the inviter?](forge-history-handoff.md)
+First test whether carrying a public prekey with each acceptance lets two new teammates read Core directly.
+Then admit Bob after Alice has published and test whether a keeper can supply the history Bob needs to continue directly from Alice.
+[Early keys](forge-early-keys-results.md): the two can read each other without Carol if their acceptances carry prekeys and their Hubs send keys before either first publishes Core.
+[Late arrival](forge-late-join-results.md): Bob can continue from Alice once Carol has given him the exact history her next change builds on.
+Bob already held all five signed events in Alice’s earlier Core but lacked the exact Git commit he needed.
+The experimental Manager can now supply the missing commit from a parked copy.
+
+### Recovering history and late keys
+
+Both ran on 2026-12-22 with local MinIO.
+
+1. [Can Bob clone without choosing a keeper?](forge-history-recovery.md)
+   Discover the missing commit through Bob’s Hub, find a teammate’s copy and resume directly from Alice.
+   Try the same recovery in the Manager with a parked Core head.
+   [Results](forge-history-recovery-results.md): yes, for both the forge and Core, once a teammate has made Bob an offer.
+2. [Can Alice publish before Bob’s key distribution gets through?](forge-delayed-delivery.md)
+   Separate preparation, upload and collection.
+   Try a failed upload and a restart before deciding whether publication needs to wait.
+   [Results](forge-delayed-delivery-results.md): she can publish once her Hub has prepared the distribution.
+   The watcher used to give up after a failed upload until Core changed or the Hub restarted; it now retries on its next round.
+   The Hub now saves where each current recipient’s key must start before an encrypted team upload, even when the forge publishes before Core.
+   The acceptance now carries the invitee's prekey, and the inviter's Core passes it on.
+   With both, Alice and Bob keep reading each other's Core changes after Carol is gone, even if she never read either of their Cores.
+
+### Next forge experiment
+
+[Can one copy serve the team?](forge-reusable-copies.md)
+Give Alice and Bob two possible keepers, Carol and Dave.
+Start with an ordinary fresh publication from Alice and try one reusable snapshot before adding discovery or per-reader offers.
+Measure who has to be online, how much they upload and where a person has to step in.
 
 ### Original handoff
 
