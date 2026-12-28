@@ -7,7 +7,8 @@ When it accepts a newcomer, it sends them its old keys and the newest commits it
 
 This is our leading candidate, not a finished protocol.
 It doesn't solve the problem of being shown an old copy as if it were new.
-[Three questions](#settle-these-before-building) matter most before we build it, and we have a tested suggestion for only one of them.
+[Three questions](#settle-these-before-building) matter most before we build it, and we have suggestions for the second and third.
+Only the second has been tried, and only in a small model.
 We are amateurs at this, and a specialist should review it before real people depend on it.
 
 ## Why change
@@ -120,10 +121,44 @@ We haven't worked out what the question should say, or what Bob should do if ask
 
 ### 3. Who gathers the newest commits?
 
-The Manager decides whom to accept, and the Hub delivers the keys.
-But only Files knows about its folders, and only the calendar knows about its data.
-Apps need a way to give the Hub their newest commits, and to get a newcomer's reports back.
-We haven't designed that.
+**The Hub can carry the reports and Cod Sync can compare them, so each app would only have to show the question.**
+This comes from reading the code on December 28, 2026.
+We haven't built it.
+
+Core, Files and the calendar all publish through Cod Sync.
+Each chain has one small object, `latest-link.yaml`, that names its newest commit.
+The Hub signs and encrypts that object like any other upload, so it is already the signed proof that a report needs.
+
+The Hub can't do the whole job, because **it can't tell which of two uploads is newer.**
+If it kept the last one it saw, a provider that showed an old copy would make it forget the newer one.
+Telling them apart takes the Git history, which the app has and the Hub doesn't.
+
+| Step | Who does it |
+|---|---|
+| Fetch Alice's newest link and check its commits | Cod Sync, as today |
+| Say "I accept this link as the newest", but not if it's older than what we hold | Cod Sync tells the Hub, in a new call |
+| Keep the signed bytes of that link, for each teammate, app area and path | The Hub |
+| Send them to Bob with the keys, in the same sealed message | The Hub and Manager |
+| Check that one of Alice's computers signed each link, and open it | Bob's Hub |
+| After fetching Alice's folder, ask the Hub for reports about it and compare | Cod Sync, in a new call |
+| Show the question, and ask before publishing | The app |
+
+When this computer publishes, its own link becomes the newest as soon as the provider accepts it.
+A link that lost its race is never recorded.
+
+**The cost looks small.**
+A typical link took 904 bytes once signed and encrypted, in one measurement.
+A laptop that knows of 100 folders for each of 4 people would send about 360 KB to admit a newcomer.
+
+What this leaves open:
+
+- **A computer can report only what it has fetched.**
+  If Alice never opened the calendar on her laptop, the laptop says nothing about it.
+  Bob should be told "nobody has reported on this", not that all is well.
+- **Files has to stop dropping the "older than what we hold" result first.**
+  Otherwise it couldn't tell the Hub which links to keep.
+- **Teammates could send each other reports at any time, not only when someone joins.**
+  That might help with [issue 265](https://github.com/benjaminy/small-sea-collective/issues/265), and it's a separate design.
 
 ## Two smaller choices
 
@@ -184,9 +219,11 @@ Changing the encryption fixes neither of these.
 
 ## What to do next
 
-1. Design how apps supply their newest commits.
+1. Make Files say when a fetched copy is older than the one it holds.
+   This is worth doing whatever we decide about keys.
 2. Replace Sender Keys in the real code, and run [the lost-phone story](../../Experiments/lost_writer/README.md) again.
    It should pass without anyone editing the phone's folder.
+3. Add the reports, and try the laptop's lie and Carol's trick on the real code.
 
 ## The evidence
 

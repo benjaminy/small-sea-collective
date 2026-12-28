@@ -210,6 +210,7 @@ Record them without fixing them here.
 
 We then took up the second question, and [compared rules for conflicting reports](../Experiments/keys_for_kept_work/REPORTS.md).
 Keeping every report, with the signed upload that it's about, worked best.
+For the third question, [reading today's code](../Documentation/crypto/keys-for-kept-work.md#3-who-gathers-the-newest-commits) suggests that the Hub can carry the reports and Cod Sync can compare them.
 
 Write the recommendation in `Documentation/crypto/`.
 Give the design, what it promises and doesn't, and what would change our minds.
