@@ -357,6 +357,7 @@ The counts, and who accepts whom, were tested. The harms were reasoned, except t
 We never needed a rule for a conflict about a conflict.
 Changes by different people don't collide, because no change depends on the state of the team.
 Once Alice decides about the phone on a computer, nothing the phone signs changes that or asks her about it there.
+(A later round found, and fixed, [a way around this](#vouching-for-a-new-computer) using newly linked computers.)
 A split is just people accepting different computers.
 
 **What it costs.**
@@ -370,7 +371,8 @@ A split is just people accepting different computers.
   Bob's copies still reaching the thief, a phone's link still accepted, Dave's ignored warnings. (tested)
   E may depend more on what each computer shows its owner than on its rules.
 
-**What E can't do yet.** (reasoned)
+**What E couldn't do at this point.** (reasoned)
+[Vouching](#vouching-for-a-new-computer) adds it.
 If the lost phone was Carol's only computer, nothing she still has can sign for the new one.
 A teammate would have to vouch for it, and E has no rule for that.
 Inviting a new person has the same shape, so one rule might serve both.
@@ -457,3 +459,117 @@ That is one arrangement of people, not a proof.
 **Size.**
 The model is exactly 300 lines, which is the point where the plan says to stop and look.
 The round added 30 lines, most of them for the list.
+
+## Vouching for a new computer
+
+If Carol loses her only computer, nothing she still has can sign for a new one.
+Someone else has to say "this is Carol's".
+A new person needs the same help.
+
+We think E can manage this without a new kind of change:
+
+- "I accept this computer" now also says whose computer it is.
+  If the hearer has never accepted that computer, it asks its owner whether to, and waits for the answer.
+- The new computer starts from the voucher's answer.
+  It marks every stop it takes from the voucher as unconfirmed, because its owner didn't choose them.
+- A question also shows who has said the opposite, even if this computer doesn't accept them.
+
+We also try letting Carol clear her own tablet from everyone's review list.
+An item goes away while some accepted computer of the same person, one that doesn't itself rest on the stopped computer, says it accepts the item.
+
+### Predictions
+
+We wrote these before changing the model.
+
+**Recovery and admission**
+
+49. One rule serves both.
+    The question says whose computer it is, and the hearer's computer knows whether that person is already in the team.
+50. Recovery asks each teammate twice, once about the new computer and once about the lost one.
+    With two computers each, the first question comes up on both.
+51. Nobody's work waits except Carol's, and only with those who haven't answered.
+52. If Alice says no to Frank, he still reads her work, because Bob gave him everything Bob holds and goes on passing hers along.
+53. If Bob had stopped accepting Dave, Frank's computer starts without Dave, and says so.
+54. If Alice later stops Bob, her list shows everyone he vouched for, with no new code.
+
+**The lost computer comes back**
+
+55. Carol's old laptop asks her about the replacement, because Bob's vouching is news to it too.
+56. If she says no, that is a reply to Bob, so Alice isn't asked about it.
+    That would hide a disagreement about who Carol is, and we'd have to change the rule.
+57. If Alice has already stopped the old laptop, its protest reaches her computer and she isn't told.
+58. Alice's computer sees the same thing whether Bob was fooled by an impostor or a thief has the old laptop.
+    So no rule can choose for her, and she has to call Carol.
+
+**Clearing the list**
+
+59. One decision by Carol clears the tablet from all eleven computers.
+60. A thief with another of Carol's computers can clear his own laptop this way, which contradicts nothing he couldn't do already by linking it from there.
+    When that computer is stopped too, his laptop comes back on the list.
+
+61. All this fits in 40 lines.
+
+### Results
+
+Eleven of the thirteen predictions held. (tested, except 58)
+Prediction 58 follows from how the model is built: a computer sees only signed changes, and the two cases contain the same ones.
+Prediction 50 was partly wrong, and 61 was wrong.
+
+**One rule covers recovery and admission.**
+Bob says "I accept this computer, and it's Carol's" or "and it's Frank's".
+Each hearer's computer asks its owner, and Carol's or Frank's work waits there until they answer.
+After that, the new computer can link others like anyone else's.
+If two teammates say the same computer belongs to different people, the hearer shows both claims and accepts neither.
+
+**Recovery asks for more answers than we predicted.**
+In a team of six, where the others have two computers each, nine computers ask about Carol's new one.
+At least five more ask about the lost phone, one for each teammate.
+If a person's second computer hears about the phone before it hears their first computer's answer, it asks too.
+In the run where everything arrived at once, there were 18 answers in all.
+
+**Refusing Frank doesn't keep Alice's work from him.**
+Bob gave him a copy of everything Bob held, and goes on passing Alice's new work along.
+Her answer decides only what she sends him directly, and whether she takes his work directly.
+The question should say so.
+
+**Carol's old laptop can protest, but only until people stop it.**
+
+| When Carol's old laptop says "that isn't mine" | What Alice sees |
+|---|---|
+| Before Alice answers Bob | The question about the new computer, with Carol's old laptop shown as saying the opposite |
+| After she accepts the new computer | A question about each of the two |
+| After she also stops the old laptop | Nothing, though her computer holds the protest |
+
+The second row needed a rule we hadn't planned.
+The protest is a reply to Bob, so at first nobody was asked about it, not even Bob.
+Now a reply always counts when a person is speaking about their own computer.
+
+We didn't need a rule for a conflict about a conflict to get this far.
+The two computers' claims reach Alice as two ordinary questions, and she calls Carol.
+The last row is where such a rule would be tempting.
+If Bob was fooled, Alice should hear that protest.
+If a thief has the old laptop, hearing it lets the thief go on bothering people who have already answered.
+Her computer can't tell which, so we added no rule and leave the choice to a human.
+
+**One decision by Carol now clears her tablet from all eleven computers' lists.**
+We worried that this would help a thief who holds another of her computers.
+It gives him little: he could already link his laptop from that computer, with no question asked.
+When Alice stops that computer too, his laptop comes back on her list.
+
+**We found an older mistake.**
+Since stories 5–10, a warning from a computer that Alice had never accepted could still ask her a question.
+So a thief could link one new laptop after another from the phone she had stopped, and have each of them ask her something through Bob.
+We had said that nothing the phone does could reach her as a question, and that was wrong.
+It's fixed, and a test covers it.
+
+**Vouching went past its allowance.**
+The model grew by 65 lines, to 365, where we had allowed about 40.
+Clearing the list takes 13 of them, and the rest goes to vouching, showing who disagrees, and deciding when a reply counts.
+`questions()` now has three exceptions about whose word counts, and two of the mistakes we made this round were in rules of that kind.
+That is the part of E that is no longer simple.
+
+**Still unknown.**
+
+- Bob refused Eve's removal of Dave long ago, so Frank starts with Dave accepted and isn't told that Eve disagrees. (reasoned)
+- Can Bob be fooled in practice?
+  Everything here rests on him checking with Carol some other way, and the software can only ask him whether he did.

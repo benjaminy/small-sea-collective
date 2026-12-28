@@ -226,6 +226,21 @@ def test_nothing_the_phone_signs_later_matters_to_alice():
     assert {q.about for q in pcs["bob-desktop"].questions()} == {"alice"}
 
 
+def test_a_computer_alice_never_accepted_cannot_ask_her_anything():
+    pcs = after_the_theft()
+    alice, bob, phone = (
+        pcs[n] for n in ("alice-desktop", "bob-desktop", "carol-phone")
+    )
+    alice.stop("carol-phone")
+    another = phone.link("thief-another")
+    another.stop("carol-laptop")
+    tell(phone, bob)
+    tell(another, bob)
+    tell(bob, alice)
+    assert ("thief-another", 1) in alice.changes
+    assert alice.questions() == []
+
+
 def test_the_phone_can_keep_asking_bob_until_he_stops_it():
     pcs = after_the_theft()
     bob, phone = pcs["bob-desktop"], pcs["carol-phone"]
@@ -808,15 +823,34 @@ def test_a_lost_phone_that_linked_a_good_tablet():
     listing = {name for name, c in pcs.items() if c.to_review()}
     assert listing == set(pcs) - {"carol-three"}
     assert len(listing) == 11
-    # Alice decides on one computer. Her other one still lists the tablet, and
-    # so does Bob's, even though Carol has vouched for the tablet herself.
+    # Alice's word clears only her own computer's list, but Carol's clears all.
     pcs["alice-one"].accept("carol-three")
-    carol.accept("carol-three")
     tell_everyone(pcs["alice-one"], pcs)
+    assert len({name for name, c in pcs.items() if c.to_review()}) == 10
+    carol.accept("carol-three")
     tell_everyone(carol, pcs)
-    assert asked(pcs) == []
-    listing = {name for name, c in pcs.items() if c.to_review()}
-    assert len(listing) == 9 and {"alice-two", "bob-one"} <= listing
+    assert not any(c.to_review() for c in pcs.values()) and asked(pcs) == []
+
+
+def test_a_thief_clears_his_laptop_only_while_his_other_computer_is_accepted():
+    pcs = team(alice=["desktop"], carol=["laptop", "phone"])  # both stolen
+    alice, laptop, phone = pcs.values()
+    thiefs = phone.link("thief-laptop")
+    tell(phone, alice, laptop)
+    alice.stop("carol-phone")
+    listed = ("carol-phone", "links", "thief-laptop")
+    assert alice.to_review() == [listed]
+    thiefs.accept("thief-laptop")  # his own word doesn't count
+    tell(thiefs, alice)
+    assert alice.to_review() == [listed]
+    laptop.stop("thief-laptop")  # nor does a warning clear anything
+    tell(laptop, alice)
+    assert alice.to_review() == [listed]
+    laptop.accept("thief-laptop")
+    tell(laptop, alice)
+    assert alice.to_review() == [] and alice.questions() == []
+    alice.stop("carol-laptop")
+    assert alice.to_review() == [listed]
 
 
 def test_the_list_cannot_connect_a_phone_call():
@@ -850,3 +884,197 @@ def test_removing_bob_lists_what_he_was_right_about():
     alice.answer("carol-phone", follow=True)
     alice.stop("bob")
     assert alice.to_review() == [("bob", "stops", "carol-phone")]
+
+
+# Vouching for a new computer
+
+
+def what(computer):
+    """Each question, with who raised it and who says the opposite."""
+    return [
+        (q.kind, q.about, q.owner, {s for s, _ in q.raised_by}, set(q.denied_by))
+        for q in computer.questions()
+    ]
+
+
+def test_recovering_carols_only_computer():
+    pcs = team(**(SIX | {"carol": ["phone"]}))
+    bob = pcs["bob-one"]
+    pcs["carol-new"] = new = bob.vouch("carol-new", "carol")
+    new.stop("carol-phone")
+    new.write("back again")
+    del pcs["carol-phone"]
+    tell_everyone(bob, pcs)
+    tell_everyone(new, pcs)
+    assert what(pcs["alice-one"]) == [
+        ("accepts", "carol-new", "carol", {"bob-one"}, set())
+    ]
+    assert not pcs["alice-one"].work  # Carol's work waits
+    # Everyone's computers are asked about the new one. Only one computer each
+    # is asked about the phone, and the other follows.
+    for person in ("bob", "alice", "dave", "eve", "frank"):
+        one, two = pcs[f"{person}-one"], pcs[f"{person}-two"]
+        for computer in (one, two):
+            if computer is not bob:
+                computer.answer("carol-new", follow=True)
+        tell(new, one)
+        one.answer("carol-phone", follow=True)
+        tell(one, two)
+    for sender in list(pcs.values()):
+        tell_everyone(sender, pcs)
+    assert asked(pcs) == []
+    given = [q.about for c in pcs.values() for q in c.answers_given]
+    assert given.count("carol-new") == 9 and given.count("carol-phone") >= 5
+    assert all(c.accepted() == set(pcs) for c in pcs.values())
+    assert all(c.work_signed_by("carol-new") for c in pcs.values())
+
+
+def bob_brings_in_frank():
+    pcs = team(alice=["desktop"], bob=["desktop"], dave=["desktop"])
+    alice, bob, dave = pcs.values()
+    alice.write("from before")
+    tell_everyone(alice, pcs)
+    bob.stop("dave")
+    frank = bob.vouch("frank-desktop", "frank")
+    tell(bob, alice)
+    return alice, bob, dave, frank
+
+
+def test_admitting_a_new_person():
+    alice, bob, _, frank = bob_brings_in_frank()
+    assert ("accepts", "frank-desktop", "frank", {"bob-desktop"}, set()) in what(alice)
+    assert bob.linked_by("bob-desktop") == {"frank-desktop"}
+    laptop = frank.link("frank-laptop")
+    tell(frank, alice)
+    alice.answer("frank-desktop", follow=True)
+    assert alice.accepts("frank-desktop")
+    tell(frank, bob)
+    tell(bob, alice)
+    assert alice.accepts("frank-laptop")  # after that he is like anyone else
+    alice.stop("bob")
+    assert alice.linked_by("bob-desktop") == {"frank-desktop", "frank-laptop"}
+    assert ("bob", "accepts", "frank-desktop") in alice.to_review()
+    assert laptop.accepts("alice-desktop")
+
+
+def test_alice_cannot_keep_her_work_from_frank():
+    alice, bob, dave, frank = bob_brings_in_frank()
+    assert frank.work_signed_by("alice-desktop") == {"from before"}
+    alice.answer("frank-desktop", follow=False)
+    alice.write("after refusing")
+    tell(alice, bob, dave, frank)
+    assert "after refusing" not in frank.work_signed_by("alice-desktop")
+    tell(bob, frank)
+    assert "after refusing" in frank.work_signed_by("alice-desktop")
+
+
+def test_frank_is_told_whom_bob_had_stopped():
+    alice, bob, dave, frank = bob_brings_in_frank()
+    assert not frank.accepts("dave-desktop")
+    assert [c.about for c in frank.unconfirmed()] == ["dave"]
+
+
+def test_a_refusal_shows_beside_the_question():
+    alice, bob, dave, frank = bob_brings_in_frank()
+    alice.answer("frank-desktop", follow=False)
+    tell(alice, dave)
+    assert what(dave) == [
+        ("accepts", "frank-desktop", "frank", {"bob-desktop"}, {"alice-desktop"})
+    ]
+
+
+def test_alice_can_change_her_mind_about_frank():
+    alice, *_ = bob_brings_in_frank()
+    alice.answer("frank-desktop", follow=False)
+    assert "frank-desktop" not in alice.owners
+    alice.accept("frank-desktop")
+    assert alice.accepts("frank-desktop")
+    assert alice.linked_by("bob-desktop") == {"frank-desktop"}
+
+
+def test_a_stopped_computer_has_no_say_in_whose_computer_it_is():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["phone"])
+    alice, bob, phone = pcs.values()
+    phone.vouch("new", "carol")
+    tell(phone, alice)
+    alice.stop("carol-phone")
+    assert alice.questions() == []
+    alice.accept("new")
+    assert not alice.accepts("new")  # nobody she accepts has said whose it is
+    bob.vouch("new", "frank")
+    tell(bob, alice)
+    alice.accept("new")
+    assert alice.owners["new"] == "frank"
+
+
+def test_two_teammates_say_the_same_computer_belongs_to_different_people():
+    pcs = team(alice=["desktop"], bob=["desktop"], dave=["desktop"])
+    alice, bob, dave = pcs.values()
+    bob.vouch("new", "carol")
+    dave.vouch("new", "frank")
+    tell(bob, alice)
+    tell(dave, alice)
+    assert [(q.about, q.owner) for q in alice.questions()] == [
+        ("new", "carol"), ("new", "frank")
+    ]
+    alice.accept("new")
+    assert not alice.accepts("new")  # it doesn't pick one for her
+
+
+# Carol's lost laptop comes back and disputes the replacement. Alice's computer
+# can't tell whether Bob was fooled or a thief has the old laptop.
+
+
+def the_old_laptop_comes_back():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["old"])
+    alice, bob, old = pcs.values()
+    new = bob.vouch("carol-new", "carol")
+    new.stop("carol-old")
+    tell(bob, alice, old)
+    assert [(q.kind, q.about) for q in old.questions()] == [("accepts", "carol-new")]
+    return alice, bob, old, new
+
+
+def test_a_protest_before_alice_answers():
+    alice, bob, old, new = the_old_laptop_comes_back()
+    old.answer("carol-new", follow=False)
+    tell(old, alice)
+    assert what(alice) == [
+        ("accepts", "carol-new", "carol", {"bob-desktop"}, {"carol-old"})
+    ]
+
+
+def test_a_protest_after_alice_accepted_the_replacement():
+    alice, bob, old, new = the_old_laptop_comes_back()
+    alice.answer("carol-new", follow=True)
+    old.answer("carol-new", follow=False)
+    tell(old, alice, bob)
+    tell(new, alice)
+    # Two ordinary questions, and neither settles the other.
+    assert [q.about for q in alice.questions()] == ["carol-new", "carol-old"]
+    assert [q.about for q in bob.questions()] == ["carol-new"]
+
+
+def test_a_protest_after_alice_stopped_the_old_laptop_is_held_in_silence():
+    alice, bob, old, new = the_old_laptop_comes_back()
+    alice.answer("carol-new", follow=True)
+    tell(new, alice)
+    alice.answer("carol-old", follow=True)
+    old.answer("carol-new", follow=False)
+    tell(old, alice)
+    assert ("carol-old", 1) in alice.changes
+    assert alice.questions() == [] and alice.to_review() == []
+
+
+def test_carol_finds_her_old_laptop_and_keeps_both():
+    alice, bob, old, new = the_old_laptop_comes_back()
+    alice.answer("carol-new", follow=True)
+    tell(new, alice)
+    alice.answer("carol-old", follow=True)
+    old.answer("carol-new", follow=True)
+    new.accept("carol-old")
+    tell(new, alice, bob, old)
+    assert [(q.kind, q.about) for q in alice.questions()] == [("accepts", "carol-old")]
+    alice.answer("carol-old", follow=True)
+    assert alice.accepts("carol-old") and alice.accepts("carol-new")
+    assert bob.questions() == old.questions() == []

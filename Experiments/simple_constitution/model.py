@@ -19,6 +19,7 @@ class Change:
     about: str  # a computer, or a person for "stops" and "accepts"
     replies_to: frozenset = frozenset()  # ids of the changes this answers
     signed_with: str = ""
+    owner: str = ""  # whose computer it is, for "accepts"
 
     @property
     def id(self):
@@ -47,6 +48,8 @@ class Question:
     kind: str
     about: str
     raised_by: frozenset  # ids of the changes that raised it
+    owner: str = ""  # whose computer it is, for "accepts"
+    denied_by: frozenset = frozenset()  # computers that say the opposite
 
 
 class Computer:
@@ -91,7 +94,20 @@ class Computer:
         """Add another computer for the same owner, starting from this answer."""
         self._sign("links", new_name)
         self._look_again()
-        new = Computer(new_name, self.owner, self.owners)
+        return self._start(new_name, self.owner)
+
+    def vouch(self, new_name, owner):
+        """Say that a new computer is someone else's, and get it started."""
+        self.owners[new_name] = owner
+        self._sign("accepts", new_name)
+        self.introduced_by[new_name] = self.decisions[new_name]
+        new = self._start(new_name, owner)
+        # Its owner chose none of these.
+        new.followed = [c for c in self.decisions.values() if c.kind == "stops"]
+        return new
+
+    def _start(self, new_name, owner):
+        new = Computer(new_name, owner, self.owners)
         new.introduced_by = dict(self.introduced_by)
         new.decisions = dict(self.decisions)
         new.followed = list(self.followed)
@@ -107,6 +123,7 @@ class Computer:
 
     def accept(self, about):
         self._settle(about)
+        self._admit(about)
         self._sign("accepts", about)
         self._look_again()
 
@@ -119,6 +136,8 @@ class Computer:
         self.answers_given.append(question)
         self._settle(about)
         stop = (question.kind == "stops") == follow
+        if not stop:
+            self._admit(about)
         self._sign("stops" if stop else "accepts", about, question.raised_by)
         self._look_again()
 
@@ -161,26 +180,49 @@ class Computer:
         """News that differs from this computer's answer.
 
         A reply counts only if it answers nobody this computer accepts, because
-        its owner may not have seen what was being answered.
+        its owner may not have seen what was being answered, or if someone is
+        speaking about their own computer.
         """
         unconfirmed = {c.about for c in self.unconfirmed()}
         found = {}
         for change in self._latest_opinions():
             stopped = change.about in self.stopped
+            known = (
+                stopped
+                or change.about in self.owners
+                or change.about in self.owners.values()
+            )
             if (
                 (
                     self.accepts(change.signer)
                     or change.kind == "stops"
-                    and self._why_stopped(change.signer) <= unconfirmed
+                    and set() < self._why_stopped(change.signer) <= unconfirmed
                 )
-                and not any(self.accepts(signer) for signer, _ in change.replies_to)
+                and (
+                    self.owners[change.signer] == self.owners.get(change.about)
+                    or not any(self.accepts(s) for s, _ in change.replies_to)
+                )
                 and change.id not in self.answered
                 and change.about not in (self.name, self.owner)
-                and (change.about in self.owners or change.about in self.owners.values())
-                and stopped != (change.kind == "stops")
+                and (
+                    stopped != (change.kind == "stops")
+                    if known
+                    else change.owner
+                )
             ):
-                found.setdefault((change.kind, change.about), set()).add(change.id)
-        return [Question(k, a, frozenset(ids)) for (k, a), ids in sorted(found.items())]
+                key = (change.kind, change.about, change.owner)
+                found.setdefault(key, set()).add(change.id)
+        return [
+            Question(kind, about, frozenset(ids), owner, self._denied_by(kind, about))
+            for (kind, about, owner), ids in sorted(found.items())
+        ]
+
+    def _denied_by(self, kind, about):
+        return frozenset(
+            c.signer
+            for c in self._latest_opinions()
+            if c.about == about and c.kind != kind
+        )
 
     def to_review(self):
         """What still rests on those this computer has stopped accepting.
@@ -193,7 +235,7 @@ class Computer:
             named = {c for c, owner in self.owners.items() if gone in (c, owner)}
             linked = set().union(*(self.linked_by(c) for c in named)) - {self.name}
             for computer in linked - set(self.decisions):
-                if self.accepts(computer):
+                if self.accepts(computer) and not self._cleared(computer, named | linked):
                     found.add((gone, "links", computer))
             for about, decision in self.decisions.items():
                 agreed = {
@@ -204,6 +246,17 @@ class Computer:
                 if (agreed | {decision.signer}) & (named | linked):
                     found.add((gone, decision.kind, about))
         return sorted(found)
+
+    def _cleared(self, computer, doubted):
+        """Whether its owner accepts it, on a computer that isn't in doubt."""
+        return any(
+            c.about == computer
+            and c.kind == "accepts"
+            and c.signer not in doubted
+            and self.accepts(c.signer)
+            and self.owners[c.signer] == self.owners[computer]
+            for c in self._latest_opinions()
+        )
 
     def linked_by(self, computer):
         """The computers that this one linked, and those that they linked."""
@@ -244,6 +297,17 @@ class Computer:
         """The owner has now seen every opinion held about someone."""
         self.answered |= {c.id for c in self._latest_opinions() if c.about == about}
 
+    def _admit(self, about):
+        """Take teammates' word for whose computer this is, unless they differ."""
+        claims = [
+            c
+            for c in self._latest_opinions()
+            if c.about == about and c.owner and self.accepts(c.signer)
+        ]
+        if about not in self.owners and len({c.owner for c in claims}) == 1:
+            self.owners[about] = claims[0].owner
+            self.introduced_by[about] = claims[0]
+
     def _follow_own_stops(self):
         """Stop accepting whoever the owner stopped on another computer.
 
@@ -264,7 +328,8 @@ class Computer:
 
     def _sign(self, kind, about, replies_to=frozenset()):
         number = 1 + sum(c.signer == self.name for c in self.changes.values())
-        change = Change(self.name, number, kind, about, replies_to, self.name)
+        owner = self.owners.get(about, "") if kind == "accepts" else ""
+        change = Change(self.name, number, kind, about, replies_to, self.name, owner)
         self.changes[change.id] = change
         if kind != "links":
             self.decisions[about] = change

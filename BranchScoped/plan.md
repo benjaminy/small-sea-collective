@@ -162,7 +162,7 @@ Note what each option needs for it, but don't build it here.
 
 E has been through all ten stories, with predictions and results in [the comparison](constitution-options.md).
 Before step 3, change its model in two rounds, so we can see what each one adds.
-Round 1 is done, and its results are in [the comparison](constitution-options.md#telling-people-what-their-computer-already-knows).
+Both are done, and the results are in the comparison ([round 1](constitution-options.md#telling-people-what-their-computer-already-knows), [round 2](constitution-options.md#vouching-for-a-new-computer)).
 
 **Round 1: tell people what their computer already knows.**
 
@@ -174,8 +174,8 @@ Round 1 is done, and its results are in [the comparison](constitution-options.md
 
 **Round 2: let a teammate vouch for a new computer.**
 
-The model has almost reached the 300-line limit, so this round will probably pass it.
-Before building, decide whether vouching gets its own allowance or counts as evidence against E.
+The model has reached 300 lines, so vouching gets an allowance of about 40 more.
+Any design needs a way to recover a lost computer and admit a new person, but count what E spends on it as part of E's cost.
 
 1. Recovery: Carol loses her only computer, and Bob introduces a replacement.
    Alice must decide whether its owner can speak for the Carol she knows.
@@ -185,6 +185,14 @@ Before building, decide whether vouching gets its own allowance or counts as evi
    If that needs a rule for a conflict about a conflict, stop and ask.
 4. Ordinary replacement: Carol's lost phone had linked her tablet, and every teammate's computer lists it for review.
    Can Carol's word clear it without helping a thief who holds another of her computers?
+
+Vouching took the model to 365 lines, past its allowance.
+Two questions need a human before we go on:
+
+- When someone Alice has already stopped protests against their replacement, should her computer show her?
+  It can't tell a fooled teammate from a thief, so this is close to a conflict about a conflict.
+- Is E still simple enough to be the baseline?
+  Most of what grew is deciding whose word may raise a question.
 
 Then finish the comparison and run the stories through B and C together (step 3).
 Story 5 is the one to watch, because it's where E asks the most of people in ordinary use.
