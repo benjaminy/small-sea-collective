@@ -65,6 +65,7 @@ Until then, each person's computer follows the decision it has.
 > You may want to talk to Alice and Bob first.
 >
 > **Remove Bob.** Bob and all his computers leave the team.
+> ☐ I don't think Bob linked this laptop himself. Reject it.
 > **Keep Bob.** Bob stays, with his new laptop. Alice's removal is rejected.
 > **Not now.**
 
@@ -76,7 +77,7 @@ The spine asks only that the signing computer belonged to the team just before t
 There is no vote.
 
 **What changes, and for whom (today).**
-Suppose Carol chooses "Remove Bob" and rejects the laptop.
+Suppose Carol chooses "Remove Bob" and also rejects the laptop.
 Her settlement travels with the team's shared record and carries both original decisions as evidence.
 
 | Person | What their computer does when the settlement arrives |
@@ -87,12 +88,25 @@ Her settlement travels with the team's shared record and carries both original d
 
 If Carol had chosen "Keep Bob", Alice would be the one asked.
 
-**One choice, two records.**
-Carol could remove Bob in another way: keep both decisions, with the laptop first and the removal second.
-Bob and all his computers leave either way.
-But this record rejects nothing, so Bob's computer follows it without asking him.
-Which one should "Remove Bob" write?
-We suggest the version that rejects the laptop, so that Bob is told and can object.
+**Removing Bob and rejecting his laptop are different judgements.**
+Carol can also remove Bob by keeping both decisions, with the laptop first and the removal second.
+Bob and all his computers leave either way, but the two records say different things about the past.
+
+- Keeping both says the laptop was really Bob's until he left.
+  The team may want this if it keeps work the laptop signed.
+- Rejecting the laptop says it should never have been added.
+
+We suggest that "Remove Bob" keeps both, and that rejecting the laptop is a choice of its own.
+
+The spine asks Bob only when a settlement rejects something his computer had accepted.
+If Carol keeps both, his computer follows his removal without a word.
+It should tell him, whichever record she wrote:
+
+> **Carol settled a disagreement, and you are no longer in this team.**
+> She kept the record of your new laptop.
+
+An earlier version of this sketch suggested rejecting the laptop so that Bob would be asked.
+That would have put a judgement about his laptop on the record only to send him a notice.
 
 **What stays blocked.**
 Links and invitations, for each person until their own computer has one history to follow.
@@ -198,7 +212,12 @@ They agree completely.
 
 **What happens (today).**
 The spine sees two settlements and calls it a conflict, even though they keep and reject the same decisions.
-We tried this with two people keeping the same eleven new computers.
+Worse, a computer in a conflict goes back to the team as it was before the split.
+Bob is in that team.
+So two people who agree to remove Bob put him back, until someone sorts it out.
+The same happens if each of them has added a tablet since.
+
+We also tried two people keeping the same eleven new computers.
 Withdrawing, refusing and signing a third settlement all failed.
 We found no way to get the team going again.
 
@@ -213,8 +232,26 @@ Two settlements of the same split that keep and reject the same decisions, and l
 Someone may have built on each settlement before the two meet.
 Alice's computer adds a tablet on top of her settlement, and Carol's adds one on top of hers.
 Both additions have to survive, so it is not enough to pick one settlement and drop the other.
-We haven't designed this yet.
-No settlement screen should ship before we do.
+
+**An approach that worked in a throwaway experiment.**
+Give each settlement an identity made from what it decided: the split, the decisions kept, the decisions rejected, and the team that results.
+Wherever the spine compares two histories, it compares these identities instead of the settlements' own IDs.
+Both signed settlements stay on record.
+A withdrawal changes nothing about the team, so it counts as the settlement it switches to.
+
+- Both tablets survived, and everyone built the same join.
+- When later changes conflicted, only those needed a person, and Bob stayed out meanwhile.
+- If one signer withdrew, the other's settlement still stood.
+- Removing Bob with and without rejecting his laptop stayed two different decisions.
+- In 1,000 random schedules with four people, every team settled and kept every new computer.
+  On the current spine, all 239 schedules with more than one settlement got stuck, out of 300.
+
+One gap remains.
+Suppose Alice adds a tablet, and then withdraws the settlement it was built on.
+Someone can still keep the tablet, but only by building on Alice's own withdrawal, because only that one carries her earlier settlement as evidence.
+The screen would have to pick the right one for them.
+
+None of this is in the spine yet, and no settlement screen should ship before it is.
 
 ## If people never agree
 
@@ -246,8 +283,9 @@ The software now checks such changes separately and combines them without asking
 1. **Is a person responsible only for what they were shown?**
    We suggest yes.
    The rule about joins should then change, once we know that it always finishes.
-2. **Should "Remove Bob" reject his laptop, so that Bob is asked?**
-   We suggest yes.
+2. **Should "Remove Bob" also reject the laptop he had just linked?**
+   We suggest no.
+   Rejecting it is a separate choice, and Bob is told either way.
 3. **May someone withdraw a settlement when the other version removes them?**
    We suggest yes.
 4. **Should refusing tell the others?**

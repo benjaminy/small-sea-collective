@@ -183,7 +183,7 @@ An event is checked against the state at its parent; its signer must be a device
 - Branch events merge iff every ancestry-respecting order of them succeeds and all orders reach equal tables.
   Events that touch different rows can't affect one another, so `policy.merge` checks each group of events that might separately.
   Two device additions affect each other only if they add the same device, or if one adds the device that signs the other.
-  A removal is in one group with everything the removed member's devices signed.
+  A removal is in one group with everything the removed member's devices signed, and with anything that adds one of their keys again.
   Within a group, orders that have applied the same events and reached the same tables continue alike, so each such combination is checked once.
   A group that needs more than 1,024 combinations is too many to check.
   Every device must group and count the same way, or one could accept a join that another refuses.

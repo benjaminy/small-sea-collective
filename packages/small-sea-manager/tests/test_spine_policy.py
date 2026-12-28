@@ -164,6 +164,18 @@ def test_merge_refuses_a_group_with_too_many_combinations(state):
     assert policy.merge(state, approvals) == (None, policy.TOO_MANY)
 
 
+def test_a_removed_members_key_may_be_added_again_beside_an_unrelated_event(state):
+    # The removal deletes the row that the later addition writes, so the two belong together.
+    state, _ = policy.apply_ordinary(state, "b", add("bob", B3))
+    remove = event("x", BASE, "a", {"op": "remove_member", "member_id": "bob"})
+    again = event("y", "x", "a", add("alice", B3))
+    unrelated = event("z", BASE, "c", add("carol", C2))
+    for order in itertools.permutations([remove, again, unrelated]):
+        merged, reason = policy.merge(state, list(order))
+        assert reason is None
+        assert merged["devices"][B3]["member_id"] == "alice"
+
+
 def test_a_conflict_is_found_among_many_unrelated_events(state):
     clash = [event("x", BASE, "a", {"op": "remove_member", "member_id": "bob"}),
              event("y", BASE, "b", add("bob", B3))]
@@ -201,9 +213,12 @@ def _try_every_order(base, events, joined):
 
 
 def test_merge_agrees_with_trying_every_order_on_random_events(state):
-    """Every event is valid on its own branch; some build on a join of earlier events."""
+    """Every event is valid on its own branch; some build on a join of earlier events,
+    and some add a device key that the team already had at the start."""
+    for signer, member, key in (("b", "bob", B3), ("c", "carol", C2)):
+        state, _ = policy.apply_ordinary(state, signer, add(member, key))
     outcomes = {(merges, join): 0 for merges in (True, False) for join in (True, False)}
-    for seed in range(400):
+    for seed in range(1000):
         rng = random.Random(seed)
         branches, events, joined = [(BASE, state)], [], {}
         while len(events) < 5:
@@ -216,6 +231,7 @@ def test_merge_agrees_with_trying_every_order_on_random_events(state):
                 add(member, rng.choice([A2, A3, B3, C2]), "tablet"),
                 {"op": "retire_device", "device_key": rng.choice(sorted(there["devices"]))},
                 {"op": "remove_member", "member_id": rng.choice(["alice", "bob", "carol"])},
+                {"op": "remove_member", "member_id": rng.choice(["alice", "bob", "carol"])},
             ])
             after, reason = policy.apply_ordinary(there, signer, payload)
             if reason:
@@ -226,6 +242,7 @@ def test_merge_agrees_with_trying_every_order_on_random_events(state):
             if together:
                 joined[f"j{len(events)}"] = [e["id"] for e in events]
                 branches.append((f"j{len(events)}", together))
+        rng.shuffle(events)
         expected = _try_every_order(state, events, joined)
         assert policy.merge(state, events, joined)[0] == expected, seed
         on_join = any(e["body"]["parents"][0] in joined for e in events)

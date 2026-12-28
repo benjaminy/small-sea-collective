@@ -154,14 +154,16 @@ def _groups(base_state, events):
         signer, payload = event["body"]["author"], event["body"]["payload"]
         reads = {("device", signer), *(("member", m) for m in members.get(signer, ()))}
         if payload["op"] == "remove_member":
-            # Also deletes the member's devices. Whoever adds or uses one reads this row.
-            changed = ("member", payload["member_id"])
+            # Also deletes the rows of the member's devices.
+            changed = {("member", payload["member_id"]),
+                       *(("device", key) for key, owners in members.items()
+                         if payload["member_id"] in owners)}
         elif payload["op"] == "replace_encryption_key":
-            changed = ("device", signer)
+            changed = {("device", signer)}
         else:
-            changed = ("device", payload["device_key"])
-        written.add(changed)
-        for row in reads | {changed}:
+            changed = {("device", payload["device_key"])}
+        written |= changed
+        for row in reads | changed:
             users.setdefault(row, []).append(i)
 
     group_of = list(range(len(events)))  # position -> a position in its group; a group's first points to itself
