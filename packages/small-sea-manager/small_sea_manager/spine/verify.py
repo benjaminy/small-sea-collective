@@ -72,6 +72,8 @@ def verify(bundle_bytes: bytes, origin: str) -> dict:
                         found["missing"], tip)
 
     def state_before(obj):
+        if obj["body"]["kind"] == "withdrawal":  # its signer had standing where the decision began
+            obj = obj["copies"][0]
         parents = obj["body"].get("parents")
         return evaluator.result(parents[0])["state"] if parents else None
 

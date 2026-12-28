@@ -291,12 +291,11 @@ class Device:
         """Sign the switch to the other head and carry the decision we withdraw."""
         with self.engine.begin() as conn:
             v = self._view(conn)
-            if ("withdrawal" not in v["may_publish"] or decision != self._choices(conn)[0]
-                    or replacement not in v["contested"]):
-                raise Refused("withdrawal needs the followed decision and its competitor")
             identity = reconcile.Evaluator(
                 history.build_lookup(self._objects(conn), self.genesis_bytes)).identity
-            if identity(replacement) not in map(identity, v["heads"]):
+            others = [identity(head) for head in v["heads"] if head != decision]
+            if ("withdrawal" not in v["may_publish"] or decision != self._choices(conn)[0]
+                    or identity(replacement) not in others):
                 raise Refused("withdrawal needs the followed decision and its competitor")
             payload = {"copies": [self._get(conn, decision).hex()]}
             encoded = encoding.make_event(self.seed, self.origin, "withdrawal", replacement,

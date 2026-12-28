@@ -189,13 +189,20 @@ After that, there are two ways to finish.
 A third teammate can't settle it for everyone.
 A settlement can cover ordinary decisions, but not another settlement.
 
-**A gap: Bob can't withdraw.**
+**Bob can agree to leave (today).**
 Suppose the team agrees that Bob leaves, and Bob agrees too.
-Withdrawing takes a computer that is still in the team under the version being kept, and Bob's isn't.
-So the friendliest ending is the one the software doesn't allow, and everyone else has to refuse his version by hand.
+He can withdraw his version even though the other one removes him, and everyone else carries on without having to dismiss his version by hand.
+He had the right to sign it, and withdrawing only takes back his own word.
+It lets him do nothing else in the team.
 
-We suggest letting a signer withdraw their own settlement even if the other version removes them.
-They had the right to sign it, and withdrawing only takes back their own word.
+His withdrawal still has to reach the others.
+A Hub refuses to read a removed teammate's storage, so once people follow the removal, they won't fetch anything from Bob.
+We haven't worked out how his last word should travel.
+Bob could send it to one teammate, who passes it on, since anyone can check his signature.
+
+**When politeness crosses.**
+Alice might withdraw for Bob's version while Bob withdraws for hers.
+Then both versions still stand, with the names swapped, and each person has to accept one and refuse the other.
 
 **Leftovers.**
 Choosing a version may not finish the job.
@@ -265,7 +272,5 @@ The software now checks such changes separately and combines them without asking
 2. **Should "Remove Bob" also reject the laptop he had just linked?**
    We suggest no.
    Rejecting it is a separate choice, and Bob is told either way.
-3. **May someone withdraw a settlement when the other version removes them?**
-   We suggest yes.
-4. **Should refusing tell the others?**
+3. **Should refusing tell the others?**
    We suggest yes, by default.

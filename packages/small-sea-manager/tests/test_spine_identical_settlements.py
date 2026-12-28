@@ -156,6 +156,70 @@ def test_a_withdrawal_waits_for_the_base_of_the_settlement_it_withdraws(w):
     assert look(w, "R", "new", "W")["objects"]["W"][0] == "pending"
 
 
+def _device(w, tmp_path, name, *raws):
+    device = Device.create(tmp_path / f"{name}.db", SEEDS[name], w.g_bytes)
+    for raw in raws:
+        device.receive(raw)
+    return device
+
+
+@pytest.mark.parametrize("keep_laptop", [False, True])
+def test_a_removed_person_can_withdraw_and_the_others_go_on(w, tmp_path, keep_laptop):
+    if keep_laptop:  # Remove Bob, but keep the record that the laptop was his.
+        w.objects["R"] = w.r("R", w.proposal(["Y", "X"], []), [w.X, w.Y])
+    removal = oid(w.objects["R"])
+    both = (w.P, w.X, w.Y, w.objects["R"], w.objects["RB"])
+    bob = _device(w, tmp_path, "b", w.P, w.Y, w.X)
+    kept = bob.publish_reconciliation([w.id("X"), w.id("Y")], [w.id("Y")], [w.id("X")])
+    alice = _device(w, tmp_path, "a", *both[:4], kept)
+    assert alice.view()["classification"] == "owner must choose"
+
+    bob.receive(w.objects["R"])
+    withdrawal = bob.publish_withdrawal(oid(kept), removal)
+    alice.receive(withdrawal)
+    v = alice.view()
+    assert v["classification"] == "followed"
+    assert tables(v["acting_state"]) == BOB_OUT
+    alice.publish(add("alice", "a2"))
+
+    found = verify.verify(alice.export_bundle(), w.g)
+    assert found["status"] == "valid"
+    assert any(step["description"].startswith("Bob (device b) withdraws") for step in found["chain"])
+    alice.close()
+    bob.close()
+
+
+def test_a_removed_person_can_only_withdraw(w):
+    """Their old standing lets them take back their word, and nothing else."""
+    withdraw(w, "WB", "b", "RB", "R")
+    event(w, "B3", "b", "WB", add("bob", "b3"))
+    withdraw(w, "WC", "b", "RC", "RB")
+    v = look(w, "R", "RB", "RC", "WB", "B3", "WC")
+    assert v["objects"]["WB"] == OK
+    assert v["objects"]["B3"][:2] == ("invalid", "signer is not a device")
+    assert v["objects"]["WC"][:2] == ("invalid", "only the original signer can withdraw")
+    assert v["classification"] == "followed" and v["tables"] == BOB_OUT
+
+
+def test_a_withdrawal_needs_a_different_decision(w):
+    withdraw(w, "W", "c", "RC", "R")
+    assert look(w, "R", "RC", "W")["objects"]["W"][:2] == (
+        "invalid", "the two decisions are the same")
+
+
+def test_two_people_who_each_withdraw_for_the_other_must_still_choose(w, tmp_path):
+    withdraw(w, "WB", "b", "RB", "R")
+    alice = _device(w, tmp_path, "a", w.P, w.X, w.R, w.Y, w.objects["RB"])
+    alice.publish_withdrawal(w.id("R"), w.id("RB"))
+    alice.receive(w.objects["WB"])
+    assert alice.view()["classification"] == "owner must choose"
+    alice.accept(w.id("R"))
+    alice.refuse(w.id("RB"))
+    v = alice.view()
+    assert (v["classification"], tables(v["acting_state"])) == ("followed", BOB_OUT)
+    alice.close()
+
+
 def _schedule(seed):
     """Alice's and Carol's devices settle, add devices and exchange at random."""
     rng, w = random.Random(seed), Team()

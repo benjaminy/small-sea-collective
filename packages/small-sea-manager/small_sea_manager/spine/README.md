@@ -142,8 +142,10 @@ Reconciliations that reach the same state but reject different events are differ
 **Withdrawal** lets a signer switch to a competing reconciliation and record both decisions.
 The device signs a withdrawal with the replacement reconciliation as its parent and the original reconciliation as its only embedded copy.
 Both reconciliations must be valid, have the same base and name the same tips.
-The replacement must reject at least one event the original adopted.
-The withdrawal must use the original signing key, and that key must still represent an active device under the replacement.
+The two must be different decisions.
+The withdrawal must use the original signing key.
+That key needs no standing under the replacement, so someone whom the replacement removes can still agree to it.
+Taking back their own decision is all that lets them do.
 The withdrawal inherits the replacement's state.
 A reader can check these facts without knowing which heads the signer had seen.
 
@@ -164,7 +166,8 @@ A reader can check these facts without knowing which heads the signer had seen.
    - **Owner must choose** if a reconciliation on the heads' history rejects an event that the followed head's history includes.
      The acting state stays the followed head's.
      The Manager may publish a reconciliation.
-     When the two heads are the reconciliation it follows and a contested alternative, it may also sign a withdrawal under the rules above.
+     When the two heads are the reconciliation it follows and a different one on the same split, it may also sign a withdrawal under the rules above.
+     The same holds in a conflict, where neither rejects anything the followed one kept.
      The owner accepts by following that reconciliation, or refuses it, which puts the device back at the split.
    - **Followed** with one head; the acting state is its state.
    - With several heads, the base is their nearest common ancestor.

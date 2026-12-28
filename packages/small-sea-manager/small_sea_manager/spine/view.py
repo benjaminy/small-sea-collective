@@ -245,13 +245,17 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
             if (kind(object_id) == "reconciliation"
                     and seen & set(lookup.objects[object_id]["body"]["payload"]["rejected"])):
                 contested.add(object_id)
+    paused = RESOLVING_KINDS
+    if len(heads) == 2 and followed in heads:
+        (other,) = set(heads) - {followed}
+        if kind(other) == "withdrawal":
+            other = parent(other)
+        if kind(followed) == kind(other) == "reconciliation" and (
+                identity(parent(followed)) == identity(parent(other))):
+            paused = [*paused, "withdrawal"]
     if contested:
         state = evaluator.result(followed)["state"]
-        kinds = RESOLVING_KINDS
-        if (len(heads) == 2 and followed in heads and kind(followed) == "reconciliation"
-                and {identity(c) for c in contested} & {identity(h) for h in heads}):
-            kinds = [*kinds, "withdrawal"]
-        return _view(objects, heads, "owner must choose", base, state, kinds,
+        return _view(objects, heads, "owner must choose", base, state, paused,
                      contested=sorted(contested))
     if len(heads) == 1:
         state = disposition(heads[0])["state"]
@@ -262,7 +266,7 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
     tip_base, after = reconcile.split_point(evaluator, tip_chains)
     branch = {object_id for objects_after in after for object_id in objects_after}
     if len(tips) < 2 or any(kind(object_id) not in ("ordinary", "join") for object_id in branch):
-        return _view(objects, heads, "conflict", base, base_state, RESOLVING_KINDS)
+        return _view(objects, heads, "conflict", base, base_state, paused)
     merged, reason = reconcile.merge_events(
         evaluator, disposition(tip_base)["state"], reconcile.events_after(evaluator, tip_base, tips))
     if reason == policy.TOO_MANY:

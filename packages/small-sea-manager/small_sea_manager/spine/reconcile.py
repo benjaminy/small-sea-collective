@@ -148,7 +148,11 @@ class Evaluator:
         return history._result("valid", state=state)
 
     def _withdraw(self, obj, parent, state):
-        """Only the original signer can yield to a competing decision on the same split."""
+        """Only the original signer can yield to a different decision on the same split.
+
+        The signer may have no standing under that decision, which may remove them.
+        They only take back their own word.
+        """
         old = obj["copies"][0]
         author = obj["body"]["author"]
         a, b = parent["body"], old["body"]
@@ -160,14 +164,14 @@ class Evaluator:
             return _fail("shape", "missing the base of the withdrawn decision", "incomplete", [old_base])
         if self.identity(a["parents"][0]) != self.identity(old_base):
             return _fail("shape", "withdrawal needs two decisions on the same split")
-        if author != b["author"] or author not in state["devices"]:
-            return _fail("authority", "only the original signer with current authority can withdraw")
-        if not set(a["payload"]["rejected"]).intersection(b["payload"]["adopted"]):
-            return _fail("shape", "the new decision must reject something the signer kept")
+        if author != b["author"]:
+            return _fail("authority", "only the original signer can withdraw")
         # Both parents have one identity, so the original's base is already known.
         found = self.result(old["id"])
         if found["status"] != "valid":
             return _fail("original", "invalid withdrawn decision", found["status"], found["missing"])
+        if self.identity(old["id"]) == self.identity(parent["id"]):
+            return _fail("shape", "the two decisions are the same")
         return _result(None, "valid", state=state)
 
     def _check(self, r):

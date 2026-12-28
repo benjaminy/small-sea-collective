@@ -334,7 +334,8 @@ It records Bob's change of mind but says nothing about the call.
   When Bob received that update, his device showed both heads and paused again.
 
 The [spine rules](../../packages/small-sea-manager/small_sea_manager/spine/README.md) deliberately cover a narrow case.
-Only the original signing device can withdraw its decision, and it must still have authority under the decision it now backs.
+Only the original signing device can withdraw its decision.
+It needs no authority under the decision it now backs, so someone whom that decision removes can still agree to it.
 A reader who followed Bob first still has to choose whether to accept Alice's decision.
 Withdrawing a decision stops it competing on its own.
 It gives Bob no power to discard someone else's later work.
