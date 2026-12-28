@@ -87,6 +87,10 @@ The cost is more keys, and we should count them.
 
 ### 1. See what happens today when the writer is gone
 
+**Done.**
+Every prediction below held.
+[The results](../Experiments/lost_writer/README.md) say what worked, what didn't and what we haven't shown.
+
 Use local MinIO, real Hubs and real Managers.
 Write the predictions first.
 
@@ -149,10 +153,13 @@ Add what we learn to the [prior-art note](../Documentation/history-access-prior-
 
 So far I have read only search summaries of the last two and of Key Regression.
 
-### 3. Run the same story through B, C, D and E
+### 3. Run the same story through B and E
+
+Step 1 showed that today's design nearly works for this story, so we'll compare it with only the two strongest replacements.
+Add C or D if the reading gives us a reason.
 
 Build a small throwaway model in a new directory under `Experiments/`, with real encryption from a standard library and no Hub or network.
-Give every design the story from step 1, and record whether Bob can decrypt the losing upload.
+Give both designs the story from step 1, and record whether Bob can decrypt the losing upload.
 Step 1 already answers what Bob learns from Git history, which shouldn't depend on the encryption.
 If a design changes which history Bob receives, ask that question again.
 For E, include the complete ancestry of each offered Git commit, the original signatures and the evidence Bob needs to check each author's authority.
