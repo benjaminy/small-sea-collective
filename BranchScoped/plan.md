@@ -73,6 +73,10 @@ One mechanism does all three today, which makes it hard to see what we need.
 Our NoteToSelf encryption already works much like it.
 If B exposes something we care about, see whether C, D or E avoids that exposure and at what cost.
 
+**E covers only how Bob gets old work**, so it needs a partner to encrypt everyday uploads.
+We'll pair it with today's Sender Keys first.
+It could be paired with B instead.
+
 **No design may assume that the team agrees on its members.**
 Keybase changes one key for the whole team, and a server puts those changes in order.
 We have no server, and [the Constitution work](../Documentation/crypto/simplest-constitution.md) is heading toward each computer deciding for itself whom it accepts.
@@ -97,32 +101,36 @@ Write the predictions first.
    Record which stored links change.
 5. For Core, the registry and each folder separately, record whether Bob can **fetch** the bytes, **open** them, **check who wrote them**, and **use** them.
    If Bob can't discover a folder through the registry, record that before trying its known path separately.
-6. Bob publishes, and the laptop reads it.
-7. Carol, who could read everything before, still can.
+6. The laptop edits the phone's folder and pushes it.
+   Record again what Bob can do with that folder.
+7. Bob publishes, and the laptop reads it.
+8. Carol, who could read everything before, still can.
 
 **Prediction:** Core works, and Bob can read the registry, discover both folders and use the folder the laptop uploaded last.
 The phone's folder fails, because each computer uploads again only what it uploaded itself.
+It starts working once the laptop edits it, because the laptop's first upload to a folder carries the full history.
+Then today's gap covers only folders that nobody has edited since the phone was lost.
 I read that in the code and haven't run it.
 
 If everything works, the question becomes whether today's design is worth its complexity, and step 3 can be smaller.
 
-#### Run the publication race twice
+#### Run the publication race in two folders
 
-Repeat the [earlier Git experiment](../Documentation/crypto/sharing-history.md#one-edit-two-histories) in the folder the laptop publishes last.
-The laptop uploads a commit with unique wording, but the phone wins the race to publish.
+Repeat the [earlier Git experiment](../Documentation/crypto/sharing-history.md#one-edit-two-histories) in two extra folders that the laptop publishes last.
+In each, the laptop uploads a commit with unique wording, but the phone wins the race to publish.
 The laptop then publishes a resolution with the phone's file tree.
-Start Bob from scratch in each run.
+One set of Hubs and Managers, and one Bob, can then answer both cases.
 
-- In the control, the resolution names only the phone's commit as its parent.
-- In the second run, it names both commits as parents.
+- In the control folder, the resolution names only the phone's commit as its parent.
+- In the second folder, it names both commits as parents.
 
-For each run, ask two separate questions.
+For each folder, ask two separate questions.
 Can Bob recover the unique wording from the history he receives while the store withholds the losing bundle and link?
 If the store then supplies those original objects, can Bob decrypt the losing bundle with the keys he received?
 
-**Prediction:** If Bob receives the full Git history, he can recover the wording only in the two-parent run, even if he can't decrypt the original bundle.
+**Prediction:** If Bob receives the full Git history, he can recover the wording only in the two-parent folder, even if he can't decrypt the original bundle.
 Record when the race happens relative to the key replacement.
-Before each run, predict whether Bob can decrypt the losing bundle under that design.
+Predict beforehand whether Bob can decrypt the losing bundle.
 
 ### 2. Read a few things closely
 
@@ -144,11 +152,15 @@ So far I have read only search summaries of the last two and of Key Regression.
 ### 3. Run the same story through B, C, D and E
 
 Build a small throwaway model in a new directory under `Experiments/`, with real encryption from a standard library and no Hub or network.
-Give every design both runs from step 1 and record both answers about the losing upload.
+Give every design the story from step 1, and record whether Bob can decrypt the losing upload.
+Step 1 already answers what Bob learns from Git history, which shouldn't depend on the encryption.
+If a design changes which history Bob receives, ask that question again.
 For E, include the complete ancestry of each offered Git commit, the original signatures and the evidence Bob needs to check each author's authority.
 Record separately whether Bob can use the snapshot, whether he can verify the latest stored publication while the team is idle, and whether he can fetch the laptop's next update.
 Have the laptop publish that update before Bob publishes, and keep the phone offline throughout.
 Then Alice stops accepting Bob, one of Carol's computers doesn't hear about it for a while, and someone steals the laptop.
+Alice now has no computer left, so each of Carol's computers must stop accepting the laptop for itself.
+Record what the thief can read until each one does.
 
 For each design, record:
 
