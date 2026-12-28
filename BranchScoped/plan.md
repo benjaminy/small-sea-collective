@@ -28,8 +28,16 @@ If the Hub then trusted that table alone, **whoever could get a false row into i
 I haven't checked whether anyone could.
 We shouldn't depend on it: the Hub must trace the uploader's key the same way a delivery is checked now.
 
-That check drops people who have been removed.
-If we want to read their old uploads (finding 3), the Hub needs a slightly different question: "was this ever one of Bob's computers?"
+**Opening Bob's work and accepting it are different things**, and the Hub has to keep three questions apart:
+
+| Question | What answers it | After Alice removes Bob |
+|---|---|---|
+| Did this key ever belong to one of Bob's computers? | Records traced back to the team's first member, including people since removed | Still yes, so his old uploads open |
+| Does this computer accept Bob's work now? | The same records, with removals applied | No |
+| Has this computer already accepted this commit? | The Hub's own list of commits it has seen | Yes for old work; for anything else, it asks a person |
+
+Only the first decides whether an upload opens.
+Holding someone's key never makes their work acceptable.
 
 ### 2. Comparing lists of members can miss a removal
 
@@ -38,10 +46,15 @@ Suppose the laptop accepts Bob and gives him the phone's key, then removes him, 
 The phone learns both facts at once.
 Bob was never on its list, so it sees no removal and keeps using a key that he has.
 
-**So each key should record which people and computers were already removed when it was made.**
+**A rule to try:** each key records which people and computers were already removed when it was made.
 Before each upload, the Hub compares that with what Core says now.
 If someone else has been removed since, it makes a new key first.
-Checking at the upload also covers an upload that starts before the Hub's next background pass.
+Checking at the upload should also cover one that starts before the Hub's next background pass.
+
+We'll try this in [the small model](../Experiments/keys_for_kept_work/README.md) before step 4 depends on it.
+
+No rule can make a computer act on a removal it hasn't heard about.
+Until the phone hears, it goes on sharing with Bob, just as Carol's tablet does.
 
 ### 3. Removing someone deletes the keys to their old uploads, but only on one computer
 
@@ -54,8 +67,7 @@ But it conflicts with our promise that nobody loses access because someone else 
 
 I'd keep the keys everywhere.
 The Hub already checks each commit, and asks a person about any that a removed teammate signed and this computer hadn't seen.
-So Bob's late work would raise a question, not slip in.
-This is question 1 below.
+So Bob's late work should raise a question, not slip in, and step 5 checks that.
 
 ## The work
 
@@ -80,6 +92,14 @@ It gives away no folders and nothing later.
 
 **Prediction:** Bob joins, and reads Core after he is admitted.
 The part I'm least sure of is whether his Hub collects Alice's delivery without her key to start from.
+
+**Before moving on, show all four of these:**
+
+- Bob joins, and collects his first ordinary delivery.
+- He can read Alice's later Core updates.
+- Someone who has the token and can download everything in Alice's storage can open the snapshot and nothing else.
+- The checks on the inviter still work.
+  They use the name of Alice's computer, which the token's sender key carries today, so the token must name it separately.
 
 ### 2. Build the new encryption by itself
 
@@ -116,7 +136,18 @@ Change the expectations in [the experiment](../Experiments/lost_writer/README.md
 
 ### 4. Switch over
 
-The upload format, the stored keys and the deliveries have to change together, so this is one large change.
+The upload format, the stored keys and the deliveries have to change together.
+We can still build most of it beforehand, so that **every commit passes its tests**:
+
+1. Try the rule from finding 2 in the small model.
+2. List the teams on this computer that hold old uploads, and ask before anything makes them unreadable.
+3. Add the new storage, with nothing using it.
+4. Add the new deliveries and the check on the uploader, tested by themselves.
+5. Switch uploads and reads over in one small commit.
+6. Show that the lost-phone story passes.
+7. Delete the old code in a commit of its own.
+
+What has to change:
 
 - **Storage:** one table of keys, found by team and label, and a note of which one this computer uses now.
   Reading never changes it.
@@ -127,20 +158,20 @@ The upload format, the stored keys and the deliveries have to change together, s
 - **Finding a missing key:** today the Manager looks only for a delivery from the computer that made the upload.
   It should try each of that person's computers, since the phone may be gone.
 - **Linking a new computer:** give it every key that its sibling holds.
-- **Removing someone:** make a new key.
-  Whether to keep theirs depends on question 1.
+- **Removing someone:** make a new key, and keep theirs.
 
-Then delete the chain, its saved keys, the record of where each reader starts, the "published before your key" error, and the Manager's copy of the key code.
+The last commit deletes the chain, its saved keys, the record of where each reader starts, the "published before your key" error, and the Manager's copy of the key code.
 
 ### 5. Test the endings
 
 - **The lost phone:** the story passes as step 3 says.
 - **Bob is removed.**
-  He can't open what Alice's computers upload next, including in the case from finding 2.
-  If we keep his keys, Alice can still open what he uploaded before, and anything he uploads later raises a question.
-- **Carol hasn't heard.**
-  Bob can still open what her computer uploads, until it learns of the removal.
-  This is expected, and the test records it.
+  - A computer of Alice's that knows makes a new key before its next upload, even if it never knew that Bob had joined.
+  - A computer that doesn't know, hers or Carol's, goes on sharing with him until it hears.
+    This is expected, and the test records it.
+- **Bob's work after that.**
+  Alice's computer can open his old uploads, and accepts the commits it had already seen.
+  It can open his new ones too, but asks her before accepting anything in them.
 - **A false row in Core** doesn't let Carol sign as Alice.
 - **A removal arrives during an upload.**
   Whichever happens first, the next upload uses the new key.
@@ -159,12 +190,15 @@ Correct the recommendation with what we learned, and mark which parts now exist.
 Mark the [Sender Keys account](../Documentation/crypto/sender-keys.md) as history.
 Update the Hub and Manager specs, the Cuttlefish README, and issue 264.
 
+Say near the top of the recommendation, not in a footnote:
+**this branch builds only the list of keys, so a newcomer can still be shown old work as if it were current.**
+
 ## What must stay true
 
 - A computer rejects forged, altered or misplaced uploads.
 - Whoever supplies a key can't change who the work appears to be from.
 - Any computer can stop sharing new work without waiting for the others.
-- Nobody loses access to work because someone else joined or left, if the answer to question 1 is yes.
+- Nobody loses access to work because someone else joined or left.
 - When a key is missing, the software says so, and never treats the upload as absent.
 
 ## When to stop and ask
@@ -186,23 +220,17 @@ Update the Hub and Manager specs, the Cuttlefish README, and issue 264.
 - **A specialist's review.**
   We still need one before real people depend on this.
 
-## Questions for a human
+## Answered on December 28, 2026
 
-None of these holds up steps 1 to 3.
-
-1. **After Alice removes Bob, may her computers still open his old uploads?**
-   I'd say yes, for the reasons in finding 3.
-   The cost is that her Hub would also open his new uploads and rely on the commit check to stop them, where the missing key stops them today.
-2. **What should we do about one stolen computer?**
+1. **After Alice removes Bob, her computers may still open his old uploads.**
+   A person still decides about any of his work that they hadn't seen.
+2. **Removing one stolen computer can wait.**
    Today's records can remove a person, but not one of their computers.
-   I'd make the new-key rule work for a single computer, test it with a made-up removal, and leave the real button to [the Constitution work](https://github.com/benjaminy/small-sea-collective/issues/329).
-   The alternative is a button that only stops *sending* keys to that computer.
-   It's quick to build, but a thief could still publish as Alice, so people might think they were safer than they are.
-   Until we have the real one, the promise about new work covers removed people, not stolen computers.
-3. **Is there any team whose uploads you want to keep?**
-   After step 4, the new code can't open anything uploaded with the old code.
-   Each computer keeps its own unencrypted copies, but the simplest path is to make test teams again.
-4. **May I delete old experiment code that only works with Sender Keys?**
-   Several experiments use the chain directly, such as the recovery helpers in `Experiments/sibling_core_divergence`.
-   I'd keep every write-up, note the last commit where its code runs, and delete the parts that no longer can.
-   The small model in `Experiments/keys_for_kept_work` compares designs against Sender Keys, so I'd move the old chain code there.
+   The new-key rule should work for a single computer, tested with a made-up removal, but the real button belongs to [the Constitution work](https://github.com/benjaminy/small-sea-collective/issues/329).
+   Until then, a stolen computer can open its team's new work and publish as its owner, and the documents must say so.
+3. **Don't assume that test teams can be thrown away.**
+   Step 4 starts with a list of them.
+4. **Old experiment code may go, selectively.**
+   Keep every write-up, name a commit where its code runs, and keep experiments that still answer a question.
+   The old lost-phone story runs at `9fbf7e6`, so anyone can compare it with the new one.
+   The small model compares designs with Sender Keys, so the old chain code moves there.
