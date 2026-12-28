@@ -6,6 +6,7 @@ Give each computer one lasting key for everything it uploads, and have it make a
 When it accepts a newcomer, it sends them its old keys and the newest commits it knows about.
 
 This is our leading candidate, not a finished protocol.
+It doesn't solve the problem of being shown an old copy as if it were new, or say what to do when people's reports conflict.
 [Three questions](#settle-these-before-building) need answers before we build it.
 We are amateurs at this, and a specialist should review it before real people depend on it.
 
@@ -84,7 +85,8 @@ Alice's laptop could lie and tell Bob that an old commit is the newest.
 - **If the storage provider is honest**, Bob fetches the newer work himself, and the lie does nothing.
 - **If the provider helps the liar**, it shows Bob the matching old copy, and he is fooled.
 
-Bob can catch the second lie only if he hears from someone else, such as Carol.
+To catch the second lie, Bob needs a true report from someone else, such as Carol.
+That isn't enough by itself: his computer also has to keep her report and compare it with the laptop's, which our model doesn't always do.
 The design should say so plainly, and should never tell Bob that he is "up to date" on the inviter's word alone.
 
 ### 2. What if two people tell Bob different things?
@@ -98,13 +100,24 @@ If the laptop's came first, he was fooled, although Carol had told him the truth
 I suggest the following, which we haven't built or tested:
 
 - Bob's computer keeps every report, and who made it.
-- If one reported commit builds on the other, one person was only behind, and the newer commit stands.
-- If neither builds on the other, or Bob can't get a commit that someone reported, his computer tells him who said what.
+- A report is a reason to look, not a fact.
+  It counts as confirmed only when Bob's computer finds an upload by one of Alice's computers that holds the reported commit.
+- If one confirmed commit builds on the other, one person was only behind, and the newer commit stands.
+- If neither builds on the other, or a report can't be confirmed, his computer tells him who said what.
+  For example: "Carol says there's something newer in Alice's folder, but I can't find it there."
 - He can read what he has in the meantime.
   Before he publishes on top of a disputed folder, his computer asks him.
 
-A false report could cause a needless warning.
-It couldn't hide or change anyone's work.
+The second point guards against a trick that we found by reasoning and haven't run.
+Carol makes her own commit on top of Alice's newest one, and tells Bob that it's the newest in Alice's folder.
+It really does build on Alice's commit, so a computer that trusted the report would treat Alice's true upload as an old copy.
+Checking who wrote the commit wouldn't settle it, because Alice's folder can properly hold commits that Carol wrote.
+
+A report could instead carry Alice's signed upload as proof.
+That would show that one of her computers uploaded it, but not that it won its race or is still the newest.
+
+**We expect that a false report could then cause only a needless warning, but that is a guess until we attack it.**
+Too many needless warnings would also do harm, by teaching Bob to ignore them.
 
 ### 3. Who gathers the newest commits?
 
@@ -173,6 +186,7 @@ Changing the encryption fixes neither of these.
 ## What to do next
 
 1. Build and attack the way to handle different reports, in [the model](../../Experiments/keys_for_kept_work/README.md).
+   Include Carol's false report about Alice's folder.
 2. Design how apps supply their newest commits.
 3. Replace Sender Keys in the real code, and run [the lost-phone story](../../Experiments/lost_writer/README.md) again.
    It should pass without anyone editing the phone's folder.
