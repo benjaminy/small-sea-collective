@@ -194,11 +194,14 @@ Two questions need a human before we go on:
 - Is E still simple enough to be the baseline?
   Most of what grew is deciding whose word may raise a question.
 
-**Step 3 is half done.**
-The stories have been through B and C together, and [the results](constitution-options.md#b-and-c-together-lists-that-replace-earlier-lists) favor keeping E and borrowing two ideas from the lists.
-What's left:
+**Step 3 is mostly done.**
+The stories have been through B and C together, and [the results](constitution-options.md#b-and-c-together-lists-that-replace-earlier-lists) favor keeping E.
+We then [tried two ideas from the lists in E](constitution-options.md#e-again-with-two-ideas-from-the-lists).
+One answer that covers all of a person's computers helped, and is in the model.
+Agreeing with a change by pointing at it made the model longer, and isn't.
 
-1. Try both ideas in E: one answer that covers all of a person's computers, and agreeing with a change by pointing at it.
-   See whether E gets shorter.
-2. Fill in the comparison of all five options in all seven situations.
-   Options A and D need no new model unless an answer turns out to matter and we can't work it out.
+The model is now 400 lines, so stop adding to E for now.
+
+What's left is to fill in the comparison of all five options in all seven situations.
+Options A and D need no new model unless an answer turns out to matter and we can't work it out.
+Then go on to step 4.

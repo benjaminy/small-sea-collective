@@ -141,6 +141,23 @@ class Computer:
         self._sign("stops" if stop else "accepts", about, question.raised_by)
         self._look_again()
 
+    def decide(self, person, *keep):
+        """Say which of someone's computers to accept, all in one answer."""
+        before = len(self.answers_given)
+        computers = self.computers_of(person)
+        for computer in sorted(computers):
+            differs = (computer in keep) != self.accepts(computer)
+            if computer in {q.about for q in self.questions()}:
+                self.answer(computer, follow=differs)
+            elif differs:
+                (self.accept if computer in keep else self.stop)(computer)
+        for _, kind, about in self.to_review():
+            if kind == "links" and about in keep:
+                self.accept(about)
+        for computer in computers:  # a newly accepted one may have brought news
+            self._settle(computer)
+        del self.answers_given[before + 1 :]
+
     # Sending and receiving
 
     def publish(self):
@@ -216,6 +233,24 @@ class Computer:
             Question(kind, about, frozenset(ids), owner, self._denied_by(kind, about))
             for (kind, about, owner), ids in sorted(found.items())
         ]
+
+    def computers_of(self, person):
+        """All of someone's computers that this one knows of, to decide together.
+
+        Gives each one's name, whether this computer accepts it, who introduced
+        it, and which computers say to stop or accept it.
+        """
+        names = {c for c, owner in self.owners.items() if owner == person}
+        names |= {q.about for q in self.questions() if q.owner == person}
+        return {
+            name: (
+                self.accepts(name),
+                self.introduced_by[name].signer if name in self.introduced_by else None,
+                self._denied_by("accepts", name),
+                self._denied_by("stops", name),
+            )
+            for name in names - {self.name}
+        }
 
     def _denied_by(self, kind, about):
         return frozenset(

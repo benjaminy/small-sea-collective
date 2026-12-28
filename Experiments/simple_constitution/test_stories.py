@@ -1078,3 +1078,143 @@ def test_carol_finds_her_old_laptop_and_keeps_both():
     alice.answer("carol-old", follow=True)
     assert alice.accepts("carol-old") and alice.accepts("carol-new")
     assert bob.questions() == old.questions() == []
+
+
+# One answer for all of a person's computers
+
+
+def test_one_answer_stops_the_phone_and_the_laptop_it_linked():
+    pcs = after_the_theft()
+    alice, bob = pcs["alice-desktop"], pcs["bob-desktop"]
+    pcs["carol-laptop"].stop("carol-phone")
+    tell(pcs["carol-laptop"], alice)
+    assert alice.computers_of("carol") == {
+        "carol-laptop": (True, None, set(), set()),
+        "carol-phone": (True, None, {"carol-laptop"}, set()),
+        "carol-tablet": (True, "carol-phone", set(), set()),
+        "thief-laptop": (True, "carol-phone", set(), set()),
+    }
+    alice.decide("carol", "carol-laptop", "carol-tablet")
+    assert alice.questions() == [] and alice.to_review() == []
+    assert not alice.accepts("carol-phone") and not alice.accepts("thief-laptop")
+    tell(alice, bob)
+    assert len(bob.questions()) == 2  # but both are about Carol's computers
+    bob.decide("carol", "carol-laptop", "carol-tablet")
+    assert bob.questions() == [] and bob.to_review() == []
+    assert bob.accepted() == alice.accepted()
+    assert len(alice.answers_given) == len(bob.answers_given) == 1
+
+
+def test_recovering_carol_with_one_answer_each():
+    pcs = team(**(SIX | {"carol": ["phone"]}))
+    bob = pcs["bob-one"]
+    pcs["carol-new"] = new = bob.vouch("carol-new", "carol")
+    new.stop("carol-phone")
+    del pcs["carol-phone"]
+    tell_everyone(bob, pcs)
+    tell_everyone(new, pcs)
+    for computer in pcs.values():
+        if computer.questions():
+            assert set(computer.computers_of("carol")) == {"carol-phone", "carol-new"}
+            computer.decide("carol", "carol-new")
+    for sender in list(pcs.values()):
+        tell_everyone(sender, pcs)
+    assert asked(pcs) == [] and answers_given(pcs) == 10
+    assert all(c.accepted() == set(pcs) for c in pcs.values())
+
+
+def test_a_good_tablet_is_settled_with_the_lost_phone():
+    pcs = team(**SIX)
+    carol, phone = pcs["carol-one"], pcs["carol-two"]
+    pcs["carol-three"] = phone.link("carol-three")
+    tell_everyone(phone, pcs)
+    carol.decide("carol", "carol-three")
+    del pcs["carol-two"]
+    tell_everyone(carol, pcs)
+    for person in ("alice", "bob", "dave", "eve", "frank"):
+        pcs[f"{person}-one"].decide("carol", "carol-one", "carol-three")
+        tell_everyone(pcs[f"{person}-one"], pcs)
+    assert asked(pcs) == [] and answers_given(pcs) == 5
+    assert not any(c.to_review() for c in pcs.values())
+
+
+def test_dave_puts_everything_right_in_one_answer():
+    dave, from_phone, from_alice, _ = while_dave_is_away()
+    dave.receive(from_phone)
+    dave.answer("carol-laptop", follow=True)
+    dave.receive(from_alice)
+    dave.decide("carol", "carol-laptop")
+    assert dave.questions() == [] and dave.to_review() == []
+    assert dave.accepted() == {"alice-desktop", "carol-laptop", "dave-desktop"}
+    assert len(dave.answers_given) == 2
+
+
+def test_carols_two_links_do_not_cross():
+    pcs = team(alice=["desktop"], carol=["laptop", "phone"])
+    alice, laptop, phone = pcs.values()
+    laptop.link("carol-tablet")
+    phone.link("carol-watch")
+    tell(laptop, alice)
+    tell(phone, alice)
+    assert alice.questions() == []
+    assert set(alice.computers_of("carol")) == alice.accepted() - {"alice-desktop"}
+
+
+def test_refusing_one_change_does_not_bring_more_questions():
+    pcs = team(alice=["desktop"], carol=["laptop", "phone"])
+    alice, laptop, _ = pcs.values()
+    laptop.stop("carol-phone")
+    tell(laptop, alice)
+    alice.decide("carol", "carol-laptop", "carol-phone")
+    for i in range(3):
+        laptop.link(f"carol-{i}")
+        tell(laptop, alice)
+        assert alice.questions() == [] and alice.accepts(f"carol-{i}")
+    assert len(alice.answers_given) == 1
+
+
+def test_an_undecided_bob_does_not_bring_the_phones_links_to_alice():
+    pcs = after_the_theft()
+    alice, bob, phone = (
+        pcs[n] for n in ("alice-desktop", "bob-desktop", "carol-phone")
+    )
+    alice.decide("carol", "carol-laptop", "carol-tablet")
+    before = alice.accepted()
+    for i in range(3):
+        phone.link(f"thief-{i}")
+        tell(phone, bob)
+        tell(bob, alice)
+    assert bob.accepts("thief-2")
+    assert alice.questions() == [] and alice.accepted() == before
+
+
+def test_news_from_a_computer_accepted_in_the_same_answer_is_dealt_with():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["laptop"])
+    alice, bob, _ = pcs.values()
+    new = bob.vouch("carol-new", "carol")
+    new.stop("carol-laptop")
+    tell(bob, alice)
+    tell(new, bob)
+    tell(bob, alice)
+    alice.decide("carol", "carol-laptop", "carol-new")
+    assert alice.accepts("carol-laptop") and alice.accepts("carol-new")
+    assert alice.questions() == []
+
+
+def test_deciding_about_carol_settles_nothing_about_frank():
+    alice, bob, _, frank = bob_brings_in_frank()
+    alice.answer("frank-desktop", follow=True)
+    frank.link("frank-laptop")
+    tell(frank, alice)
+    alice.stop("bob")
+    before = alice.to_review()
+    assert ("bob", "links", "frank-laptop") in before
+    alice.decide("dave", "dave-desktop")
+    assert alice.to_review() == before
+
+
+def test_deciding_about_her_own_computers_leaves_out_this_one():
+    pcs = team(alice=["desktop", "laptop"], bob=["desktop"])
+    desktop = pcs["alice-desktop"]
+    desktop.decide("alice")
+    assert desktop.accepted() == {"alice-desktop", "bob-desktop"}

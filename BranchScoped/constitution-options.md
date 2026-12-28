@@ -706,4 +706,81 @@ E took several rounds to find its exceptions, and this model has had one, so 263
   In the lists model, agreeing with Alice means following her version, so nobody has to work out what a reply answers.
   E's rules about replies might get shorter this way.
 
-We haven't tried either in E.
+We tried both [in the next section](#e-again-with-two-ideas-from-the-lists).
+The first helped and the second didn't.
+
+## E again, with two ideas from the lists
+
+**Pointing.**
+When Alice agrees with Carol's warning, her computer no longer signs a stop of its own.
+It publishes its owner's answers, and each one points at the changes it answered, for or against.
+A computer asks its owner when a computer it accepts agrees with a change that differs from its own answer, and its owner hasn't dealt with that change yet.
+Only answers the owner gave on that computer are published, so an undecided Bob says nothing.
+If someone refuses news about their own computers, their computer signs a change saying so, because nobody else can speak for them.
+
+**One answer per person.**
+When Alice is asked about any of Carol's computers, she sees all of them: which she accepts, who introduced each one, and who says to stop or accept it.
+She says which ones to keep, and her computer records a separate answer for each.
+
+### Predictions
+
+We wrote these before changing the model.
+
+77. Every story comes out as before, with the same number of answers.
+78. The rules about replies disappear, and the model with pointing alone is shorter than 365 lines.
+79. People can't keep answering each other, because an answer isn't news.
+    One change asks each computer at most once.
+80. If one computer links two others under the same number, both links are kept, because a change is now known by its whole content.
+81. The list of what to review loses something.
+    It knows whose change an answer agreed with, but not which teammate passed it on.
+82. Stopping the phone and the laptop it linked takes Bob one answer.
+83. Recovering Carol in a team of six takes 9 answers, as with the lists.
+84. The cases where the lists did badly stay good:
+    crossing links ask nobody, and one "no" doesn't bring more questions.
+85. With both ideas the model is still under 365 lines.
+
+### Results
+
+Five of the nine predictions held.
+77, 78, 83 and 85 were wrong.
+The model now has the second idea, one answer per person.
+We tried pointing on a scratch copy and left it out.
+
+**Pointing made E longer, and moved its exceptions instead of removing them.**
+
+- The model grew from 365 lines to 407.
+  Each computer now had to publish its owner's answers separately from the changes they pointed at.
+- The rule about replies went away, but a refusal about your own computers then needed a rule of its own.
+- Dave lost a question.
+  When Alice says "no, I'm keeping Carol's laptop", there is no change to point at, so his computer doesn't ask him about it.
+  His review list still shows it.
+- It had two real benefits.
+  An answer isn't news, so one change asks each computer at most once, and people can't keep answering each other.
+  And when a restored backup linked a second computer under a number already used, both links were kept.
+  E could have the second benefit without pointing, by telling changes apart by their whole content; we haven't added that.
+
+**One answer per person did what we hoped.** (tested)
+
+| | E before | E now | The lists |
+|---|---|---|---|
+| **Stopping the phone and the laptop it linked** | 2 answers, or 1 and a review list | 1 | 1 |
+| **Recovering Carol, team of six** | At least 14 | 10 | 9 |
+| **A lost phone that had linked a good tablet, team of six** | 5, then the tablet on eleven review lists | 5, and no review lists | Not tried |
+| **Two of Carol's computers each link another** | None | None | Every computer asks |
+| **After Alice says no once, Carol links three more** | None | None | 3 |
+| **The phone keeps linking while Bob is undecided** | Alice isn't asked | Alice isn't asked | Alice is asked each time |
+
+Recovery takes 10 rather than 9 because Bob vouched for the new computer without stopping the old phone, so his computer asks him about it later.
+
+E gets the benefit of whole lists without their cost, because the list exists only on the screen.
+What each computer signs is still one fact about one computer.
+
+**But the model is now 400 lines.**
+The plan said to stop and look at about 300.
+This is how the last 100 were spent, roughly:
+
+- vouching, clearing the review list, and showing who disagrees: 65;
+- one answer per person: 35.
+
+Most of that is about asking people well, not about working out who is on the team.
+Still, we should stop adding to E until the comparison is finished.
