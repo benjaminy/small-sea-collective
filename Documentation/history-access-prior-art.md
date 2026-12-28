@@ -159,6 +159,128 @@ Open questions:
 - Should berth publications use per-epoch group keys while Sender Keys stay for runtime messages, as p2panda splits them?
 - Should a Constitution epoch, rather than a per-device sender chain, define a key generation?
 
+## A closer reading for #264
+
+Read December 28, 2026, for [the comparison of ways to encrypt kept work](../BranchScoped/plan.md).
+Each source had one question to answer.
+"Design B" there means that each computer has one key for everything it uploads.
+It makes a new key when it stops accepting someone, and locks the old key inside the new one.
+
+### Keybase: how is the old key locked inside the new one?
+
+Keybase makes each new 32-byte seed at random, not from the seed before it.
+It derives several keys from a seed, each with its own label: one to sign, one to receive messages, one to lock the previous seed, and one for each app.
+So the key that locks old seeds never encrypts chats or files.
+
+Its server does four jobs that we would have to replace or drop.
+
+| Keybase's server | In design B |
+|---|---|
+| Keeps the team's key changes in one order | Each computer orders only its own keys |
+| Stores the locked keys | Any storage provider can |
+| Picks an admin to change the key when someone leaves or loses a computer | Each computer changes its own key before its next upload |
+| Holds a random mask that is mixed into each app's key, and withholds it from some admins | Nothing replaces this, so whoever has the seed can read |
+
+The third row has a cost.
+A teammate's computer that hasn't heard about a removal keeps encrypting for the removed person until it does.
+Keybase also allows the change to "happen lazily".
+
+### Key Regression: what is the mistake, and would B make it?
+
+The mistake is to compute each old key from the newer one and then encrypt directly with those keys.
+A removed member can't guess the next key, but can test a candidate by stepping it back and comparing.
+So the next key doesn't look random to them, and the encryption scheme was only promised to be safe with keys that look random.
+The authors build an example from two parts that are each secure, where the combination encrypts everything under an all-zero key.
+Their fix is to keep the value that you step backward separate from the keys that you encrypt with.
+
+**B avoids this if it copies Keybase's two choices:** make each key at random, and use separate derived keys for locking the old key and for encrypting work.
+Deriving old keys from new ones would save us a few locked keys, which a small team doesn't need to save.
+
+### p2panda: where is the line between data and messages, and must everyone agree?
+
+p2panda draws the line at whether someone who joins late needs the old content.
+Its data scheme reuses one group key until someone is removed, and hands a newcomer all the old keys.
+Its message scheme uses each key once.
+The authors expect the message scheme to suit "more specialised applications".
+
+Nobody has to agree before acting, but p2panda expects everyone's view to converge.
+Its default rules settle conflicts by themselves: if two members remove each other, both are out.
+That is the kind of automatic judgment that Small Sea avoids.
+
+One group key also raises a question that B doesn't have: which key is newest?
+[The code](https://github.com/p2panda/p2panda/blob/main/p2panda-encryption/src/data_scheme/group_secret.rs) picks the one with the latest timestamp.
+Suppose Alice removes Bob while Carol, who hasn't heard, makes a new key and sends it to Bob too.
+If Carol's timestamp is later, it looks as if everyone could settle on a key that Bob has.
+I inferred that from this one file, so the rest of p2panda may prevent it.
+With B, each computer uses its own newest key and never has to choose.
+
+The project says the crate has had no security audit.
+
+### Keyhive and BeeKEM: what happens when two people change the group at once?
+
+BeeKEM keeps both results until a later change replaces them.
+A removal is applied after everything that happened at the same time, so a removed member can't stay in by updating their key at that moment.
+It needs to know which changes each computer had seen, but needs no server and no single order.
+
+The authors describe an attack that exists only without a server.
+Someone who breaks into one computer may also read keys that were made at the same time on another branch of the group's history.
+Older designs without a server allow this, and BeeKEM limits it.
+B has a simpler form of the same exposure, because every teammate's key is sent to every computer that the teammate still accepts.
+
+BeeKEM exists so that groups of thousands can change keys cheaply.
+Keyhive says that an earlier design, whose cost grows with the number of members, aimed at about 100.
+Our teams are far smaller, so we don't need the tree.
+
+I read the lab notebook and not [the paper](https://eprint.iacr.org/2026/1434).
+
+### Encrypted storage in the wild: which attacks would work on us?
+
+Hofmann and Truong attacked five products, assuming that the provider itself is hostile.
+They found serious flaws in four.
+Below is my reading of our code beside their attacks.
+I haven't run any of these against us yet.
+
+| Attack on those products | Small Sea today |
+|---|---|
+| Swap in a key that the provider knows | Should fail. A computer signs the sender keys that it hands out, and people carry the first keys by hand in an invitation. |
+| Alter encrypted files | Should fail. Every upload is authenticated and signed. |
+| Move one file's contents to another name | Should fail. The signature covers the team, the app's storage area and the path. |
+| Remove or reorder pieces | Should fail within one upload. See below for whole uploads. |
+| Force an older, weaker format | Should fail. We accept only one format. |
+| Add files that look like the user's | Should fail, because a commit needs a signature from an accepted computer. |
+| Read or change information about files | **Partly works.** The provider sees Files folder names in the object paths, plus sizes, times and who fetches what. The upload counter in `signals.yaml` isn't encrypted or signed. |
+
+**Two of our weak spots aren't on their list.**
+
+- **The provider can offer an old upload as the newest.**
+  [Issue 265](https://github.com/benjaminy/small-sea-collective/issues/265) covers this.
+- **The provider may be able to offer a losing upload as the winner.**
+  To lose a race, a computer must first send its newest link to the provider.
+  That link is correctly signed for that very path, so a provider that kept it could show it to some teammates.
+  Conditional writes protect us only from a provider that follows the rules.
+
+**One attack is a warning for B.**
+Two products accepted locked keys without checking who had locked them.
+Everyone on the team would hold B's newest key, so any of them could lock a false "old key" inside it.
+The computer that owns the keys must sign each locked key, and the signature must say which key it replaces.
+
+The authors' general lesson is that sound parts fail when they are combined badly.
+They advise against designing your own protocol, and also say that no standard one exists for encrypted storage.
+
+### Not read yet
+
+We couldn't download [A Formal Treatment of End-to-End Encrypted Cloud Storage](https://eprint.iacr.org/2024/989) automatically.
+Its question is still open: how do specialists state what such a system should guarantee?
+
+### What this changes for #264
+
+- **B still stands**, with three rules: make each key at random, never use one key for two jobs, and sign every locked key.
+- **Nothing here gives us a reason to add designs C or D, or MLS.**
+  Their machinery serves large groups, or sharing one piece at a time.
+- **B lets a newcomer decrypt losing uploads**, as Keybase's design would.
+  Design E avoids that.
+- **Two attacks to try in step 4:** offer a losing upload as the winner, and lock a false old key.
+
 ## Sources
 
 Read 2026-11-24.
@@ -177,3 +299,11 @@ Read 2026-11-24.
 - ssb-tribes2, https://github.com/ssbc/ssb-tribes2
 - p2panda-encryption crate docs (v0.8.1), https://docs.rs/p2panda-encryption/latest/p2panda_encryption/
 - Ink & Switch Keyhive lab notebook, https://www.inkandswitch.com/keyhive/notebook/ (entries 01, 02, 05 and 06)
+
+Read 2026-12-28, for the closer reading.
+
+- Keybase Book, [Teams Crypto](https://book.keybase.io/docs/teams/crypto), [Per-User Keys](https://book.keybase.io/docs/teams/puk) and [Cascading Lazy Key Rotations](https://book.keybase.io/docs/teams/clkr)
+- Fu, Kamara and Kohno, [Key Regression](https://www.ndss-symposium.org/wp-content/uploads/2017/09/key_regression.pdf), NDSS 2006, sections 1 to 6 of the short version
+- p2panda, [Local-First group- and message encryption](https://p2panda.org/2025/02/24/group-encryption.html), and the crate's README, documentation and `group_secret.rs`
+- Keyhive notebook, entries [01](https://www.inkandswitch.com/keyhive/notebook/01/), [02](https://www.inkandswitch.com/keyhive/notebook/02/) and [06](https://www.inkandswitch.com/keyhive/notebook/06/)
+- Hofmann and Truong, [End-to-End Encrypted Cloud Storage in the Wild](https://brokencloudstorage.info/paper.pdf), CCS 2024

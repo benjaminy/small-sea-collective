@@ -151,7 +151,10 @@ Add what we learn to the [prior-art note](../Documentation/history-access-prior-
 | [End-to-End Encrypted Cloud Storage in the Wild](https://eprint.iacr.org/2024/1616) (Hofmann and Truong, 2024) | They broke four of the five products they studied. Which of those attacks would work on us? |
 | [A Formal Treatment of End-to-End Encrypted Cloud Storage](https://eprint.iacr.org/2024/989) (Backendal and others, 2024) | How do specialists state what such a system should guarantee, and can we say our version in plain words? |
 
-So far I have read only search summaries of the last two and of Key Regression.
+**Mostly done.**
+[The notes](../Documentation/history-access-prior-art.md#a-closer-reading-for-264) cover the first five.
+For BeeKEM they rely on the authors' notebook, because we couldn't download the paper.
+The last source is still unread for the same reason.
 
 ### 3. Run the same story through B and E
 
@@ -188,7 +191,9 @@ At least try to:
 - remove or reorder pieces;
 - add work that no teammate wrote;
 - offer an old copy as the newest ([issue 265](https://github.com/benjaminy/small-sea-collective/issues/265));
-- have a teammate pass off a key or an old file as someone else's.
+- have a teammate pass off a key or an old file as someone else's;
+- offer an upload that lost the race as the winner;
+- in B, lock a false old key inside a real new one.
 
 Some of these will work today.
 Record them without fixing them here.
