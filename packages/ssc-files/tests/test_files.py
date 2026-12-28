@@ -648,7 +648,7 @@ def test_fetch_without_checkout_pins_ref(playground_dir):
     from cod_sync.store import LocalFolderStore
     playground, cloud, bob_root = _full_sync_setup(playground_dir)
 
-    fetched_sha = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    fetched_sha = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B)))).sha
 
     assert fetched_sha is not None
     # The niche is CACHED (no checkout registered)
@@ -659,6 +659,33 @@ def test_fetch_without_checkout_pins_ref(playground_dir):
     git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), "sync")
     resolved = _resolve_ref(git_dir, _peer_ref_name(PARTICIPANT))
     assert resolved == fetched_sha
+
+
+def test_fetch_says_when_the_store_offers_an_older_version(playground_dir):
+    from cod_sync.store import LocalFolderStore
+    from ssc_files.files import PeerFetch, push_niche
+
+    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    team = _team_for(PARTICIPANT_B)
+
+    def fetch():
+        return anyio.run(functools.partial(
+            fetch_niche, str(bob_root), PARTICIPANT_B, team, "sync", PARTICIPANT,
+            LocalFolderStore(str(cloud)), signer=local_files_signer(team)))
+
+    first = fetch()
+    assert not first.offered_older
+    head = cloud / "latest-link.yaml"
+    old_head = head.read_bytes()
+    checkout = playground / "co-alice"
+    (checkout / "later.txt").write_text("later\n")
+    publish(playground_dir, PARTICIPANT, TEAM, "sync", str(checkout), message="later", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "sync", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    newer = fetch()
+    assert newer.sha != first.sha and not newer.offered_older
+
+    head.write_bytes(old_head)
+    assert fetch() == PeerFetch(newer.sha, offered_older=True)
 
 
 def test_peer_update_status_cached_resolve_ref_path(playground_dir):
@@ -709,7 +736,7 @@ def test_peer_update_status_cached_is_ancestor_path(playground_dir):
     anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "history", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     # Bob: fetch B — parked_sha is B, HEAD is A, so _is_ancestor is exercised
-    sha_B = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    sha_B = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B)))).sha
     status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", "history", PARTICIPANT)
     assert status_info["parked_sha"] == sha_B
     assert status_info["already_merged"] is False

@@ -959,3 +959,22 @@ def test_cli_fetch_from_self_reports_cod_sync_errors_without_traceback(monkeypat
     assert result.exit_code == 1
     assert "Traceback" not in result.output
     assert "injected malformed registry" in result.output
+
+
+@pytest.mark.parametrize("command", ["fetch", "pull"])
+def test_cli_warns_when_a_teammates_storage_goes_backwards(command, monkeypatch, tmp_path):
+    from click.testing import CliRunner
+
+    from ssc_files.cli import cli
+
+    _cli_config(monkeypatch, tmp_path)
+
+    async def _older(*_a, **_k):
+        return sync.FetchResult("cc" * 16, "a" * 40, "b" * 40, older_niche=True)
+
+    monkeypatch.setattr(sync, f"{command}_via_hub", _older)
+    result = CliRunner().invoke(cli, [command, "ProjectX", "docs", "--from-teammate", "cc" * 16])
+
+    assert result.exit_code == 0, result.output
+    assert "returned an older copy of this folder" in result.output
+    assert "Ready to merge" not in result.output

@@ -243,6 +243,23 @@ class FetchResult:
     teammate_id: str
     registry_sha: str | None
     niche_sha: str | None
+    # The teammate's storage offered an older copy than the one already here.
+    older_registry: bool = False
+    older_niche: bool = False
+
+    @property
+    def older_copy_warning(self) -> str | None:
+        """What to tell the user if the teammate's storage went backwards, else None."""
+        older = [what for what, is_older in (("this folder", self.older_niche),
+                                             ("the list of folders", self.older_registry)) if is_older]
+        if not older:
+            return None
+        return (
+            f"The storage for {self.teammate_id} returned an older copy of {' and '.join(older)} "
+            "than this computer already has. The newer copy is still here. "
+            "Storage can be slow to show a recent upload, so check again in a few minutes. "
+            "If this keeps happening, ask your teammate whether they have uploaded anything newer."
+        )
 
 
 @dataclass
@@ -769,9 +786,9 @@ async def pull_via_hub(
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
-) -> None:
-    """Pull a registry and niche from a peer through the Hub."""
-    await fetch_via_hub(
+) -> FetchResult:
+    """Pull a registry and niche from a peer through the Hub. Return what the fetch found."""
+    fetched = await fetch_via_hub(
         files_root,
         participant_hex,
         team_name,
@@ -789,6 +806,7 @@ async def pull_via_hub(
         hub_port=hub_port,
         _http_client=_http_client,
     )
+    return fetched
 
 
 async def fetch_via_hub(
@@ -820,7 +838,7 @@ async def fetch_via_hub(
         except Exception:
             pass
 
-        registry_sha = await files.fetch_registry(
+        registry = await files.fetch_registry(
             files_root,
             participant_hex,
             context,
@@ -828,7 +846,7 @@ async def fetch_via_hub(
             make_peer_registry_remote(from_teammate_id, session),
             signer=signer,
         )
-        niche_sha = await files.fetch_niche(
+        niche = await files.fetch_niche(
             files_root,
             participant_hex,
             context,
@@ -838,15 +856,19 @@ async def fetch_via_hub(
             signer=signer,
         )
 
-    # Advance the watermark now that the fetch succeeded.
-    set_signal_watermark(
-        files_root, participant_hex, context, from_teammate_id, observed_signal_count
-    )
+    # An older copy can't be what the signal announced, so keep the hint that
+    # something new is waiting.
+    if not (registry.offered_older or niche.offered_older):
+        set_signal_watermark(
+            files_root, participant_hex, context, from_teammate_id, observed_signal_count
+        )
 
     return FetchResult(
         teammate_id=from_teammate_id,
-        registry_sha=registry_sha,
-        niche_sha=niche_sha,
+        registry_sha=registry.sha,
+        niche_sha=niche.sha,
+        older_registry=registry.offered_older,
+        older_niche=niche.offered_older,
     )
 
 

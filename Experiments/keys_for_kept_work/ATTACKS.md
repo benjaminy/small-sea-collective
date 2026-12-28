@@ -84,7 +84,8 @@ I read the code for these and didn't run the attacks against it.
   Alice's words would be real, but the setting would be false.
 - **Files may not mention an old copy.**
   Cod Sync has a way to report that a fetched head is older than the one already held.
-  Files drops that report: the newer copy survives, but nobody is told.
+  Files dropped that report: the newer copy survived, but nobody was told.
+  It now warns about a teammate's old copy.
 - **The Hub already refuses work in Alice's space that isn't signed by her computers.**
 
 ## Predictions

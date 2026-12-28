@@ -517,7 +517,7 @@ def create_app(
         teammate_id = from_teammate_id.strip()
         waiting = []
         try:
-            await sync.fetch_via_hub(
+            fetched = await sync.fetch_via_hub(
                 vr,
                 ph,
                 team_name,
@@ -533,13 +533,15 @@ def create_app(
                 niche_name,
                 teammate_id,
             )
-            if status.ready_to_merge:
+            error = fetched.older_copy_warning
+            if fetched.older_niche:
+                notice = None
+            elif status.ready_to_merge:
                 notice = f"Fetched changes from {teammate_id}. They are ready to merge."
             elif status.already_merged:
                 notice = f"Fetched the latest changes from {teammate_id}. They are already merged."
             else:
                 notice = f"Checked {teammate_id} for updates."
-            error = None
         except sync.FilesSyncError as exc:
             notice = None
             error = str(exc)

@@ -13,6 +13,7 @@ What should we use instead, if anything?
 
 The branch ends with a recommendation and the experiments behind it.
 It doesn't change the Hub or the Manager.
+The one change to an app is that Files now warns when a teammate's storage returns an older copy than the one it holds.
 
 ## How we'll work
 
@@ -241,7 +242,7 @@ If a design here would get in the way of that, write it down.
 
 ## Left out
 
-- Changes to the Hub, the Manager, Files or Cod Sync.
+- Changes to the Hub, the Manager or Cod Sync, or to Files beyond that warning.
 - How a key reaches one computer, now done with [X3DH](../Documentation/crypto/pairwise-key-delivery.md).
 - MLS, unless the reading in step 2 gives us a reason.
 - Detecting an old copy offered as new, beyond recording what happens.

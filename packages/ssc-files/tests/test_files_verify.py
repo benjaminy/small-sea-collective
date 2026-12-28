@@ -43,7 +43,7 @@ def _setup(playground_dir):
     files.create_niche(str(dest), PEER, PEER_TEAM, "docs", signer=local_files_signer(PEER_TEAM))
     checkout = root / "dest-checkout"
     files.add_checkout(str(dest), PEER, PEER_TEAM, "docs", str(checkout))
-    fetched = anyio.run(functools.partial(files.fetch_niche, str(dest), PEER, PEER_TEAM, "docs", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(PEER_TEAM)))
+    fetched = anyio.run(functools.partial(files.fetch_niche, str(dest), PEER, PEER_TEAM, "docs", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(PEER_TEAM))).sha
     return root, source, dest, checkout, cloud, fetched
 
 

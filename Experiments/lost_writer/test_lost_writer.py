@@ -167,13 +167,13 @@ def what_can_they_do(reader, writer_id, niche, cloud):
         fetch = lambda store: files.fetch_registry(*args, writer_id, store, signer=signer)  # noqa: E731
     else:
         fetch = lambda store: files.fetch_niche(*args, niche, writer_id, store, signer=signer)  # noqa: E731
-    row["check"], head = outcome(lambda: in_store(fetch))
-    if head is None:
+    row["check"], fetched = outcome(lambda: in_store(fetch))
+    if fetched is None:
         return row
     if niche is None:
         row["use"], _ = outcome(lambda: run(files.merge_registry, *args, writer_id, signer=signer))
         return row
-    verdicts = run(signer.verify, reader.git_dir(niche), head)["commits"]
+    verdicts = run(signer.verify, reader.git_dir(niche), fetched.sha)["commits"]
     row["commits"] = [(v["commit"], v["result"], v["teammate_id"]) for v in verdicts]
     if niche not in reader.folders:
         reader.check_out(niche)

@@ -155,8 +155,6 @@ What this leaves open:
 - **A computer can report only what it has fetched.**
   If Alice never opened the calendar on her laptop, the laptop says nothing about it.
   Bob should be told "nobody has reported on this", not that all is well.
-- **Files has to stop dropping the "older than what we hold" result first.**
-  Otherwise it couldn't tell the Hub which links to keep.
 - **Teammates could send each other reports at any time, not only when someone joins.**
   That might help with [issue 265](https://github.com/benjaminy/small-sea-collective/issues/265), and it's a separate design.
 
@@ -210,20 +208,18 @@ Remove it only after the lost-phone story passes without it.
 
 Changing the encryption fixes neither of these.
 
-- **Files doesn't mention an old copy.**
-  Cod Sync reports when a fetched copy is older than the one already held, and Files drops that report.
-  The newer copy survives, but nobody is told.
+- **Files didn't mention an old copy from a teammate, and now it does.**
+  Cod Sync reports when a fetched copy is older than the one already held, and Files used to drop that report.
+  Files still says nothing about an old copy of your own uploads, because Cod Sync doesn't check for one there.
 - **A signed commit may not name its folder.**
   From reading the code, Carol could present Alice's commit from one folder as history in another.
   We haven't shown this against Files.
 
 ## What to do next
 
-1. Make Files say when a fetched copy is older than the one it holds.
-   This is worth doing whatever we decide about keys.
-2. Replace Sender Keys in the real code, and run [the lost-phone story](../../Experiments/lost_writer/README.md) again.
+1. Replace Sender Keys in the real code, and run [the lost-phone story](../../Experiments/lost_writer/README.md) again.
    It should pass without anyone editing the phone's folder.
-3. Add the reports, and try the laptop's lie and Carol's trick on the real code.
+2. Add the reports, and try the laptop's lie and Carol's trick on the real code.
 
 ## The evidence
 

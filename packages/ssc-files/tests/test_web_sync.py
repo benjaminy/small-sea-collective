@@ -347,6 +347,70 @@ def test_web_push_and_pull_through_hub(playground_dir, minio_server_gen, monkeyp
     assert (bob_checkout / "notes.txt").read_text() == "hello again\n"
 
 
+def test_page_warns_when_a_teammates_storage_goes_backwards(playground_dir, minio_server_gen, monkeypatch):
+    env = _setup_two_teammate_team(playground_dir, minio_server_gen)
+    root, http, alice_id = env["root"], env["http"], env["alice_teammate_id_hex"]
+    alice_root, bob_root = str(root / "files-alice"), str(root / "files-bob")
+    checkout = root / "alice-checkout"
+
+    def log_in(name, files_root, participant):
+        files.init_files(files_root, participant)
+        monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / f"{name}-files.toml"))
+        login = anyio.run(functools.partial(sync.login_team, files_root, "ProjectX", participant, _http_client=http, pin_reader=lambda _: ""))
+        return files.materialization_context_from_session_info(login.session_info)
+
+    alice = log_in("alice", alice_root, env["alice_hex"])
+    signer = local_files_signer(alice)
+    files.create_niche(alice_root, env["alice_hex"], alice, "docs", signer=signer)
+    files.add_checkout(alice_root, env["alice_hex"], alice, "docs", str(checkout))
+
+    def alice_pushes(text):
+        monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
+        (checkout / "notes.txt").write_text(text)
+        files.publish(alice_root, env["alice_hex"], alice, "docs", str(checkout), message=text, signer=signer)
+        anyio.run(functools.partial(sync.push_via_hub, alice_root, env["alice_hex"], "ProjectX", "docs", _http_client=http))
+        monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
+
+    alice_pushes("one")
+    bob = log_in("bob", bob_root, env["bob_hex"])
+    page = TestClient(create_app(bob_root, env["bob_hex"], _http_client=http))
+
+    def fetch():
+        response = page.post("/teams/ProjectX/niches/docs/fetch", data={"from_teammate_id": alice_id})
+        assert response.status_code == 200
+        return response.text
+
+    # The provider keeps the first encrypted head of the folder, and later serves it again.
+    backend, head = app.state.backend, "niches/docs/latest-link.yaml"
+    real_download, first = backend._download_peer_file, {}
+
+    def remember(session_hex, teammate_id, path, *args):
+        result = real_download(session_hex, teammate_id, path, *args)
+        if path == head:
+            first.setdefault("head", result)
+        return result
+
+    monkeypatch.setattr(backend, "_download_peer_file", remember)
+    assert "older copy" not in fetch()
+    alice_pushes("two")
+    assert "older copy" not in fetch()
+    parked = sync.peer_update_status(bob_root, env["bob_hex"], bob, "docs", alice_id).parked_sha
+    seen = sync.get_signal_watermark(bob_root, env["bob_hex"], bob, alice_id)
+
+    app.state.peer_counts = {(bob.berth_id, alice_id): seen + 1}  # Alice's storage says there is more
+    monkeypatch.setattr(backend, "_download_peer_file", lambda session_hex, teammate_id, path, *args:
+                        first["head"] if path == head else real_download(session_hex, teammate_id, path, *args))
+    text = fetch()
+    assert "returned an older copy of this folder than this computer already has" in text
+    assert "Fetched" not in text
+    assert sync.peer_update_status(bob_root, env["bob_hex"], bob, "docs", alice_id).parked_sha == parked
+    assert sync.get_signal_watermark(bob_root, env["bob_hex"], bob, alice_id) == seen
+
+    monkeypatch.setattr(backend, "_download_peer_file", real_download)
+    assert "older copy" not in fetch()
+    assert sync.get_signal_watermark(bob_root, env["bob_hex"], bob, alice_id) == seen + 1
+
+
 def test_peer_panel_fragment_no_session(playground_dir, monkeypatch):
     config_file = f"{playground_dir}/files.toml"
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", config_file)

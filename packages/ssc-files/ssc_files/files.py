@@ -25,7 +25,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, NamedTuple
 
 import cod_sync.protocol as CS
 from cod_sync.protocol import CodSync as _AsyncCodSync
@@ -900,6 +900,14 @@ async def _cod_pull(git_dir, checkout, remote, signer, recheck=None):
     return result
 
 
+class PeerFetch(NamedTuple):
+    """What a fetch from a teammate left parked here."""
+
+    sha: str
+    # The store offered an older version than the one already parked, which stays.
+    offered_older: bool
+
+
 async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
     """Fetch from remote and pin the result to a local ref.
 
@@ -911,7 +919,7 @@ async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
     )
     # The pin may be newer than this observation if a later fetch already
     # landed, and callers must record what is actually parked.
-    return result.pinned_head
+    return PeerFetch(result.pinned_head, result.pin_disposition == "stale")
 
 
 async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None, *, refuse_scope=None):
@@ -1240,12 +1248,11 @@ async def fetch_registry(files_root, participant_hex, context, teammate_id, remo
     _ensure_registry(files_root, participant_hex, context)
     git_dir = _registry_git_dir(files_root, context)
     ref_name = _peer_ref_name(teammate_id)
-    fetched_sha = await _cod_fetch(git_dir, remote, ref_name, signer)
-    if fetched_sha is not None:
-        _record_peer_fetch(
-            files_root, participant_hex, context, "registry", None, teammate_id, fetched_sha
-        )
-    return fetched_sha
+    fetched = await _cod_fetch(git_dir, remote, ref_name, signer)
+    _record_peer_fetch(
+        files_root, participant_hex, context, "registry", None, teammate_id, fetched.sha
+    )
+    return fetched
 
 
 async def fetch_self_registry(files_root, participant_hex, context, remote, *, signer):
@@ -1370,12 +1377,11 @@ async def fetch_niche(files_root, participant_hex, context, niche_name, teammate
         _init_git_dir(git_dir)
 
     ref_name = _peer_ref_name(teammate_id)
-    fetched_sha = await _cod_fetch(git_dir, remote, ref_name, signer)
-    if fetched_sha is not None:
-        _record_peer_fetch(
-            files_root, participant_hex, context, "niche", niche_name, teammate_id, fetched_sha
-        )
-    return fetched_sha
+    fetched = await _cod_fetch(git_dir, remote, ref_name, signer)
+    _record_peer_fetch(
+        files_root, participant_hex, context, "niche", niche_name, teammate_id, fetched.sha
+    )
+    return fetched
 
 
 async def fetch_self_niche(files_root, participant_hex, context, niche_name, remote, *, signer):

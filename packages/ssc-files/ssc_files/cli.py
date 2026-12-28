@@ -244,6 +244,10 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
     except (sync.FilesSyncError, OSError) as exc:
         _die(str(exc))
 
+    if result.older_copy_warning:
+        click.echo(result.older_copy_warning, err=True)
+    if result.older_niche:
+        return
     if result.niche_sha:
         click.echo(f"Fetched niche updates from {from_teammate} ({result.niche_sha[:8]}). Ready to merge.")
     else:
@@ -399,7 +403,7 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
     try:
         files_root = sync.require_value(files_root, "files_root")
         participant = sync.require_value(participant, "participant_hex")
-        _run(
+        result = _run(
             sync.pull_via_hub,
             files_root,
             participant,
@@ -431,6 +435,8 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
     except (sync.FilesSyncError, OSError) as exc:
         _die(str(exc))
 
+    if result.older_copy_warning:
+        click.echo(result.older_copy_warning, err=True)
     click.echo(
         f"Pulled niche '{niche_name}' for team '{team_name}' from teammate {from_teammate}."
     )
