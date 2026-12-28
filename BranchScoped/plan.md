@@ -199,6 +199,10 @@ The stories have been through B and C together, and [the results](constitution-o
 We then [tried two ideas from the lists in E](constitution-options.md#e-again-with-two-ideas-from-the-lists), and kept one: an answer that covers all of a person's computers.
 [The comparison of all five options](constitution-options.md#all-five-options-in-all-seven-situations) also favors E.
 
-The model is now 400 lines, so stop adding to E for now.
+**Step 4 is done.**
+[Attacking E](constitution-options.md#attacking-e) found nothing that needs a rule for a conflict about a conflict.
+It did find that E hides some disagreements, which breaks one of the things that must stay true.
+One 12-line list closes that hole on a scratch copy.
 
-Next is step 4: go through the spine's micro tests and known stuck cases, and look for ones that E hides or gets wrong.
+Before step 5, decide whether to add that list to the model, which is already 402 lines.
+Then write the recommendation, and carry the other holes into it as requirements for the real design.

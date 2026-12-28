@@ -950,3 +950,112 @@ We haven't tried it, and it can wait until people complain about the questions.
 
 **The comparison favors E.**
 Before recommending it, step 4 should look for cases in the spine's micro tests that E hides or gets wrong.
+
+## Attacking E
+
+This is step 4 of the plan.
+We went through the spine's 194 micro tests and the stuck cases in [the settlement sketch](../Documentation/crypto/settling-disagreements.md), and asked what each one becomes in E.
+We also ran 3,000 short random histories, looking for one thing:
+a teammate's current answer that differs from yours, where your computer never showed you.
+
+The [attacks](../Experiments/simple_constitution/test_attacks.py) are micro tests, and most of them pin something E gets wrong today.
+
+### Group 1: it can't happen in E
+
+E has no settlements, no joins, and no change that builds on another person's change.
+So these have nothing to become:
+
+- two settlements that compete, match, overlap, or reject what the other rests on;
+- withdrawing a settlement, and getting stuck because you can't;
+- a team paused until someone settles something, or paused again by a leftover;
+- too many combinations to check, and late changes that need a bigger join;
+- a thief reopening a settled question by building on an old point;
+- losing Carol's tablet because it was linked after a laptop that Alice rejected. (t)
+
+Most of the spine's tests about views, settlements and identical settlements are here.
+
+### Group 2: it can happen, and a person can sort it out
+
+| Case | Who must act | Can a thief keep asking? |
+|---|---|---|
+| **Alice removes Bob while he links a laptop** | Each teammate, once (t) | No thief here |
+| **The phone and the laptop drop each other** | Each teammate, once (t) | Only people who haven't answered about the phone (t) |
+| **A warning arrives before the link it warns about** | Each teammate, once, but the thief's laptop is accepted meanwhile (t) | As above |
+| **Someone returns after a long time** | That person, once or twice (t) | As above |
+| **Two people independently make the same decision** | Nobody (t) | No |
+| **Everyone has stopped Bob, and he has a last word** | Bob, who has to phone someone (r) | No |
+
+### Group 3: E hides it, or does harm before anyone can act
+
+**Differences that nobody is shown.** (t)
+
+- **Carol's laptop isn't told that her phone has stopped it.**
+  The laptop holds the news and says nothing.
+  Carol would be the first to know something was wrong, so this is the worst of them.
+- **Alice isn't told that Dave refused her correction.**
+  She thinks Bob is back, and Dave still leaves him out.
+- **Alice isn't told that Carol still stops Bob**, if they had agreed and Alice then changed her mind.
+- **Alice and Carol each give way to the other, and swap places.**
+  Neither is told.
+  The spine has the same problem, but it stops and asks.
+
+In all four, the news was a reply, or was about the person holding it, or had already been marked as dealt with.
+E stays quiet so that people aren't asked too often, and here it is too quiet.
+The software may keep a question to itself, but it must not hide a disagreement.
+
+**Things taken in or dropped without a word.** (t)
+
+- **A restored backup loses Carol's warning.**
+  Her restored laptop signs a warning under a number it had already used, and Alice's computer drops it.
+- **The phone claims Bob's new laptop.**
+  If Alice hears the phone's claim first, she records the laptop as Carol's, and Bob's own link is ignored.
+  When she stops Carol's computers, she cuts off Bob's laptop.
+- **Accepting the phone again brings in everything it linked meanwhile.**
+  The same rule usefully brings back Bob's laptop after a mistaken removal.
+- **A newcomer believes whatever the voucher says.**
+  Bob's computer can tell Frank that the thief's laptop is Alice's, and nothing signed backs that up.
+  The spine is better here, because Frank could check the signed history.
+- **If two teammates name different owners for a computer, Alice can't answer the question.**
+  In the model, answering fails.
+  Accepting it does nothing.
+
+### Two plain mistakes, now fixed
+
+Keeping one of Carol's computers did nothing if Alice had stopped Carol as a person.
+And a warning from a computer known only from a stop could crash the model.
+The random histories found both.
+
+### One idea covers the hidden differences
+
+**Always show where people you accept differ from you, without asking.**
+It is one list, worked out from what the computer already holds: "Dave still stops Bob", "your phone has stopped this laptop".
+Questions stay as rare as they are now, and the list makes sure nothing is hidden.
+
+We tried it on a scratch copy.
+It took 12 lines, and it listed every one of the 522 hidden differences in the random histories.
+A thief can put things on the list only through a computer that you still accept, and nothing on it interrupts anyone.
+
+The second group needs other fixes, none tried:
+
+| Hole | A likely fix |
+|---|---|
+| Restored backup | Tell changes apart by their whole content, and show it when one computer signs two under the same number. |
+| Claiming someone's computer | The new computer signs its own link too, so nobody can claim it without its agreement. |
+| Accepting the phone again | Show what it linked meanwhile, and let the person choose in the same answer. |
+| Newcomer | Give the newcomer the signed changes behind each computer, and have them check the founding list with a second person. |
+| Two owners | Ask which one, or neither. |
+
+None of these needs a rule for a conflict about a conflict.
+
+### What we didn't cover
+
+- **Replacing a computer's own encryption key.**
+  The spine has rules for it, and two replacements that cross pause delivery.
+  E's model has no keys.
+- **A teammate who leaves changes out of what they pass on.**
+  Alice's computer could notice a missing number, but doesn't look.
+- **The spine tests about signatures, encoding, storage and explaining a history.**
+  Any design still needs those checks.
+
+The random histories had four people, six computers at first, and 30 steps each.
+They looked only for differences that weren't shown, and not for every kind of harm.

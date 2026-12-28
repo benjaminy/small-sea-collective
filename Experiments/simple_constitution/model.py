@@ -145,6 +145,8 @@ class Computer:
         """Say which of someone's computers to accept, all in one answer."""
         before = len(self.answers_given)
         computers = self.computers_of(person)
+        if keep and person in self.stopped:
+            self.accept(person)
         for computer in sorted(computers):
             differs = (computer in keep) != self.accepts(computer)
             if computer in {q.about for q in self.questions()}:
@@ -216,7 +218,7 @@ class Computer:
                     and set() < self._why_stopped(change.signer) <= unconfirmed
                 )
                 and (
-                    self.owners[change.signer] == self.owners.get(change.about)
+                    self.owners.get(change.signer) == self.owners.get(change.about, 0)
                     or not any(self.accepts(s) for s, _ in change.replies_to)
                 )
                 and change.id not in self.answered
