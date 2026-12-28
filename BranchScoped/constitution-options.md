@@ -1,0 +1,135 @@
+# Comparing the Constitution options
+
+This file holds steps 1 and 3 of [the plan](plan.md).
+So far it covers option E, where each computer keeps its own answer, in three cases.
+
+Each answer is marked:
+
+- **tested**: we ran it, in the throwaway model unless it says otherwise;
+- **reasoned**: we worked it out but haven't tried it;
+- **unknown**: we don't know yet.
+
+## The rules we gave E
+
+The plan describes E in a paragraph.
+To predict anything we had to be more exact.
+
+1. A computer keeps every signed change it hears, whoever passed it along, and rejects forged ones.
+2. It acts only on changes signed by computers it accepts.
+3. If a computer it accepts links another for the same person, it accepts the new one without asking.
+4. If someone says they've stopped accepting a person or computer, or have started again, and that differs from its own answer, it asks its owner.
+   Until the owner answers, it carries on as before.
+5. Each decision is published as news.
+   A reply names the change it answers, and replies never raise new questions.
+6. Two computers with the same owner treat each other like anyone else's.
+7. A computer sends its work, with a copy of everything it holds, only to the computers it accepts.
+   To stop accepting one, it changes its key and leaves that computer out.
+
+Each rule is applied by the computer that hears the news.
+None of them needs another computer to go along.
+
+## Predictions for E
+
+We wrote these before the model existed.
+
+### Story 1: Alice and Bob each link a laptop while offline
+
+1. Nobody is asked anything, and nobody's work waits.
+2. The order in which the news arrives makes no difference.
+
+### Story 2: Alice removes Bob by mistake
+
+Take a team of six with two computers each.
+Alice removes Bob on her desktop.
+
+3. If everyone looks at their computers before Alice corrects it, nine computers ask: Alice's laptop, and two each for four teammates.
+   Those who followed her are asked again after the correction, so the worst case is eighteen questions.
+4. If Alice corrects it before anyone looks, nobody is asked.
+   Being slow to answer helps.
+5. Bob loses no work.
+   Alice's desktop picks up what he did in the meantime once it accepts him again.
+6. Bob's computers can't read Alice's announcement, because she has stopped sending to them.
+   He learns of it from a teammate who still includes him.
+
+### Story 3: a thief links a laptop with Carol's stolen phone
+
+7. Stopping the phone alone doesn't stop the thief.
+   Alice's desktop keeps sending to the thief's laptop until she stops that too.
+8. Her desktop can list what the phone linked, if it kept the change that introduced each computer.
+   It can't tell the thief's laptop from one Carol linked honestly before the theft.
+   Only Carol can say.
+9. Her desktop can show which of her copies the laptop could read and which work it signed.
+   Taking that work back out is a job for people and the app.
+10. After Alice stops both, the thief still reads her new work through Bob until he stops both too.
+11. If Bob's last copy doesn't mention Alice's warning, her desktop can't tell "he hasn't heard" from "he has since excluded the phone".
+    It can tell when he has deliberately kept the phone, because his reply names her warning.
+
+## What the model showed
+
+The [model](../Experiments/simple_constitution/model.py) is about 225 lines, and its [stories](../Experiments/simple_constitution/test_stories.py) check all eleven predictions.
+They all held, under the rules we chose.
+That says the rules do what we thought, not that people would like them or that they are secure.
+
+It also showed us four things we hadn't predicted.
+
+**Stopping a computer doesn't stop its work.**
+After Alice stopped the thief's laptop, Bob still accepted it.
+Its next edit reached Alice's desktop inside Bob's copy.
+Alice's desktop knows who signed the edit, so it can show her.
+But if the copy is a Git history, she can't take Bob's later work and leave out a commit it builds on.
+She has to refuse Bob's copy until he acts, or take it and undo the edit.
+We should decide which, and what she is told.
+
+**Two people who link laptops at the same time need a second round.**
+When Alice published, she didn't know about Bob's laptop, so her copy left it out, and his left out hers.
+Nobody has to do anything, but the laptops can't read those first copies.
+
+**Until Bob stops the phone, the thief can keep asking him.**
+Each time the phone signs a new "stop accepting Alice", Bob is asked again, even though he said no the last time.
+Once he stops the phone, the questions end.
+
+**Someone who is removed can tell without being told.**
+Bob's desktop can't read Alice's announcement, but it sees that she published something it can't open.
+It could say so at once, rather than wait for Carol to pass on the news.
+
+## Option E in three cases
+
+| | Ordinary offline use (story 1) | Mistaken removal (story 2) | Theft (story 3) |
+|---|---|---|---|
+| **What does a person do?** | Nothing. (tested) | Alice accepts Bob again. In a team of six with two computers each, others answer up to 18 questions, or none if she is quick. (tested) | Alice stops the phone, asks Carol about each computer it linked, and stops the thief's. Bob answers once for each. (tested) |
+| **Whose work is blocked?** | Nobody's, though new laptops may wait a round to read each other. (tested) | Nobody's own work stops, but Bob and those who stopped him don't get each other's until both sides accept again. (tested) | Nobody's, unless Alice decides to refuse Bob's copies. (reasoned) |
+| **What could be lost or disclosed?** | Nothing. (tested) | Nothing is lost; Bob's work waits. (tested) Edits made meanwhile may conflict. (reasoned) | The thief reads everything sent to either computer, and everything Bob passes on until he acts. (tested) |
+| **What must the software establish?** | That a computer it accepts signed the link. (tested) | Which of Alice's changes is her latest, and whether this computer has already answered it. (tested) | Which computer linked which, who signed each piece of work, and which copies each computer could read. (tested) |
+| **Could people handle more of it?** | No. This should stay automatic. (reasoned) | Yes. If Alice phones around before anyone answers, nobody needs to. (reasoned) | No program can pick out the thief's laptop; Carol has to. (reasoned) |
+| **Which computer applies each rule, and what if another doesn't?** | Each hearer accepts the link itself. One that doesn't just leaves the new laptop out of its copies. (tested) | Each computer decides about Bob itself. Those that differ keep working, and the difference shows. (tested) | Alice's desktop applies her decision to what she sends and accepts directly. Bob's computer can still pass her work out and the thief's work in. (tested) |
+
+## Which history each computer needed
+
+So far, E's decisions used only these records:
+
+- **Every signed change it heard, including those it didn't act on.**
+  When Alice accepted Bob again, her desktop found the laptop he had linked meanwhile among them.
+- **The change that introduced each computer**, even after stopping that computer.
+  Without it, Alice couldn't find the thief's laptop.
+- **Each signer's changes in the order they signed them.**
+  Otherwise old news could undo a correction.
+- **What its owner has already answered.**
+- **A list of who could read each copy it published**, and who signed each piece of work it holds.
+- **The latest copy from each teammate**, to explain where that teammate's answer differs.
+
+It never needed to know what the whole team looked like when a change was signed.
+The spine uses that to judge every change, and it is what lets the thief reopen a settled question.
+
+## What we still don't know
+
+- **Should a person's own computers follow each other?**
+  If Alice's laptop simply followed her desktop, she would answer once.
+  But a thief with one of her computers could then change the answer on the others.
+  Story 4 looks at this.
+- **How does a computer return to work it refused?**
+  The model just waits and merges; a real app would have to merge a long gap.
+- **What if one computer signs two different changes with the same number?**
+  A thief could tell Alice and Bob different things this way, and a restored backup could do it by accident.
+  The model keeps whichever it hears first and says nothing, which breaks our rule about showing disagreements.
+- **Would people understand the questions?**
+  Nobody has seen them.

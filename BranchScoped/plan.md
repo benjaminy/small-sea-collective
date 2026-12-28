@@ -2,6 +2,7 @@
 
 This branch works on [issue 328](https://github.com/benjaminy/small-sea-collective/issues/328).
 We want to know how little the software must do when teammates mostly agree, can call each other, and don't mind stopping now and then to sort something out.
+In particular, how much shared history does each computer need to keep so its owner can understand and safely revise earlier decisions?
 
 The branch ends with a decision about which parts of the [Constitution spine](../packages/small-sea-manager/small_sea_manager/spine/README.md) to keep, replace or delete.
 It doesn't build the replacement.
@@ -19,16 +20,20 @@ It doesn't build the replacement.
 The four options all ask how the team gets back to one shared answer.
 But nobody can make a teammate accept that answer, so we should first see how far we get without it.
 
-Each person's computers record whose changes they accept and who they send keys to.
+Each computer records whose changes it accepts and who it sends keys to.
+Two computers belonging to the same person may have different answers.
 A teammate's signed change is news, and the computer follows routine news by itself.
 When the news would remove someone, or contradicts something already accepted, the computer asks its owner.
 When teammates' answers differ, the software shows the difference, and people talk.
 
 Take the stolen phone.
-Carol calls Alice, and Alice tells her computer to stop trusting the phone.
-Nothing the phone signs later changes that, because Alice's answer doesn't depend on where the phone's change sits in the history.
-Bob makes the same choice on his computer.
-Until he does, Alice can see that Bob still includes the phone.
+Carol calls Alice, and Alice tells her desktop to stop trusting the phone.
+Nothing the phone signs later changes that decision on the desktop, even if the phone builds on an old point in the history.
+Alice's sleeping laptop hasn't heard her decision yet.
+
+Suppose the last list Alice's desktop received from Bob includes the phone.
+Bob may have missed the warning, already excluded the phone, or deliberately kept it.
+What would Bob's computer have to publish for Alice's desktop to tell those cases apart?
 
 This looks simple, but it has costs we need to examine:
 
@@ -38,15 +43,17 @@ This looks simple, but it has costs we need to examine:
 - Lasting differences may confuse people even when nobody is really disagreeing.
 
 Call this option E.
-It is the baseline: another option should earn its extra rules by doing something for people that E can't.
+Use it as the baseline.
+Ask what each extra rule buys people, including how often it saves them from answering the same question.
 Option C, where each member signs a list of their own computers, may fit inside it.
 
 ## The work
 
-### 1. Fill in the comparison
+### 1. Start with three cases for E
 
-Write `BranchScoped/constitution-options.md`, covering all five options in all seven situations.
-Start with E and with everyday use, because the stolen phone tells us little about an ordinary week.
+Start `BranchScoped/constitution-options.md` with E in ordinary offline use, a mistaken removal, and the theft in story 3 below.
+The first two should tell us how often people have to step in.
+The third asks what happens when someone has already relied on the stolen phone.
 
 Answer the issue's five questions for each, and add one more:
 **which computer applies each rule, and what happens when another computer doesn't?**
@@ -54,30 +61,53 @@ Answer the issue's five questions for each, and add one more:
 Keep each answer to a sentence or two, and mark it as tested, reasoned or unknown.
 Put a disagreement that needs a person in the table as a normal result, not as a gap to fix.
 
-### 2. Try the promising ones in a small model
+### 2. Model E before finishing the comparison
 
 Build a throwaway model in `Experiments/simple_constitution/`.
 Use plain Python objects, pretend signatures and in-memory delivery.
 Each computer has its own state, and the test decides what it hears and when.
 
-Compare E with a combination of B and C: separate lists of computers, plus a signed "start again from here" that ignores later changes built on the old list.
-Change that choice if step 1 points elsewhere.
-
-Run the same stories through both:
+Start with the three cases from step 1, then try the rest.
 
 1. Alice and Bob each link a laptop while offline.
-2. Carol replaces a lost phone.
-3. Alice removes Bob while Bob links a laptop.
-4. Carol's phone is stolen, and it and her laptop retire each other. The phone keeps signing.
-5. Bob links a laptop just before he hears that Carol's list has started again.
-6. Dave returns after a month and hears the thief's version first.
-7. Alice removes Bob by mistake.
-8. The team really does split.
+2. Alice removes Bob by mistake.
+3. A thief uses Carol's stolen phone to link a laptop.
+   Alice's desktop accepts the addition automatically before Carol calls.
+   When Alice stops trusting the phone, how does she find out which laptop it added?
+   Can her desktop show her which changes it accepted from that laptop and which keys it sent there?
+   What happens to the laptop's access and earlier work?
+4. Alice stops trusting the phone on her desktop while her laptop sleeps.
+   The laptop wakes up and hears from the phone first.
+   How does the laptop learn Alice's decision?
+   Which changes can it accept and which keys can it send in the meantime?
+5. Carol replaces a lost phone.
+6. Alice removes Bob while Bob links a laptop.
+7. Carol's stolen phone and her laptop retire each other.
+   The phone keeps signing.
+8. Bob links a laptop just before he hears that Carol has replaced her list of devices.
+9. Dave returns after a month and hears the thief's version first.
+10. The team really does split.
 
-For each story, record how often each person is asked, what they are asked, whose work waits, and whose answers still differ at the end.
-Also record what the stolen phone could still read.
+For each story, record what each person is asked, how often, whose work waits, and what harm waiting could do.
+Record what the phone and any computer the thief added could read.
+Note which records each computer needed to explain or revisit an earlier decision.
 
-### 3. Attack the simpler designs with what the spine taught us
+Where computers still differ, distinguish what the test knows from what each computer can show its owner.
+Try all three explanations for Bob's list above.
+Record what evidence distinguishes them and when Alice's desktop has to say it doesn't know.
+
+### 3. Finish the comparison and test the alternatives
+
+Use what the model taught us to revisit the first three cases.
+Answer the six questions from step 1 for all five options in all seven situations from the issue.
+Mark which answers still depend on behavior we haven't tried.
+
+Run the same stories through the most promising alternative.
+Start with a combination of B and C unless the comparison points elsewhere.
+Each member signs a separate list of computers, and a signed "start again from here" tells recipients to ignore later changes built on the old list.
+Try any other cases where an experiment could change the recommendation.
+
+### 4. Attack the simpler designs with what the spine taught us
 
 Go through the spine's micro tests and the [known stuck cases](../Documentation/crypto/settling-disagreements.md).
 Sort each case into one of three groups:
@@ -86,11 +116,14 @@ Sort each case into one of three groups:
 - it can happen, and a person can sort it out;
 - it can happen, and the design hides it or does harm before anyone can act.
 
-Only the third group counts against a design.
+For the second group, count how many people must act and how often.
+Check whether a thief can keep asking for their attention after they've answered.
+For the third group, describe what people might miss or lose before they can act.
 
-### 4. Recommend and decide
+### 5. Recommend and decide
 
 Write a short recommendation in `Documentation/crypto/simplest-constitution.md`.
+Explain which history each computer needs to keep, what it must share, and which decisions people have to repeat.
 Go through the spine's modules and say whether to keep, replace or delete each one, and what that means for #303.
 A human makes the decision.
 Changing the spine and the Manager is work for a later branch.
@@ -101,8 +134,8 @@ Changing the spine and the Manager is work for a later branch.
   Record what led there and bring it to a human before adding the rule.
 - **The model grows past about 300 lines, not counting its stories.**
   Something in the design is probably not simple.
-- **Step 1 already makes the answer clear.**
-  Skip whatever the later steps wouldn't change.
+- **The comparison already makes the answer clear.**
+  Skip further experiments that wouldn't change the recommendation.
 
 ## What must stay true
 
@@ -127,5 +160,7 @@ Note what each option needs for it, but don't build it here.
 
 ## Next
 
-Start step 1 with option E in the "ordinary offline use" and "mistaken removal" situations.
-The first is where E should do well, and the second is where asking everyone separately may cost the most.
+Stories 1–3 are done for E, with predictions and results in [the comparison](constitution-options.md).
+Run story 4, Alice's sleeping laptop, next.
+It tests whether a person's own computers should follow each other's decisions, which stories 2 and 3 left open.
+Then run stories 5–10.
