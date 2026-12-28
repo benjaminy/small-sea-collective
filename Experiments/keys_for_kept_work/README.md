@@ -93,13 +93,14 @@ I had also expected a bigger gap in what the thief could open.
   In B, the laptop can let Bob read what the phone uploads *next*, before the phone has heard of him.
 - What a newcomer should do when two people name different newest commits.
   The model keeps the first report, which [the attacks](ATTACKS.md) show is a mistake.
+  [A later experiment](REPORTS.md) tries better rules.
 - What happens when a dropped person comes back.
   In B, they would get the keys for the time they were away.
 - E paired with B's everyday keys instead of Sender Keys.
 
 ## Run it
 
-It takes about 30 seconds, attacks included, and needs no other programs.
+It takes about 45 seconds, attacks and reports included, and needs no other programs.
 
 ```sh
 .venv/bin/python -m pytest -q -s Experiments/keys_for_kept_work

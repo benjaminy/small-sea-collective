@@ -205,8 +205,11 @@ Record them without fixing them here.
 
 ### 5. Recommend
 
-**Done, except for updating #264.**
+**Done.**
 [The recommendation](../Documentation/crypto/keys-for-kept-work.md) is the simpler B, told the newest commits, with three questions to settle before building it.
+
+We then took up the second question, and [compared rules for conflicting reports](../Experiments/keys_for_kept_work/REPORTS.md).
+Keeping every report, with the signed upload that it's about, worked best.
 
 Write the recommendation in `Documentation/crypto/`.
 Give the design, what it promises and doesn't, and what would change our minds.

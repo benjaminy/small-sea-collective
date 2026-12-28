@@ -253,11 +253,14 @@ class Computer:
         path = f"{self.person}/{folder}/{os.urandom(8).hex()}"
         self.put_encrypted(path, {"head": head, "before": before, "commits": extra})
         won = self.put_encrypted(
-            head_path, {"upload": path}, expect=seen, conditional=True
+            head_path, self.head_value(path, head), expect=seen, conditional=True
         )
         if won:
             self.newest[head_path] = head
         return won, path
+
+    def head_value(self, path, commit):
+        return {"upload": path}
 
     def fetch(self, person, folder):
         """Walk back from the newest upload until every commit has its parents."""

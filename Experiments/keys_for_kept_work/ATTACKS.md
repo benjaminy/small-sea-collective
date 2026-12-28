@@ -59,6 +59,7 @@ In all three, each computer remembers the newest commit it has seen in each fold
   If Carol's came first, Bob notices.
   If the laptop's came first, he is fooled, although Carol told him the truth.
   A real design has to keep both reports and tell Bob when they conflict.
+  [A later experiment](REPORTS.md) tries that.
 - **A provider can still make a losing upload look like the winner.**
   It works on any teammate who hasn't yet seen that folder's later work.
   Alice really did write it, so no signature can catch this.
