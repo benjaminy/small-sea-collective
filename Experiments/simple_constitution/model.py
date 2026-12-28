@@ -56,7 +56,7 @@ class Computer:
         self.followed = []  # stops taken on from the owner's other computers
         self.owners = dict(team)
         self.introduced_by = {}  # computer -> the change that linked it
-        self.stopped = set()  # people and computers this one doesn't accept
+        self.decisions = {}  # person or computer -> the change behind this answer
         self.changes = {}  # every genuine change heard, acted on or not
         self.answered = set()
         self.answers_given = []  # each time the owner had to answer
@@ -67,6 +67,10 @@ class Computer:
         self.waiting = {}  # copies from computers it doesn't accept
 
     # What this computer accepts
+
+    @property
+    def stopped(self):
+        return {a for a, change in self.decisions.items() if change.kind == "stops"}
 
     def accepts(self, computer):
         return (
@@ -89,7 +93,8 @@ class Computer:
         self._look_again()
         new = Computer(new_name, self.owner, self.owners)
         new.introduced_by = dict(self.introduced_by)
-        new.stopped = set(self.stopped)
+        new.decisions = dict(self.decisions)
+        new.followed = list(self.followed)
         new.changes = dict(self.changes)
         new.answered = set(self.answered)
         new.work = set(self.work)
@@ -98,12 +103,10 @@ class Computer:
 
     def stop(self, about):
         self._settle(about)
-        self.stopped.add(about)
         self._sign("stops", about)
 
     def accept(self, about):
         self._settle(about)
-        self.stopped.discard(about)
         self._sign("accepts", about)
         self._look_again()
 
@@ -116,7 +119,6 @@ class Computer:
         self.answers_given.append(question)
         self._settle(about)
         stop = (question.kind == "stops") == follow
-        (self.stopped.add if stop else self.stopped.discard)(about)
         self._sign("stops" if stop else "accepts", about, question.raised_by)
         self._look_again()
 
@@ -153,11 +155,14 @@ class Computer:
 
     def unconfirmed(self):
         """Stops it followed that its owner hasn't confirmed or undone here."""
-        decided = {c.about for c in self.changes.values() if c.signer == self.name}
-        return [c for c in self.followed if c.about not in decided]
+        return [c for c in self.followed if self.decisions[c.about] == c]
 
     def questions(self):
-        """News that differs from this computer's answer. Replies don't count."""
+        """News that differs from this computer's answer.
+
+        A reply counts only if it answers nobody this computer accepts, because
+        its owner may not have seen what was being answered.
+        """
         unconfirmed = {c.about for c in self.unconfirmed()}
         found = {}
         for change in self._latest_opinions():
@@ -168,7 +173,7 @@ class Computer:
                     or change.kind == "stops"
                     and self._why_stopped(change.signer) <= unconfirmed
                 )
-                and not change.replies_to
+                and not any(self.accepts(signer) for signer, _ in change.replies_to)
                 and change.id not in self.answered
                 and change.about not in (self.name, self.owner)
                 and (change.about in self.owners or change.about in self.owners.values())
@@ -176,6 +181,29 @@ class Computer:
             ):
                 found.setdefault((change.kind, change.about), set()).add(change.id)
         return [Question(k, a, frozenset(ids)) for (k, a), ids in sorted(found.items())]
+
+    def to_review(self):
+        """What still rests on those this computer has stopped accepting.
+
+        Lists (whom it stopped, "links", a computer they linked), or (whom it
+        stopped, this computer's answer, whom that answer is about).
+        """
+        found = set()
+        for gone in self.stopped:
+            named = {c for c, owner in self.owners.items() if gone in (c, owner)}
+            linked = set().union(*(self.linked_by(c) for c in named)) - {self.name}
+            for computer in linked - set(self.decisions):
+                if self.accepts(computer):
+                    found.add((gone, "links", computer))
+            for about, decision in self.decisions.items():
+                agreed = {
+                    c.signer
+                    for c in self.changes.values()
+                    if c.id in decision.replies_to and c.kind == decision.kind
+                }
+                if (agreed | {decision.signer}) & (named | linked):
+                    found.add((gone, decision.kind, about))
+        return sorted(found)
 
     def linked_by(self, computer):
         """The computers that this one linked, and those that they linked."""
@@ -231,13 +259,15 @@ class Computer:
         kept = {c.about for c in own if c.kind == "accepts"}
         for change in own:
             if change.about not in self.stopped | kept:
-                self.stopped.add(change.about)
                 self.followed.append(change)
+                self.decisions[change.about] = change
 
     def _sign(self, kind, about, replies_to=frozenset()):
         number = 1 + sum(c.signer == self.name for c in self.changes.values())
         change = Change(self.name, number, kind, about, replies_to, self.name)
         self.changes[change.id] = change
+        if kind != "links":
+            self.decisions[about] = change
 
     def _latest_opinions(self):
         latest = {}

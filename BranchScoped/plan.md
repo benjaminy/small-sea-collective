@@ -161,11 +161,30 @@ Note what each option needs for it, but don't build it here.
 ## Next
 
 E has been through all ten stories, with predictions and results in [the comparison](constitution-options.md).
-Before step 3, make two changes to its model:
+Before step 3, change its model in two rounds, so we can see what each one adds.
+Round 1 is done, and its results are in [the comparison](constitution-options.md#telling-people-what-their-computer-already-knows).
 
-- Ask about a reply when it answers someone whom this computer doesn't accept.
-  This is what Dave needed in story 9.
-- Let a teammate vouch for a new computer when its owner has no other, and see whether the same rule can bring in a new person.
+**Round 1: tell people what their computer already knows.**
+
+1. Add two stories that E gets wrong: a new computer that ignores Carol's warning, and Dave's story when Alice stops the phone first.
+2. Pass a computer's unconfirmed stops on to any new computer it links.
+3. Ask about a reply when it answers someone whom this computer doesn't accept.
+4. When a computer stops accepting another, show its owner which earlier decisions relied on it.
+   Try the cases where the list misses something, and where it points at the wrong computers.
+
+**Round 2: let a teammate vouch for a new computer.**
+
+The model has almost reached the 300-line limit, so this round will probably pass it.
+Before building, decide whether vouching gets its own allowance or counts as evidence against E.
+
+1. Recovery: Carol loses her only computer, and Bob introduces a replacement.
+   Alice must decide whether its owner can speak for the Carol she knows.
+2. Admission: Bob introduces a new person.
+   Alice must decide whether to share the team's work with them.
+3. Carol's lost computer comes back and disputes the replacement.
+   If that needs a rule for a conflict about a conflict, stop and ask.
+4. Ordinary replacement: Carol's lost phone had linked her tablet, and every teammate's computer lists it for review.
+   Can Carol's word clear it without helping a thief who holds another of her computers?
 
 Then finish the comparison and run the stories through B and C together (step 3).
 Story 5 is the one to watch, because it's where E asks the most of people in ordinary use.

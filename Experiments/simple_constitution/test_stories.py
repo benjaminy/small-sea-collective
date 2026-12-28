@@ -592,7 +592,7 @@ def test_carols_change_leaves_bobs_laptop_alone():
 # Story 9: Dave returns after a month
 
 
-def while_dave_is_away():
+def while_dave_is_away(alice_answers_about_the_laptop=True):
     pcs = team(alice=["desktop"], carol=["laptop", "phone"], dave=["desktop"])
     alice, laptop, phone = (
         pcs[n] for n in ("alice-desktop", "carol-laptop", "carol-phone")
@@ -602,23 +602,40 @@ def while_dave_is_away():
     phone.link("thief-laptop")
     tell(phone, alice)
     tell(laptop, alice)
-    alice.answer("carol-laptop", follow=False)
+    if alice_answers_about_the_laptop:
+        alice.answer("carol-laptop", follow=False)
     alice.answer("carol-phone", follow=True)
+    assert alice.questions() == []
     return pcs["dave-desktop"], phone.publish(), alice.publish(), laptop.publish()
 
 
-def test_dave_believes_the_thief_first():
-    dave, from_phone, from_alice, from_laptop = while_dave_is_away()
+@pytest.mark.parametrize("alice_answers_about_the_laptop", [True, False])
+def test_dave_believes_the_thief_first(alice_answers_about_the_laptop):
+    dave, from_phone, from_alice, from_laptop = while_dave_is_away(
+        alice_answers_about_the_laptop
+    )
     dave.receive(from_phone)
-    assert dave.accepts("thief-laptop")
     dave.answer("carol-laptop", follow=True)
-    dave.receive(from_alice, from_laptop)
-    # Carol's own warning is ignored, because Dave chose to stop her laptop.
-    # Alice's copy carries only her replies, and replies raise no questions.
+    # Dave stopped Carol's laptop, so its own warning can't reach him.
+    dave.receive(from_laptop)
     assert dave.questions() == []
-    assert not dave.accepts("carol-laptop")
-    assert dave.accepts("carol-phone") and dave.accepts("thief-laptop")
-    assert dave.explain("alice-desktop", "carol-laptop") == "chose to keep"
+    # Alice's reply can, because it answers a computer he doesn't accept.
+    dave.receive(from_alice)
+    assert [q.about for q in dave.questions()] == ["carol-phone"]
+    dave.answer("carol-phone", follow=True)
+    # If Alice stopped the phone first, she never said anything of the laptop.
+    asked_about = [("accepts", "carol-laptop")] * alice_answers_about_the_laptop
+    assert [(q.kind, q.about) for q in dave.questions()] == asked_about
+    # Dave's list doesn't depend on what Alice said.
+    assert dave.to_review() == [
+        ("carol-phone", "links", "thief-laptop"),
+        ("carol-phone", "stops", "carol-laptop"),
+    ]
+    assert dave.accepts("thief-laptop")  # nothing changes until he acts
+    dave.stop("thief-laptop")
+    dave.accept("carol-laptop")
+    assert dave.to_review() == [] and dave.questions() == []
+    assert dave.accepted() == {"alice-desktop", "carol-laptop", "dave-desktop"}
 
 
 def test_dave_reads_everything_first():
@@ -663,3 +680,173 @@ def test_a_real_split_with_someone_in_the_middle():
     assert "private to our side" not in carol.work_signed_by("alice-desktop")
     tell(eve, carol)
     assert "private to our side" in carol.work_signed_by("alice-desktop")
+
+
+# Telling people what their computer already knows
+
+
+def test_a_new_computer_does_not_silence_carols_warning():
+    pcs, desktop, stolen = with_alices_laptop_stolen()
+    laptop, bob = pcs["carol-laptop"], pcs["bob-desktop"]
+    stolen.stop("carol-laptop")
+    tell(stolen, desktop)
+    tablet = desktop.link("alice-tablet")
+    tell(desktop, bob)
+    tell(bob, laptop)  # so Carol's laptop knows to include the tablet
+    laptop.stop("carol-phone")
+    tell(laptop, desktop, tablet)
+    for computer in (desktop, tablet):
+        assert [c.about for c in computer.unconfirmed()] == ["carol-laptop"]
+        assert [q.about for q in computer.questions()] == ["carol-phone"]
+    desktop.stop("carol-laptop")
+    assert desktop.link("alice-watch").unconfirmed() == []
+
+
+def test_the_sleeping_laptop_lists_the_thiefs_laptop():
+    pcs, from_desktop, from_phone = while_the_laptop_sleeps()
+    laptop = pcs["alice-laptop"]
+    laptop.receive(from_phone)
+    assert laptop.to_review() == []
+    laptop.receive(from_desktop)
+    assert laptop.to_review() == [("carol-phone", "links", "thief-laptop")]
+
+
+def test_a_new_computer_has_the_same_list():
+    dave, from_phone, *_ = while_dave_is_away()
+    dave.receive(from_phone)
+    dave.answer("carol-laptop", follow=True)
+    dave.stop("carol-phone")
+    assert len(dave.to_review()) == 2
+    assert dave.link("dave-laptop").to_review() == dave.to_review()
+
+
+def test_alices_list_covers_what_her_stolen_laptop_made_her_desktop_drop():
+    pcs, desktop, stolen = with_alices_laptop_stolen()
+    stolen.stop("bob")
+    tell(stolen, desktop)
+    desktop.stop("alice-laptop")
+    assert desktop.to_review() == [("alice-laptop", "stops", "bob")]
+    desktop.stop("bob")  # her own decision now
+    assert desktop.to_review() == []
+
+
+def test_refusing_the_phones_news_does_not_rely_on_it():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["phone"])
+    alice, phone = pcs["alice-desktop"], pcs["carol-phone"]
+    phone.stop("bob")
+    tell(phone, alice)
+    alice.answer("bob", follow=False)
+    alice.stop("carol-phone")
+    assert alice.to_review() == []
+
+
+def test_the_list_covers_what_the_thiefs_laptop_said():
+    pcs = after_the_theft()
+    alice, laptop = pcs["alice-desktop"], pcs["thief-laptop"]
+    laptop.stop("carol-laptop")
+    tell(laptop, alice)
+    alice.answer("carol-laptop", follow=True)
+    alice.stop("carol-phone")
+    assert ("carol-phone", "stops", "carol-laptop") in alice.to_review()
+    alice.stop("carol")  # now none of her computers is accepted
+    assert [item for item in alice.to_review() if item[1] == "links"] == []
+
+
+def test_a_computer_does_not_ask_about_its_own_decisions():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["phone"])
+    laptop = pcs["alice-desktop"].link("alice-laptop")
+    laptop.stop("carol-phone")
+    laptop.stop("alice-desktop")  # the computer that linked this one
+    assert laptop.to_review() == []
+
+
+def test_news_reaches_alice_through_someone_who_acted_on_it():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["phone"], dave=["desktop"])
+    alice, bob, phone, _ = pcs.values()
+    alice.stop("carol-phone")
+    phone.stop("dave")
+    tell(phone, bob)
+    tell(bob, alice)
+    assert alice.questions() == []  # the phone alone can't reach her
+    bob.answer("dave", follow=True)
+    tell(bob, alice)
+    assert [q.about for q in alice.questions()] == ["dave"]
+
+
+def test_replies_die_out_between_people_who_will_not_budge():
+    pcs = team(**{p: ["desktop"] for p in ("alice", "bob", "carol", "dave", "eve")})
+    ring = [pcs[f"{p}-desktop"] for p in ("alice", "bob", "carol", "dave")]
+    # Two pairs have stopped each other, and each neighbour disagrees about Eve.
+    for i, computer in enumerate(ring):
+        computer.stop(ring[i - 2].owner)
+        if i % 2 == 0:
+            computer.stop("eve")
+    answered = []
+    for i in range(40):
+        sender, hearer = ring[i % 4], ring[(i + 1) % 4]
+        tell(sender, hearer)
+        if "eve" in [q.about for q in hearer.questions()]:
+            hearer.answer("eve", follow=False)
+            answered.append(hearer.owner)
+    assert answered == ["bob", "carol", "dave"]
+
+
+# Where the list costs something, misses something or misleads
+
+
+def test_a_lost_phone_that_linked_a_good_tablet():
+    pcs = team(**SIX)  # carol-two is the phone
+    carol, phone = pcs["carol-one"], pcs["carol-two"]
+    pcs["carol-three"] = phone.link("carol-three")
+    tell_everyone(phone, pcs)
+    carol.stop("carol-two")
+    tell_everyone(carol, pcs)
+    for person in ("alice", "bob", "dave", "eve", "frank"):
+        pcs[f"{person}-one"].answer("carol-two", follow=True)
+        tell_everyone(pcs[f"{person}-one"], pcs)
+    del pcs["carol-two"]
+    listing = {name for name, c in pcs.items() if c.to_review()}
+    assert listing == set(pcs) - {"carol-three"}
+    assert len(listing) == 11
+    # Alice decides on one computer. Her other one still lists the tablet, and
+    # so does Bob's, even though Carol has vouched for the tablet herself.
+    pcs["alice-one"].accept("carol-three")
+    carol.accept("carol-three")
+    tell_everyone(pcs["alice-one"], pcs)
+    tell_everyone(carol, pcs)
+    assert asked(pcs) == []
+    listing = {name for name, c in pcs.items() if c.to_review()}
+    assert len(listing) == 9 and {"alice-two", "bob-one"} <= listing
+
+
+def test_the_list_cannot_connect_a_phone_call():
+    dave, from_phone, *_ = while_dave_is_away()
+    dave.receive(from_phone)
+    dave.stop("carol-laptop")  # the thief rang him; he answered no question
+    dave.stop("carol-phone")
+    assert dave.to_review() == [("carol-phone", "links", "thief-laptop")]
+
+
+def test_believing_the_thief_points_at_carols_good_tablet():
+    pcs = team(carol=["laptop", "phone"], dave=["desktop"])
+    laptop, phone, dave = (
+        pcs[n] for n in ("carol-laptop", "carol-phone", "dave-desktop")
+    )
+    laptop.link("carol-tablet")
+    tell(laptop, dave)
+    phone.stop("carol-laptop")
+    phone.link("thief-laptop")
+    tell(phone, dave)
+    dave.answer("carol-laptop", follow=True)
+    # Nothing about the thief's laptop, because Dave still accepts the phone.
+    assert dave.to_review() == [("carol-laptop", "links", "carol-tablet")]
+
+
+def test_removing_bob_lists_what_he_was_right_about():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["laptop", "phone"])
+    alice, bob = pcs["alice-desktop"], pcs["bob-desktop"]
+    bob.stop("carol-phone")
+    tell(bob, alice)
+    alice.answer("carol-phone", follow=True)
+    alice.stop("bob")
+    assert alice.to_review() == [("bob", "stops", "carol-phone")]

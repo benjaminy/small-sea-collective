@@ -333,7 +333,7 @@ A reply should raise a question when it answers someone whom this computer doesn
 On a scratch copy, Dave was then asked about the phone, and after that about accepting Carol's laptop again.
 All the other stories still passed.
 He still accepted the thief's laptop, until someone asks Carol what the phone had linked.
-This isn't in the model yet.
+We added the change to the model [in the next round](#telling-people-what-their-computer-already-knows).
 
 **Carol's tablet can drop both of her computers.**
 Prediction 32 holds when the two stops arrive one after the other.
@@ -374,3 +374,86 @@ A split is just people accepting different computers.
 If the lost phone was Carol's only computer, nothing she still has can sign for the new one.
 A teammate would have to vouch for it, and E has no rule for that.
 Inviting a new person has the same shape, so one rule might serve both.
+
+## Telling people what their computer already knows
+
+In several stories a computer held something its owner needed and didn't say so.
+This round makes three changes:
+
+- A new computer inherits the stops that its owner hasn't confirmed yet, still marked as unconfirmed.
+- A reply raises a question if it answers only computers that the hearer doesn't accept.
+- When a computer has stopped accepting someone, it lists what still rests on them:
+  the computers they linked, and the owner's decisions that followed their news.
+  An item leaves the list when the owner decides about it.
+  The list is a notice, and nothing changes unless the owner acts.
+
+### Predictions
+
+We had already tried 39–41 on a scratch copy, so they only confirm what we saw.
+We wrote the others before changing the model.
+
+39. Alice's new computer asks about Carol's warning, as the desktop that linked it does.
+    Stops she had confirmed don't come back as unconfirmed.
+40. Dave is asked about the phone, whichever order Alice answered in.
+    He is asked about accepting Carol's laptop again only if Alice answered about it before she stopped the phone.
+41. In both orders, once he stops the phone, his list shows the thief's laptop and his stop of Carol's laptop.
+42. In story 4, Alice's laptop lists the thief's laptop as soon as it follows the desktop's stop.
+43. A new computer shows the same list as the computer that linked it.
+44. The list has a price when nothing is wrong.
+    If Carol's lost phone had linked her tablet, every teammate's computers list the tablet, and deciding on one computer doesn't clear the other.
+45. If Dave stops Carol's laptop after a phone call, rather than by answering a question, the list can't connect that to the phone.
+46. If the thief persuades Dave to stop Carol's laptop, his list points at the good tablet that the laptop linked.
+47. If Alice removes Bob, her list includes decisions she made on his honest warnings.
+48. The model stays under 300 lines.
+
+### Results
+
+Nine of the ten predictions held. (tested)
+The other, 48, missed by a line.
+
+**A new computer needs reasons as well as answers.**
+Before this round, Alice's new computer ignored Carol's warning and went on sending to the stolen phone, while the desktop that linked it asked her.
+It had inherited the stop but not the fact that Alice had never confirmed it.
+So each computer now keeps the change behind each of its answers, and hands those to any computer it links.
+That record replaced the separate set of stopped computers, which we could work out from it.
+
+**The list repairs Dave in either order.**
+The reply rule gets him asked about the phone.
+His list then shows the thief's laptop and his stop of Carol's laptop, even when Alice never said anything about that laptop.
+He needs both changes: without the reply rule nothing prompts him to stop the phone, and until he does, the list is empty.
+
+**The list also closes the gap in story 4.**
+Alice's laptop used to go on sending to the thief's laptop without a word.
+Now it lists that laptop as soon as it follows the desktop's stop, though it still sends there until she acts.
+
+**The list costs the most when nothing is wrong.**
+Suppose Carol's lost phone had linked her tablet, in a team of six with two computers each.
+Eleven computers then list a tablet that is perfectly good.
+Alice's decision on one computer doesn't clear her other one, and Carol saying "I accept my tablet" clears nobody's list but her own.
+This is story 5 again, where E already asks the most.
+The obvious thing to try is to show Carol's word next to the item, or let it clear the item.
+But a thief holding another of Carol's computers could then vouch for his own. (reasoned)
+This is close to the vouching question, so we leave it for the next round.
+
+**The list only knows what a computer recorded.**
+
+- If Dave stops Carol's laptop because of a phone call, his list can't connect that to the stolen phone.
+- If he believes the thief, his list points at Carol's good tablet, and says nothing about the thief's laptop until he stops the phone.
+- If Alice removes Bob, her list includes what he was right about.
+
+So the list should say "you may want to look at these again", and never suggest that they are bad.
+
+**Letting replies raise questions opens one small door.**
+The phone still can't reach Alice directly after she stops it.
+But if Bob believes something it says and acts on it, Alice is asked about what Bob did.
+We think she should be, since it is Bob's decision by then.
+
+We also checked whether replies could keep people answering each other forever.
+In the worst case we thought of, two pairs had stopped each other and neighbours disagreed about Eve.
+Three people answered once each, and then it stopped.
+An answer names every differing opinion its owner has heard, so it soon names someone the next person accepts.
+That is one arrangement of people, not a proof.
+
+**Size.**
+The model is exactly 300 lines, which is the point where the plan says to stop and look.
+The round added 30 lines, most of them for the list.
