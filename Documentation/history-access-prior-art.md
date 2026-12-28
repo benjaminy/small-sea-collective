@@ -161,9 +161,9 @@ Open questions:
 
 ## A closer reading for #264
 
-Read December 28, 2026, for [the comparison of ways to encrypt kept work](../BranchScoped/plan.md).
+Read December 28, 2026, for [the recommendation on encrypting kept work](crypto/keys-for-kept-work.md).
 Each source had one question to answer.
-"Design B" there means that each computer has one key for everything it uploads.
+"Design B" in these notes means that each computer has one key for everything it uploads.
 It makes a new key when it stops accepting someone, and locks the old key inside the new one.
 
 ### Keybase: how is the old key locked inside the new one?

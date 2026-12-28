@@ -690,14 +690,16 @@ def test_fetch_says_when_the_store_offers_an_older_version(playground_dir):
     assert fetch() == PeerFetch(newer.sha, offered_older=True)
 
 
-def test_fetch_keeps_both_versions_when_the_store_shows_a_split(playground_dir):
+def test_fetch_keeps_both_versions_when_the_store_shows_a_split(playground_dir, monkeypatch):
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import SplitVersionError, _niche_git_dir, _peer_ref_name, _resolve_ref, push_niche
 
     playground, cloud, bob_root = _full_sync_setup(playground_dir)
     team, checkout = _team_for(PARTICIPANT_B), playground / "co-alice"
-    other_cloud = playground / "other-cloud"
+    # Separate copies of the store stand in for a provider that shows conflicting uploads.
+    other_cloud, third_cloud = playground / "other-cloud", playground / "third-cloud"
     shutil.copytree(cloud, other_cloud)
+    shutil.copytree(cloud, third_cloud)
     alice_git = _niche_git_dir(playground_dir, TEAM, "sync")
 
     def push(store, text):
@@ -712,21 +714,29 @@ def test_fetch_keeps_both_versions_when_the_store_shows_a_split(playground_dir):
             LocalFolderStore(str(store)), signer=local_files_signer(team)))
 
     start = _resolve_ref(alice_git, "HEAD")
-    winner = push(cloud, "the winner")
-    subprocess.run(["git", "--git-dir", str(alice_git), "--work-tree", str(checkout), "reset", "--hard", start], check=True)
-    loser = push(other_cloud, "the loser")
+    first = push(cloud, "first version")
+    go_back = ["git", "--git-dir", str(alice_git), "--work-tree", str(checkout), "reset", "--hard", start]
+    subprocess.run(go_back, check=True)
+    monkeypatch.setattr("cod_sync.protocol.new_uid", lambda: "ab" * 8)
+    second = push(other_cloud, "second version")
+    subprocess.run(go_back, check=True)
+    third = push(third_cloud, "third version, reusing the second's ID")
 
-    assert fetch(cloud).sha == winner
+    assert fetch(cloud).sha == first
     for _ in range(2):  # seeing it again is no different
         with pytest.raises(SplitVersionError) as caught:
             fetch(other_cloud)
-        assert (caught.value.parked_sha, caught.value.shown_sha) == (winner, loser)
+        assert (caught.value.parked_sha, caught.value.shown_sha) == (first, second)
+        assert caught.value.reused_id_of is None
+    with pytest.raises(SplitVersionError) as caught:
+        fetch(third_cloud)
+    assert (caught.value.shown_sha, caught.value.reused_id_of) == (third, second)
     bob_git = _niche_git_dir(str(bob_root), team, "sync")
-    assert _resolve_ref(bob_git, _peer_ref_name(PARTICIPANT)) == winner
+    assert _resolve_ref(bob_git, _peer_ref_name(PARTICIPANT)) == first
     kept = subprocess.run(["git", "--git-dir", str(bob_git), "for-each-ref", "--format=%(objectname)", f"refs/peers/{PARTICIPANT}/split/"],
                           capture_output=True, text=True, check=True).stdout.split()
-    assert kept == [loser]
-    assert fetch(cloud).sha == winner
+    assert kept == [second]
+    assert fetch(cloud).sha == first
 
 
 def test_peer_update_status_cached_resolve_ref_path(playground_dir):

@@ -6,8 +6,9 @@ import shutil
 import subprocess
 
 import pytest
-from cod_sync.protocol import PublicationIntegrationRequiredError, parked_ref_name
-from cod_sync.store import LocalFolderStore
+from cod_sync.format import LinkFormatError
+from cod_sync.protocol import ChainError, PublicationIntegrationRequiredError, parked_ref_name
+from cod_sync.store import LocalFolderStore, StoreTransportError
 from ssc_files import files, sync
 from ssc_files.files import (
     MergeWouldConflictError,
@@ -944,7 +945,6 @@ def test_cli_fetch_from_self_reports_missing_registry(monkeypatch, tmp_path):
 
 def test_cli_fetch_from_self_reports_cod_sync_errors_without_traceback(monkeypatch, tmp_path):
     from click.testing import CliRunner
-    from cod_sync.protocol import ChainError
 
     from ssc_files.cli import cli
 
@@ -961,8 +961,29 @@ def test_cli_fetch_from_self_reports_cod_sync_errors_without_traceback(monkeypat
     assert "injected malformed registry" in result.output
 
 
-@pytest.mark.parametrize("command", ["fetch", "pull"])
-def test_cli_warns_when_a_teammates_storage_goes_backwards(command, monkeypatch, tmp_path):
+def test_cli_fetch_from_self_reports_storage_errors_without_traceback(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+
+    from ssc_files.cli import cli
+
+    _cli_config(monkeypatch, tmp_path)
+
+    async def _dropped(*_a, **_k):
+        raise StoreTransportError("the connection dropped")
+
+    monkeypatch.setattr(sync, "fetch_self_via_hub", _dropped)
+    result = CliRunner().invoke(cli, ["fetch", "ProjectX", "docs", "--from-self"])
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert "the connection dropped" in result.output
+
+
+@pytest.mark.parametrize("merge_error, shown", [
+    (None, "Pulled niche"),
+    (sync.DirtyCheckoutError(["draft.txt"]), "draft.txt"),
+    (sync.PullConflictError("niche", ["beds.txt"]), "beds.txt"),
+])
+def test_cli_pull_warns_about_an_older_copy_even_if_the_merge_fails(merge_error, shown, monkeypatch, tmp_path):
     from click.testing import CliRunner
 
     from ssc_files.cli import cli
@@ -972,16 +993,47 @@ def test_cli_warns_when_a_teammates_storage_goes_backwards(command, monkeypatch,
     async def _older(*_a, **_k):
         return sync.FetchResult("cc" * 16, "a" * 40, "b" * 40, older_niche=True)
 
-    monkeypatch.setattr(sync, f"{command}_via_hub", _older)
-    result = CliRunner().invoke(cli, [command, "ProjectX", "docs", "--from-teammate", "cc" * 16])
+    async def _merge(*_a, **_k):
+        if merge_error:
+            raise merge_error
+
+    monkeypatch.setattr(sync, "fetch_via_hub", _older)
+    monkeypatch.setattr(sync, "merge_via_hub", _merge)
+    result = CliRunner().invoke(cli, ["pull", "ProjectX", "docs", "--from-teammate", "cc" * 16])
+
+    assert result.exit_code == (1 if merge_error else 0), result.output
+    assert "returned an older copy of this folder" in result.output
+    assert shown in result.output
+
+
+def test_cli_fetch_warns_when_a_teammates_storage_goes_backwards(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+
+    from ssc_files.cli import cli
+
+    _cli_config(monkeypatch, tmp_path)
+
+    async def _older(*_a, **_k):
+        return sync.FetchResult("cc" * 16, "a" * 40, "b" * 40, older_niche=True)
+
+    monkeypatch.setattr(sync, "fetch_via_hub", _older)
+    result = CliRunner().invoke(cli, ["fetch", "ProjectX", "docs", "--from-teammate", "cc" * 16])
 
     assert result.exit_code == 0, result.output
     assert "returned an older copy of this folder" in result.output
     assert "Ready to merge" not in result.output
 
 
+@pytest.mark.parametrize("cause, shown", [
+    (files.SplitVersionError("b" * 40, "d" * 40),
+     ["shows a version of this folder that conflicts", "kept both versions", "b" * 12, "d" * 12]),
+    (files.SplitVersionError("b" * 40, "d" * 40, "e" * 40), ["did not keep " + "d" * 12, "e" * 12]),
+    (StoreTransportError("the connection dropped"), ["fetch this folder from", "the connection dropped"]),
+    (ChainError("a link is missing"), ["a link is missing"]),
+    (LinkFormatError("not a link"), ["not a link"]),
+])
 @pytest.mark.parametrize("way", ["fetch", "pull", "web"])
-def test_a_split_version_is_explained(way, monkeypatch, tmp_path, playground_dir):
+def test_a_failed_fetch_from_a_teammate_is_explained(way, cause, shown, monkeypatch, tmp_path, playground_dir):
     from click.testing import CliRunner
     from fastapi.testclient import TestClient
 
@@ -1000,14 +1052,14 @@ def test_a_split_version_is_explained(way, monkeypatch, tmp_path, playground_dir
         return local_files_signer(TEAM)
 
     async def registry(*_a, **_k):
-        return files.PeerFetch("a" * 40, False)
+        return files.PeerFetch("a" * 40, offered_older=True)
 
-    async def split(*_a, **_k):
-        raise files.SplitVersionError("b" * 40, "d" * 40)
+    async def fail(*_a, **_k):
+        raise cause
 
     monkeypatch.setattr(sync, "commit_signer", signer)
     monkeypatch.setattr(files, "fetch_registry", registry)
-    monkeypatch.setattr(files, "fetch_niche", split)
+    monkeypatch.setattr(files, "fetch_niche", fail)
     if way == "web":
         response = TestClient(create_app(root, PARTICIPANT)).post(
             f"/teams/{TEAM.team_name}/niches/docs/fetch", data={"from_teammate_id": teammate})
@@ -1017,6 +1069,6 @@ def test_a_split_version_is_explained(way, monkeypatch, tmp_path, playground_dir
         result = CliRunner().invoke(cli, [way, TEAM.team_name, "docs", "--from-teammate", teammate])
         assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
         text = result.output
-    assert "shows a version of this folder that conflicts" in text
-    assert "b" * 12 in text and "d" * 12 in text
+    for words in ["returned an older copy of the list of folders", *shown]:
+        assert words in text
     assert sync.get_signal_watermark(root, PARTICIPANT, TEAM, teammate) == 0

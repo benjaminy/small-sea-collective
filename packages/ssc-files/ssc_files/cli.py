@@ -7,7 +7,6 @@ import shlex
 
 import anyio
 import click
-from cod_sync.protocol import CodSyncError
 
 from ssc_files import files as files_core
 from ssc_files import sync
@@ -232,26 +231,32 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
     try:
         files_root = sync.require_value(files_root, "files_root")
         participant = sync.require_value(participant, "participant_hex")
-        result = _run(
-            sync.fetch_via_hub,
-            files_root,
-            participant,
-            team_name,
-            niche_name,
-            from_teammate,
-            hub_port=hub_port,
-        )
+        result = _fetch_from_teammate(
+            files_root, participant, team_name, niche_name, from_teammate, hub_port)
     except (sync.FilesSyncError, OSError) as exc:
         _die(str(exc))
 
-    if result.older_copy_warning:
-        click.echo(result.older_copy_warning, err=True)
     if result.older_niche:
         return
     if result.niche_sha:
         click.echo(f"Fetched niche updates from {from_teammate} ({result.niche_sha[:8]}). Ready to merge.")
     else:
         click.echo(f"No new niche updates from {from_teammate}.")
+
+
+def _fetch_from_teammate(files_root, participant, team_name, niche_name, from_teammate, hub_port):
+    """Fetch from a teammate, showing any older-copy warning even if the fetch then fails."""
+    try:
+        result = _run(
+            sync.fetch_via_hub, files_root, participant, team_name, niche_name, from_teammate,
+            hub_port=hub_port)
+    except sync.FilesSyncError as exc:
+        if exc.older_copy_warning:
+            click.echo(exc.older_copy_warning, err=True)
+        raise
+    if result.older_copy_warning:
+        click.echo(result.older_copy_warning, err=True)
+    return result
 
 
 def _die_if_waiting_for_own_computer(exc, team_name):
@@ -275,7 +280,7 @@ def _fetch_self(team_name, niche_name, files_root, participant, hub_port):
             f"Fetched registry {exc.registry_sha[:8]} from your own store and kept it, "
             f"but fetching niche '{niche_name}' failed: {exc.niche_error}"
         )
-    except (sync.FilesSyncError, CodSyncError, OSError) as exc:
+    except (sync.FilesSyncError, OSError, *sync.FETCH_ERRORS) as exc:
         _die_if_waiting_for_own_computer(exc, team_name)
         _die(str(exc))
 
@@ -403,8 +408,11 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
     try:
         files_root = sync.require_value(files_root, "files_root")
         participant = sync.require_value(participant, "participant_hex")
-        result = _run(
-            sync.pull_via_hub,
+        # Fetch first, so that a merge that fails can't hide what the fetch found.
+        _fetch_from_teammate(
+            files_root, participant, team_name, niche_name, from_teammate, hub_port)
+        _run(
+            sync.merge_via_hub,
             files_root,
             participant,
             team_name,
@@ -435,8 +443,6 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
     except (sync.FilesSyncError, OSError) as exc:
         _die(str(exc))
 
-    if result.older_copy_warning:
-        click.echo(result.older_copy_warning, err=True)
     click.echo(
         f"Pulled niche '{niche_name}' for team '{team_name}' from teammate {from_teammate}."
     )

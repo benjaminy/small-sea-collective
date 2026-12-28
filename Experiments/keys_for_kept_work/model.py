@@ -1,6 +1,6 @@
 """A throwaway model of three ways to encrypt work that people keep.
 
-See BranchScoped/plan.md, step 3. The encryption and signatures are real.
+See Documentation/crypto/keys-for-kept-work.md. The encryption and signatures are real.
 The store, the people and the news that passes between them are not: there is no
 Hub, no network and no Git. Nothing here is meant to be reused.
 """

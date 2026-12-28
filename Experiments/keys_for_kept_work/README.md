@@ -3,7 +3,7 @@
 Giving each computer one lasting key handled the lost-phone story most simply.
 A newcomer can receive the *list* of a computer's old keys, so we don't need to lock each old key inside the next one.
 
-This is step 3 of [the plan](../../BranchScoped/plan.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
+This is part of the evidence behind [our recommendation](../../Documentation/crypto/keys-for-kept-work.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
 It ran on December 28, 2026.
 The model uses real encryption and signatures, but it has no Hub, network or Git.
 It shows what each design lets people read, not that any design is secure.

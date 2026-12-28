@@ -11,8 +11,11 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
 import httpx
-from cod_sync.store import PeerSmallSeaStore, SmallSeaStore
+from cod_sync.format import LinkFormatError, UnsupportedLinkVersionError
+from cod_sync.repo import RepoError
+from cod_sync.store import PeerSmallSeaStore, SmallSeaStore, StoreError
 from cod_sync.protocol import (
+    CodSyncError,
     LocalHeadChangedError,
     NoPublishedHeadError,
     PublicationFailedError,
@@ -21,7 +24,7 @@ from cod_sync.protocol import (
     PublicationRetryableError,
 )
 from small_sea_client import client as hub_client
-from small_sea_client.client import SmallSeaSession
+from small_sea_client.client import SmallSeaError, SmallSeaHubUnavailable, SmallSeaSession
 
 from ssc_files import files
 
@@ -31,10 +34,16 @@ _CLI_CLIENT_NAME = "SmallSeaCollectiveFilesCLI"
 # Generous on reads and writes, which carry whole bundles; short on connect,
 # so an absent Hub is reported at once.
 _HUB_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
+# What the Hub, the storage behind it, or a damaged upload can raise during a fetch.
+FETCH_ERRORS = (StoreError, CodSyncError, LinkFormatError, UnsupportedLinkVersionError, RepoError,
+                SmallSeaError, SmallSeaHubUnavailable, httpx.HTTPError)
 
 
 class FilesSyncError(Exception):
     """Base class for Small Sea Collective Files sync failures."""
+
+    # Set when a fetch found an older copy of one thing before failing on another.
+    older_copy_warning: str | None = None
 
 
 class MissingConfigError(FilesSyncError):
@@ -190,21 +199,47 @@ class SplitVersionError(FilesSyncError):
     """A teammate's storage shows a version that conflicts with the one already fetched."""
 
     def __init__(self, teammate_id: str, what: str, cause: files.SplitVersionError):
-        super().__init__(
+        parked, shown = cause.parked_sha[:12], cause.shown_sha[:12]
+        message = (
             f"The storage for {teammate_id} shows a version of {what} that conflicts with the one "
             "you already fetched from them. Neither builds on the other. "
-            "Files changed nothing in your folder and kept both versions. "
-            "Ask your teammate which one is right: "
-            f"{cause.parked_sha[:12]} (fetched earlier) or {cause.shown_sha[:12]} (shown now)."
+        )
+        if cause.reused_id_of is None:
+            message += (
+                "Files changed nothing in your folder and kept both versions. "
+                f"Ask your teammate which one is right: {parked} (fetched earlier) or {shown} (shown now)."
+            )
+        else:
+            message += (
+                f"Files changed nothing in your folder and kept {parked} (fetched earlier), "
+                f"but it did not keep {shown} (shown now). That upload has the same ID as another "
+                f"conflicting version, {cause.reused_id_of[:12]}, which Files did keep. "
+                "Two uploads should never share an ID, so ask your teammate to check the computer "
+                "that uploaded them."
+            )
+        super().__init__(message)
+
+
+class FetchFailedError(FilesSyncError):
+    """A fetch from a teammate stopped. The original error is the ``__cause__``."""
+
+    def __init__(self, teammate_id: str, what: str, cause: Exception):
+        super().__init__(
+            f"Couldn't fetch {what} from {teammate_id}: {cause}. Nothing in your folder changed."
         )
 
 
 @contextlib.contextmanager
-def _surfacing_split(teammate_id: str, what: str):
+def _explaining_fetch(teammate_id: str, what: str):
+    """Turn the ways that a fetch from a teammate can fail into errors the user can read."""
     try:
         yield
     except files.SplitVersionError as exc:
         raise SplitVersionError(teammate_id, what, exc) from exc
+    except files.UnauthorizedHistoryError as exc:
+        raise UnauthorizedHistoryError(exc) from exc
+    except FETCH_ERRORS as exc:
+        raise FetchFailedError(teammate_id, what, exc) from exc
 
 
 class DirtyCheckoutError(FilesSyncError):
@@ -259,6 +294,15 @@ class StaleCheckoutError(FilesSyncError):
         )
 
 
+def _older_copy_warning(teammate_id: str, older: list[str]) -> str:
+    return (
+        f"The storage for {teammate_id} returned an older copy of {' and '.join(older)} "
+        "than this computer already has. The newer copy is still here. "
+        "Storage can be slow to show a recent upload, so check again in a few minutes. "
+        "If this keeps happening, ask your teammate whether they have uploaded anything newer."
+    )
+
+
 @dataclass
 class FetchResult:
     teammate_id: str
@@ -273,14 +317,7 @@ class FetchResult:
         """What to tell the user if the teammate's storage went backwards, else None."""
         older = [what for what, is_older in (("this folder", self.older_niche),
                                              ("the list of folders", self.older_registry)) if is_older]
-        if not older:
-            return None
-        return (
-            f"The storage for {self.teammate_id} returned an older copy of {' and '.join(older)} "
-            "than this computer already has. The newer copy is still here. "
-            "Storage can be slow to show a recent upload, so check again in a few minutes. "
-            "If this keeps happening, ask your teammate whether they have uploaded anything newer."
-        )
+        return _older_copy_warning(self.teammate_id, older) if older else None
 
 
 @dataclass
@@ -807,9 +844,9 @@ async def pull_via_hub(
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
-) -> FetchResult:
-    """Pull a registry and niche from a peer through the Hub. Return what the fetch found."""
-    fetched = await fetch_via_hub(
+) -> None:
+    """Pull a registry and niche from a peer through the Hub."""
+    await fetch_via_hub(
         files_root,
         participant_hex,
         team_name,
@@ -827,7 +864,6 @@ async def pull_via_hub(
         hub_port=hub_port,
         _http_client=_http_client,
     )
-    return fetched
 
 
 async def fetch_via_hub(
@@ -842,8 +878,9 @@ async def fetch_via_hub(
 ) -> FetchResult:
     """Fetch a registry and niche from a peer through the Hub without merging."""
     context = resolve_team_context(files_root, participant_hex, team_name)
-    signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
-    async with _surfacing_refusals(), hub_http(hub_port, _http_client) as http:
+    with _explaining_fetch(from_teammate_id, "anything"):
+        signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
+    async with hub_http(hub_port, _http_client) as http:
         session = SmallSeaSession(http, signer.session_token)
 
         # Observe signal_count BEFORE fetching. If the peer pushes again during
@@ -859,7 +896,7 @@ async def fetch_via_hub(
         except Exception:
             pass
 
-        with _surfacing_split(from_teammate_id, "the list of folders"):
+        with _explaining_fetch(from_teammate_id, "the list of folders"):
             registry = await files.fetch_registry(
                 files_root,
                 participant_hex,
@@ -868,16 +905,22 @@ async def fetch_via_hub(
                 make_peer_registry_remote(from_teammate_id, session),
                 signer=signer,
             )
-        with _surfacing_split(from_teammate_id, "this folder"):
-            niche = await files.fetch_niche(
-                files_root,
-                participant_hex,
-                context,
-                niche_name,
-                from_teammate_id,
-                make_peer_niche_remote(niche_name, from_teammate_id, session),
-                signer=signer,
-            )
+        try:
+            with _explaining_fetch(from_teammate_id, "this folder"):
+                niche = await files.fetch_niche(
+                    files_root,
+                    participant_hex,
+                    context,
+                    niche_name,
+                    from_teammate_id,
+                    make_peer_niche_remote(niche_name, from_teammate_id, session),
+                    signer=signer,
+                )
+        except FilesSyncError as exc:
+            # No FetchResult will carry this warning, so the error has to.
+            if registry.offered_older:
+                exc.older_copy_warning = _older_copy_warning(from_teammate_id, ["the list of folders"])
+            raise
 
     # An older copy can't be what the signal announced, so keep the hint that
     # something new is waiting.

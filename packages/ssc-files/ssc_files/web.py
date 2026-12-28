@@ -544,7 +544,7 @@ def create_app(
                 notice = f"Checked {teammate_id} for updates."
         except sync.FilesSyncError as exc:
             notice = None
-            error = str(exc)
+            error = " ".join(filter(None, [exc.older_copy_warning, str(exc)]))
             waiting = getattr(exc, "waiting", [])
         return await _niche_detail_response(
             request,

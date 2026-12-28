@@ -31,7 +31,7 @@ import cod_sync.protocol as CS
 from cod_sync.protocol import CodSync as _AsyncCodSync
 from cod_sync.async_repo import Repo as _AsyncRepo
 from cod_sync.git import GitCmdFailed, gitCmd, gitCmdBinary, signing_git_env
-from cod_sync.repo import Repo
+from cod_sync.repo import RefImmutableConflictError, Repo
 from cod_sync.work_context import WorkContext, commit_message_with_context
 
 
@@ -912,13 +912,16 @@ class SplitVersionError(Exception):
     """A teammate's store shows a version that split from the one already parked.
 
     Neither builds on the other. The parked version stays, and the one shown is
-    kept under its own ref so that people can compare them.
+    kept under its own ref so that people can compare them. If that ref already
+    holds a different version, because two uploads used the same ID, the ref
+    stays as it is and reused_id_of names the version it holds.
     """
 
-    def __init__(self, parked_sha: str, shown_sha: str):
+    def __init__(self, parked_sha: str, shown_sha: str, reused_id_of: str | None = None):
         super().__init__(f"{shown_sha} split from the parked version {parked_sha}")
         self.parked_sha = parked_sha
         self.shown_sha = shown_sha
+        self.reused_id_of = reused_id_of
 
 
 async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
@@ -932,8 +935,12 @@ async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
         result = await _AsyncCodSync(repo, remote, verifier=signer).fetch(pin_to_ref=pin_to_ref)
     except CS.PinIntegrationRequiredError as exc:
         peer = pin_to_ref.rpartition("/")[0]
-        await repo.create_ref_immutable(f"{peer}/split/{exc.link_uid}", exc.observed_head)
-        raise SplitVersionError(exc.current_sha, exc.observed_head) from exc
+        reused_id_of = None
+        try:
+            await repo.create_ref_immutable(f"{peer}/split/{exc.link_uid}", exc.observed_head)
+        except RefImmutableConflictError as taken:
+            reused_id_of = taken.current_sha
+        raise SplitVersionError(exc.current_sha, exc.observed_head, reused_id_of) from exc
     # The pin may be newer than this observation if a later fetch already
     # landed, and callers must record what is actually parked.
     return PeerFetch(result.pinned_head, result.pin_disposition == "stale")

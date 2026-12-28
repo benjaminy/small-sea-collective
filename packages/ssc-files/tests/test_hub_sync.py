@@ -695,8 +695,9 @@ def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
     assert fetch("docs").niche_sha
     assert fetch("photos").niche_sha
     for niche in ("drafts", "plans"):
-        with pytest.raises(PeerSenderKeyUnavailableError):
+        with pytest.raises(sync.FetchFailedError) as caught:
             fetch(niche)
+        assert isinstance(caught.value.__cause__, PeerSenderKeyUnavailableError)
 
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
     push("drafts")

@@ -4,7 +4,7 @@ One key for each computer held up as well as the snapshot design did, once a new
 No attack changed anyone's work or made it look like someone else's.
 **Every attack that fooled someone showed them real work at the wrong time or in the wrong place.**
 
-This is step 4 of [the plan](../../BranchScoped/plan.md), run on December 28, 2026.
+These attacks ran on December 28, 2026, and they inform [our recommendation](../../Documentation/crypto/keys-for-kept-work.md).
 The attacker is the storage provider, a teammate, or both together.
 These are our own attacks on [a small model](README.md), not a security review.
 

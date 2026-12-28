@@ -4,7 +4,7 @@ Mostly yes.
 Bob can read Core and every folder that the laptop uploaded last.
 He can't open a folder that the phone uploaded last, until the laptop edits that folder and pushes it.
 
-This is step 1 of [the plan](../../BranchScoped/plan.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
+This is part of the evidence behind [our recommendation](../../Documentation/crypto/keys-for-kept-work.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
 It ran today's code on December 28, 2026.
 Each computer had its own Hub, Manager and Files in one test process, and storage was local MinIO.
 
