@@ -3,6 +3,8 @@ import anyio
 from test_support import local_files_signer
 import json
 import pathlib
+import shutil
+import subprocess
 
 import pytest
 
@@ -686,6 +688,45 @@ def test_fetch_says_when_the_store_offers_an_older_version(playground_dir):
 
     head.write_bytes(old_head)
     assert fetch() == PeerFetch(newer.sha, offered_older=True)
+
+
+def test_fetch_keeps_both_versions_when_the_store_shows_a_split(playground_dir):
+    from cod_sync.store import LocalFolderStore
+    from ssc_files.files import SplitVersionError, _niche_git_dir, _peer_ref_name, _resolve_ref, push_niche
+
+    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    team, checkout = _team_for(PARTICIPANT_B), playground / "co-alice"
+    other_cloud = playground / "other-cloud"
+    shutil.copytree(cloud, other_cloud)
+    alice_git = _niche_git_dir(playground_dir, TEAM, "sync")
+
+    def push(store, text):
+        (checkout / "file.txt").write_text(text)
+        publish(playground_dir, PARTICIPANT, TEAM, "sync", str(checkout), message=text, signer=local_files_signer(TEAM))
+        anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "sync", LocalFolderStore(str(store)), signer=local_files_signer(TEAM)))
+        return _resolve_ref(alice_git, "HEAD")
+
+    def fetch(store):
+        return anyio.run(functools.partial(
+            fetch_niche, str(bob_root), PARTICIPANT_B, team, "sync", PARTICIPANT,
+            LocalFolderStore(str(store)), signer=local_files_signer(team)))
+
+    start = _resolve_ref(alice_git, "HEAD")
+    winner = push(cloud, "the winner")
+    subprocess.run(["git", "--git-dir", str(alice_git), "--work-tree", str(checkout), "reset", "--hard", start], check=True)
+    loser = push(other_cloud, "the loser")
+
+    assert fetch(cloud).sha == winner
+    for _ in range(2):  # seeing it again is no different
+        with pytest.raises(SplitVersionError) as caught:
+            fetch(other_cloud)
+        assert (caught.value.parked_sha, caught.value.shown_sha) == (winner, loser)
+    bob_git = _niche_git_dir(str(bob_root), team, "sync")
+    assert _resolve_ref(bob_git, _peer_ref_name(PARTICIPANT)) == winner
+    kept = subprocess.run(["git", "--git-dir", str(bob_git), "for-each-ref", "--format=%(objectname)", f"refs/peers/{PARTICIPANT}/split/"],
+                          capture_output=True, text=True, check=True).stdout.split()
+    assert kept == [loser]
+    assert fetch(cloud).sha == winner
 
 
 def test_peer_update_status_cached_resolve_ref_path(playground_dir):

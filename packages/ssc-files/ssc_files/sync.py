@@ -186,6 +186,27 @@ async def _surfacing_refusals():
         raise UnauthorizedHistoryError(exc) from exc
 
 
+class SplitVersionError(FilesSyncError):
+    """A teammate's storage shows a version that conflicts with the one already fetched."""
+
+    def __init__(self, teammate_id: str, what: str, cause: files.SplitVersionError):
+        super().__init__(
+            f"The storage for {teammate_id} shows a version of {what} that conflicts with the one "
+            "you already fetched from them. Neither builds on the other. "
+            "Files changed nothing in your folder and kept both versions. "
+            "Ask your teammate which one is right: "
+            f"{cause.parked_sha[:12]} (fetched earlier) or {cause.shown_sha[:12]} (shown now)."
+        )
+
+
+@contextlib.contextmanager
+def _surfacing_split(teammate_id: str, what: str):
+    try:
+        yield
+    except files.SplitVersionError as exc:
+        raise SplitVersionError(teammate_id, what, exc) from exc
+
+
 class DirtyCheckoutError(FilesSyncError):
     """Merge rejected because the checkout has uncommitted changes.
 
@@ -838,23 +859,25 @@ async def fetch_via_hub(
         except Exception:
             pass
 
-        registry = await files.fetch_registry(
-            files_root,
-            participant_hex,
-            context,
-            from_teammate_id,
-            make_peer_registry_remote(from_teammate_id, session),
-            signer=signer,
-        )
-        niche = await files.fetch_niche(
-            files_root,
-            participant_hex,
-            context,
-            niche_name,
-            from_teammate_id,
-            make_peer_niche_remote(niche_name, from_teammate_id, session),
-            signer=signer,
-        )
+        with _surfacing_split(from_teammate_id, "the list of folders"):
+            registry = await files.fetch_registry(
+                files_root,
+                participant_hex,
+                context,
+                from_teammate_id,
+                make_peer_registry_remote(from_teammate_id, session),
+                signer=signer,
+            )
+        with _surfacing_split(from_teammate_id, "this folder"):
+            niche = await files.fetch_niche(
+                files_root,
+                participant_hex,
+                context,
+                niche_name,
+                from_teammate_id,
+                make_peer_niche_remote(niche_name, from_teammate_id, session),
+                signer=signer,
+            )
 
     # An older copy can't be what the signal announced, so keep the hint that
     # something new is waiting.

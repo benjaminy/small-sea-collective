@@ -8,7 +8,7 @@ import subprocess
 import pytest
 from cod_sync.protocol import PublicationIntegrationRequiredError, parked_ref_name
 from cod_sync.store import LocalFolderStore
-from ssc_files import sync
+from ssc_files import files, sync
 from ssc_files.files import (
     MergeWouldConflictError,
     NicheResidency,
@@ -978,3 +978,45 @@ def test_cli_warns_when_a_teammates_storage_goes_backwards(command, monkeypatch,
     assert result.exit_code == 0, result.output
     assert "returned an older copy of this folder" in result.output
     assert "Ready to merge" not in result.output
+
+
+@pytest.mark.parametrize("way", ["fetch", "pull", "web"])
+def test_a_split_version_is_explained(way, monkeypatch, tmp_path, playground_dir):
+    from click.testing import CliRunner
+    from fastapi.testclient import TestClient
+
+    from ssc_files.cli import cli
+    from ssc_files.web import create_app
+
+    root, teammate = playground_dir, "cc" * 16
+    files.init_files(root, PARTICIPANT)
+    files.materialize_team(root, TEAM)
+    files.create_niche(root, PARTICIPANT, TEAM, "docs", signer=local_files_signer(TEAM))
+    config = tmp_path / "files.toml"
+    config.write_text(f'files_root = "{root}"\nparticipant_hex = "{PARTICIPANT}"\n')
+    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(config))
+
+    async def signer(*_a, **_k):
+        return local_files_signer(TEAM)
+
+    async def registry(*_a, **_k):
+        return files.PeerFetch("a" * 40, False)
+
+    async def split(*_a, **_k):
+        raise files.SplitVersionError("b" * 40, "d" * 40)
+
+    monkeypatch.setattr(sync, "commit_signer", signer)
+    monkeypatch.setattr(files, "fetch_registry", registry)
+    monkeypatch.setattr(files, "fetch_niche", split)
+    if way == "web":
+        response = TestClient(create_app(root, PARTICIPANT)).post(
+            f"/teams/{TEAM.team_name}/niches/docs/fetch", data={"from_teammate_id": teammate})
+        assert response.status_code == 200
+        text = response.text
+    else:
+        result = CliRunner().invoke(cli, [way, TEAM.team_name, "docs", "--from-teammate", teammate])
+        assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+        text = result.output
+    assert "shows a version of this folder that conflicts" in text
+    assert "b" * 12 in text and "d" * 12 in text
+    assert sync.get_signal_watermark(root, PARTICIPANT, TEAM, teammate) == 0

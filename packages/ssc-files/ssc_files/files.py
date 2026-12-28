@@ -908,15 +908,32 @@ class PeerFetch(NamedTuple):
     offered_older: bool
 
 
+class SplitVersionError(Exception):
+    """A teammate's store shows a version that split from the one already parked.
+
+    Neither builds on the other. The parked version stays, and the one shown is
+    kept under its own ref so that people can compare them.
+    """
+
+    def __init__(self, parked_sha: str, shown_sha: str):
+        super().__init__(f"{shown_sha} split from the parked version {parked_sha}")
+        self.parked_sha = parked_sha
+        self.shown_sha = shown_sha
+
+
 async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
     """Fetch from remote and pin the result to a local ref.
 
     Operates on git_dir directly — no work tree needed for fetch operations.
     Safe to call when no checkout is registered (CACHED state).
     """
-    result = await _AsyncCodSync(_AsyncRepo(git_dir), remote, verifier=signer).fetch(
-        pin_to_ref=pin_to_ref
-    )
+    repo = _AsyncRepo(git_dir)
+    try:
+        result = await _AsyncCodSync(repo, remote, verifier=signer).fetch(pin_to_ref=pin_to_ref)
+    except CS.PinIntegrationRequiredError as exc:
+        peer = pin_to_ref.rpartition("/")[0]
+        await repo.create_ref_immutable(f"{peer}/split/{exc.link_uid}", exc.observed_head)
+        raise SplitVersionError(exc.current_sha, exc.observed_head) from exc
     # The pin may be newer than this observation if a later fetch already
     # landed, and callers must record what is actually parked.
     return PeerFetch(result.pinned_head, result.pin_disposition == "stale")
