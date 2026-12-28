@@ -784,3 +784,169 @@ This is how the last 100 were spent, roughly:
 
 Most of that is about asking people well, not about working out who is on the team.
 Still, we should stop adding to E until the comparison is finished.
+
+## All five options in all seven situations
+
+These tables finish step 3.
+The issue asks five questions, and the plan adds one.
+The first four depend on the situation, so each situation has a table for them.
+The other two depend mostly on the option, and come [after the tables](#could-people-handle-more-of-it).
+
+Where the answers come from:
+
+- **A** was run on the spine's demo devices, or is covered by its micro tests.
+  The Manager doesn't use most of it.
+- **B and C together** and **E** were run in the throwaway models.
+- **B alone**, **C alone** and **D** have no model, so everything about them is reasoned, except where marked.
+- "Answers" counts how often a person must answer, in a team of six with two computers each, unless it says otherwise.
+
+(t) means tested and (r) means reasoned.
+
+### 1. Ordinary offline use
+
+Two people change the team before hearing from each other.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | Nothing, if the changes fit. Otherwise one person settles it, and whoever followed the rejected side answers. (t) | All further team changes, until someone settles it. Apps carry on. (t) | Work built on the rejected side. (t) | That the changes fit in any order, and that each signer belonged where they built. (t) |
+| **B** | Any two changes cross, so someone signs a third agreement. (r) | Team changes. (r) | A change the third agreement forgets to name. (r) | Which agreement replaces which. (r) |
+| **C** | Nothing, if they concern different people's computers. (r) | Nobody's. (r) | Nothing. (r) | Which list is each person's latest. (r) |
+| **B and C** | Nothing for links by different people. Two invitations cross, and need a third list. (t) | Only the new people's. (r) | Nothing. (r) | Which version each computer follows. (t) |
+| **D** | The maintainer records both. (r) | Both people's, until the maintainer acts. (r) | Nothing. (r) | That the maintainer signed. (r) |
+| **E** | Nothing for links. One answer for each removal or new person. (t) | Only a new person's. (t) | Nothing. (t) | Whether an accepted computer signed it. (t) |
+
+### 2. A lost computer
+
+First, Carol loses her phone and still has her laptop.
+Then she loses her only computer.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | Phone: Carol retires it, and nobody else answers. (t) Only computer: nothing works, because nobody may add a computer for someone else or add a member. (t, from the policy) | Only computer: Carol's, for good. (r) | Whoever has the phone can retire her laptop just as quietly. (t) | That one of Carol's computers signed. (t) |
+| **B** | One answer from each computer. (r) | Carol's, with those who haven't answered. (r) | What the phone receives until each person answers. (r) | Which agreement is followed. (r) |
+| **C** | Phone: nobody, if teammates follow her list unasked, but then the phone can drop her laptop. Only computer: C alone has no answer. (r) | Only computer: Carol's, for good. (r) | As in A. (r) | Which list is Carol's. (r) |
+| **B and C** | Phone: 5 answers. Only computer: 9. (t) | Carol's, with those who haven't answered. (t) | As in B. (r) | Who says the new list is Carol's. (t) |
+| **D** | Carol calls the maintainer. Nobody else answers. (r) | Carol's, until the maintainer acts. (r) | What the phone receives until then. (r) | That the maintainer signed. (r) |
+| **E** | Phone: 5 answers. Only computer: 10. (t) | Carol's, with those who haven't answered. (t) | As in B. (r) | Who vouches for the new computer, and for whom. (t) |
+
+### 3. Simultaneous linking
+
+Two people each link a computer, or one person's two computers each link another.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | Nothing, either way. (t) | Nobody's. (t) | Nothing. (t) | That the two links fit together. (t) |
+| **B** | Someone signs a third agreement, either way. (r) | The new computers'. (r) | A computer it forgets. (r) | Which agreement replaces which. (r) |
+| **C** | Two people: nothing. One person: they sort out their own list. (r) | One of the person's new computers. (r) | Nothing. (r) | Which list is latest. (r) |
+| **B and C** | Two people: nothing. One person: they sign a third list, or every computer asks. (t) | One of the person's new computers. (t) | Nothing. (r) | As in C. (t) |
+| **D** | The maintainer approves both, unless routine links are automatic. (r) | The new computers', until then. (r) | Nothing. (r) | That the maintainer signed. (r) |
+| **E** | Nothing, either way. (t) | Nobody's, though new computers may need a second round. (t) | Nothing. (t) | Whether an accepted computer signed each link. (t) |
+
+### 4. A mistaken removal
+
+Alice removes Bob, and then everyone wants him back.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | Nobody is asked about the removal. Anyone, even Bob, can undo it, and then every computer that followed it asks. (t) That would be 11 answers. (r) | Bob's, with everyone who has followed. (r) | Bob drops off every computer before anyone is asked. (t) | That the undoer belonged just before the removal. (t) |
+| **B** | About as in B and C. (r) | Bob's, with those who agreed. (r) | Nothing. (r) | Which agreement is followed. (r) |
+| **C** | Depends on how the list of people works, which C doesn't say. (r) | Unknown. | Unknown. | Unknown. |
+| **B and C** | 13 answers if everyone followed. If Alice corrects it before anyone answers, one. (t) | Bob's, with those who agreed. (t) | Nothing. (r) | Whether an old version has been replaced. (t) |
+| **D** | The maintainer reverses it. Nobody else answers. (r) | Bob's, until then. (r) | Bob drops off every computer before anyone is asked. (r) | That the maintainer signed. (r) |
+| **E** | 13 answers if everyone followed. If Alice corrects it before anyone answers, one. (t) | Bob's, with those who agreed. (t) | Nothing. Bob's work waits. (t) | Which of Alice's answers is her latest. (t) |
+
+### 5. An unreachable teammate
+
+Dave is away for a month while the others make changes.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | Nobody waits for Dave. When he returns, his computer catches up, and asks him if it had followed something since rejected. (t) | Nobody's. (t) | Work he built on something since rejected. (t) | Every change since he left, in order. (t) |
+| **B** | Nobody waits. He answers if the new agreement drops someone. (r) | Nobody's. (r) | Changes he made that the agreement doesn't name. (r) | That the agreement replaces his. (r) |
+| **C** | As in B, for each list. (r) | Nobody's. (r) | Nothing. (r) | Each person's latest list. (r) |
+| **B and C** | As in B. If he hears the thief first, he answers twice and ends up right. (t) | Nobody's. (t) | What he sends the thief meanwhile. (r) | Which version each teammate follows. (t) |
+| **D** | Nothing, unless Dave is the maintainer. Then nobody can change the team until he returns or is replaced. (r) | If he is the maintainer, everyone's team changes. (r) | Nothing. (r) | That the maintainer signed. (r) |
+| **E** | As in B and C. (t) | Nobody's. (t) | What he sends the thief meanwhile. (r) | Who his teammates accept now, and why. (t) |
+
+### 6. A compromised device
+
+A thief has Carol's phone, and the phone and her laptop each drop the other.
+In every option someone has to call Carol, and whatever the phone already received is disclosed.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | One person settles it, and those who followed the phone answer. Then again each time the phone signs something new from an old point. (t) | Everyone's team changes, each time. (t) | If only the phone's change arrives, every computer drops Carol's laptop without asking. (t) | That each signer belonged at the point they built on. This is what lets the thief back in. (t) |
+| **B** | One answer from each computer, once it has an agreement signed after the call. (r) | Team changes, until then. (r) | What the phone receives from those who haven't answered. (r) | Who may sign the agreement. (r) |
+| **C** | Carol's own computers disagree, so C needs a teammate's word. (r) | Changes to Carol's list. (r) | As in B. (r) | Which list is Carol's. (r) |
+| **B and C** | One answer each. The phone can go on asking Alice through an undecided Bob. (t) | Nobody's. (t) | As in B, including what Bob passes on. (r) | Which version each teammate chose, and not just which their computer followed. (t) |
+| **D** | The maintainer records Carol's answer. If the thief has the maintainer's computer, the others need another option to recover. (r) | Changes to Carol's computers. (r) | If it's the maintainer's computer, the whole record. (r) | That the maintainer signed, and is still the maintainer. (r) |
+| **E** | One answer each. The phone can go on asking Bob until he answers about it, but not Alice. (t) | Nobody's. (t) | What the phone receives from those who haven't answered, including what Bob passes on. (t) | Whose word may raise a question. (t) |
+
+### 7. A genuine split
+
+Alice and Bob part from Carol and Dave.
+Eve would like to stay with both.
+
+| | What a person does | Whose work waits | What could be lost or disclosed | What the software must establish |
+|---|---|---|---|---|
+| **A** | Each side settles it its own way and refuses the other's. (t) Eve has to pick a side, or stay paused. (t for picking) | Eve's team changes, until she picks. (t) | Nothing tells the other side. (t) | Which settlement this computer follows. (t) |
+| **B** | As in B and C. (r) | Nobody's. (r) | As in B and C. (r) | Which agreement is followed. (r) |
+| **C** | Depends on the list of people, as in 4. | Unknown. | Unknown. | Unknown. |
+| **B and C** | 4 answers in a team of five. Eve can stay with both. (t) | Nobody's. (t) | Eve carries each side's work to the other. (r) | Which version each computer follows. (t) |
+| **D** | The side without the maintainer needs a new one. (r) | That side's team changes. (r) | As in B and C, if Eve stays with both. (r) | Who the maintainer is, which is what they disagree about. (r) |
+| **E** | 8 answers in a team of five. Eve can stay with both. (t) | Nobody's. (t) | Eve carries each side's work to the other. (t) | Whom each computer accepts. (t) |
+
+We measured E's 8 before one answer could cover several of a person's computers.
+That wouldn't change it, since the answers are about different people.
+
+### Could people handle more of it?
+
+| Situation | |
+|---|---|
+| **1 and 3. Offline changes and links** | No. Links should need nobody, and an option that asks about them is asking too much. |
+| **2. A lost computer** | Only people can say whether the person asking is Carol. The software can make that one question instead of several. |
+| **4. A mistaken removal** | Yes. If people talk before they answer, almost nobody has to. That works only if computers ask before they act on a removal, which A doesn't. |
+| **5. An unreachable teammate** | Yes, as long as nobody has to wait for them. |
+| **6. A compromised device** | They must. No option can tell the thief from Carol. |
+| **7. A split** | They must. The software only has to keep both sides working. |
+
+All of this is reasoned.
+
+### Which computer applies each rule, and what if another doesn't?
+
+| | |
+|---|---|
+| **A** | Every computer works out the same team from the same history. One that refuses a settlement parts from the others, and nothing tells them. (t) |
+| **B** | Every computer chooses which agreement to follow. One that follows another is outside the team as the others see it. (r) |
+| **C** | Each person's computers keep their list, and teammates choose whether to follow it. One that doesn't goes on sending to the old list. (r) |
+| **B and C** | Each computer chooses a version of each list, and tells the others. (t) |
+| **D** | Everyone's computer accepts only the maintainer's changes. One that stops doing so has left the team as the others see it. (r) |
+| **E** | Each computer applies its own owner's answers to what it accepts and sends. One that differs carries on, and the difference shows. (t) |
+
+### What the comparison says
+
+**A asks the fewest questions, for a bad reason.**
+It follows removals and retirements without asking.
+So one mistake, or one stolen phone, drops someone from every computer before anybody is asked, and the questions come afterwards.
+It also has no way to recover someone's only computer or bring in a new member, so A would have to grow to match what E does now.
+
+**B alone is worse than B and C together everywhere we looked.** (r)
+C alone doesn't say how the list of people works, or how someone recovers.
+
+**D is the cheapest in ordinary use, and the worst when it fails.** (r)
+Removals, recoveries and mistakes cost one person's attention.
+But everyone waits for that person, and a thief with their computer controls the whole record.
+
+**E handles every situation, and its cost is in answers.**
+A removal or a lost computer asks every person once, and some people on both of their computers.
+
+**E could borrow D's advantage.** (r)
+A person could tell their computer "follow Carol's answers about who is on the team".
+That would be their own choice, on their own computer, and they could end it at any time.
+Nobody would need Carol to be there, since anyone could still answer for themselves.
+But a thief with Carol's computer could then act for everyone who follows it, so it needs the same care as following your own computers' stops.
+E already has most of what this would need.
+We haven't tried it, and it can wait until people complain about the questions.
+
+**The comparison favors E.**
+Before recommending it, step 4 should look for cases in the spine's micro tests that E hides or gets wrong.
