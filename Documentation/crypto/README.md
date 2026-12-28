@@ -170,7 +170,7 @@ Each account names the source, the departures we found, and the alternatives.
 | --- | --- | --- |
 | X3DH key derivation | Adopted from Signal's specification | [Delivering a key to one device](pairwise-key-delivery.md) |
 | X3DH and Double Ratchet as used for key delivery | Adapted; we send one message and never reply, so the ratchet never heals | [Delivering a key to one device](pairwise-key-delivery.md) |
-| Sender Keys | Adapted from Signal's design; our cited specification doesn't exist | [Encrypting for the team](sender-keys.md) |
+| Sender Keys | Adapted from Signal's design; our cited specification doesn't exist | [Encrypting for the team](sender-keys.md), and [what we recommend instead](keys-for-kept-work.md) |
 | Keeping message keys for rereading | Our own addition | [Encrypting for the team](sender-keys.md#the-hub-keeps-what-the-ratchet-discards) |
 | Identity, device linking, and team admission | Not yet traced | |
 | NoteToSelf epochs | Not yet traced | |
@@ -181,6 +181,7 @@ One finding runs through both accounts.
 We borrowed tools that protect conversations by forgetting keys, and we use them for shared work that people expect to keep.
 The [history-sharing comparison](sharing-history.md) asks whether Bob needs the old publication keys at all.
 It includes two experiments with Git ancestry and the first fetch after a snapshot.
+[How to encrypt work that people keep](keys-for-kept-work.md) recommends a replacement for Sender Keys.
 
 ## How to explain a protocol choice
 

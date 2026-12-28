@@ -37,12 +37,13 @@ That is how Alice's laptop can supply the lost phone's key.
 | Carol has work that Alice never merged. Once Carol's computer accepts Bob, he can use her next update | yes | yes | **only if her computer sends a snapshot too** |
 | Stored uploads that a thief with the laptop can open | 30 of 30 | 30 of 30 | 28 of 30 |
 | Uploads that the phone's newest key opens by itself | 8 of 8 | 6 of 8 | 0 of 8 |
-| Bytes the laptop sends to admit Bob, after 10 edits | 766 | 1,038 | 15,152 |
-| The same, after 400 edits | 766 | 1,038 | 309,032 |
+| Bytes the laptop sends to admit Bob, after 10 edits | 794 | 1,066 | 15,706 |
+| The same, after 400 edits | 794 | 1,066 | 309,586 |
 | Bytes the laptop sends to drop Bob | 2,190 | 1,793 | 2,519 |
 | Keys the laptop keeps after 400 edits | 11 | 11 | 825 |
 
 The byte counts are for tiny files in a wasteful format, so only the pattern matters.
+They include a field for the newest commits, added for [the attacks](ATTACKS.md) and left empty in both forms of B here.
 E's cost grows with the history, and B's doesn't.
 The list in B without locks grows by one short key each time that computer drops someone.
 
@@ -90,6 +91,8 @@ I had also expected a bigger gap in what the thief could open.
   [The attacks](ATTACKS.md) try that.
 - Whether a person's computers should hand over each other's keys while both are in use.
   In B, the laptop can let Bob read what the phone uploads *next*, before the phone has heard of him.
+- What a newcomer should do when two people name different newest commits.
+  The model keeps the first report, which [the attacks](ATTACKS.md) show is a mistake.
 - What happens when a dropped person comes back.
   In B, they would get the keys for the time they were away.
 - E paired with B's everyday keys instead of Sender Keys.

@@ -99,6 +99,7 @@ class Computer:
         self.heads = {}  # folder -> the commit this computer is working on
         self.dropped = set()  # computers that this one stopped accepting
         self.newest = {}  # head path -> the newest commit this computer knows of
+        self.sunk = False  # gone for good: it signs and receives nothing
         self.setup()
 
     # --- who is who ---
@@ -114,6 +115,7 @@ class Computer:
         }
 
     def sign(self, purpose, body):
+        assert not self.sunk, f"{self.name} is gone, so nothing may ask it to act"
         return self.signing.sign(pack([purpose, body])).hex()
 
     def record(self, card):
@@ -336,7 +338,9 @@ class Computer:
         self.dropped.add(name)
         self.fresh_key()
         for other in sorted(self.accepts):
-            everyone[other].receive(self.seal(everyone[other].card, self.newest_key()))
+            mail = self.seal(everyone[other].card, self.newest_key())
+            if not everyone[other].sunk:
+                everyone[other].receive(mail)
 
     def stolen(self):
         """A thief's copy of everything on this computer, sharing the store."""

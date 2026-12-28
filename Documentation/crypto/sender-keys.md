@@ -7,6 +7,7 @@ To make that possible, our Hub saves the very keys the design exists to discard.
 This account describes commit `488cd8c` (December 19, 2026).
 It records what the code does, where it came from, and which choices look worth reopening.
 It changes nothing.
+[A later recommendation](keys-for-kept-work.md) proposes a replacement.
 
 ## Sources
 

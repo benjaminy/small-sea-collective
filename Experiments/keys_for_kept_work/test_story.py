@@ -96,6 +96,7 @@ class Team:
         carol.commit("plans", "plans 2, plus Carol's note")
         carol.publish("plans")
         self.seen_when_phone_sank = len(self.store.seen)
+        phone.sunk = True
 
     def introduce(self, inviter, newcomer):
         inviter.accept(newcomer)

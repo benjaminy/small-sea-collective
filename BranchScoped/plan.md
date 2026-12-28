@@ -205,6 +205,9 @@ Record them without fixing them here.
 
 ### 5. Recommend
 
+**Done, except for updating #264.**
+[The recommendation](../Documentation/crypto/keys-for-kept-work.md) is the simpler B, told the newest commits, with three questions to settle before building it.
+
 Write the recommendation in `Documentation/crypto/`.
 Give the design, what it promises and doesn't, and what would change our minds.
 List what to keep, replace and delete in the Hub, the Manager and Cuttlefish.
@@ -246,6 +249,7 @@ Neither holds up step 1.
 1. **If a computer is stolen, is it acceptable that the thief can open all the old work it could read?**
    I think it has to be, since the computer holds that work anyway.
    But the thief could also open old copies that the storage provider kept.
+   **Answered December 28, 2026: yes, that's acceptable.**
 2. **May a newcomer decrypt a losing upload even when the history we offer leaves out its commit?**
    It was meant for the team, but its author may have reworded it since.
    If we include that commit as a merge parent, sharing full Git history already shares the wording.

@@ -40,7 +40,8 @@ In all three, each computer remembers the newest commit it has seen in each fold
 | Show a losing upload to a newcomer | **fooled** | noticed | refused |
 | Show a losing upload to someone who saw neither | **fooled** | **fooled** | **fooled** |
 | Stop passing on updates | **fooled** | **fooled** | **fooled** |
-| The inviter hides newer work from Bob | no effect | no effect | **fooled** |
+| The inviter hides newer work from Bob, and the provider is honest | no effect | no effect | **fooled** |
+| The inviter hides newer work, and the provider shows Bob the matching old copy | **fooled** | **fooled** | **fooled** |
 | Carol presents Alice's old commit as current | **fooled** | **fooled** | **fooled** |
 | Carol presents Alice's commit from another folder | **fooled** | **fooled** | **fooled** |
 
@@ -48,9 +49,16 @@ In all three, each computer remembers the newest commit it has seen in each fold
 
 - **Telling a newcomer the newest commits is cheap and stops two attacks.**
   It costs one short ID for each folder.
-- **B trusts the inviter less than E does.**
-  In B, Bob opens the stored uploads for himself.
+- **B lets Bob check the inviter's story, but only if the provider is honest or someone else tells him more.**
+  In B, Bob opens the stored uploads for himself, so he finds newer work that the inviter left out.
   In E, he has only the laptop's word for what they hold.
+  If the provider works with the inviter and shows a matching old copy, every design fools him.
+- **The model silently picks between two reports, and it shouldn't.**
+  Suppose Alice's laptop lies about the phone's newest commit, Carol tells the truth, and the provider shows the old copy.
+  B+heads and E both keep whichever report came first.
+  If Carol's came first, Bob notices.
+  If the laptop's came first, he is fooled, although Carol told him the truth.
+  A real design has to keep both reports and tell Bob when they conflict.
 - **A provider can still make a losing upload look like the winner.**
   It works on any teammate who hasn't yet seen that folder's later work.
   Alice really did write it, so no signature can catch this.
@@ -59,10 +67,11 @@ In all three, each computer remembers the newest commit it has seen in each fold
 - **Two rules did much of the work, and neither is encryption.**
   Only Alice's computers may write in Alice's space, and a dropped computer's newest upload is refused.
   When I switched those checks off, the dropped teammate fooled every design.
-- **The locks failed badly.**
-  One false lock made Bob reject the delivery halfway through, with some keys saved and some not.
-  When the provider withheld a lock, nothing seemed wrong until Bob couldn't open the old work.
-  B without locks has neither problem.
+- **The locks depend on the provider.**
+  Each one is an extra stored object, and when the provider withheld one, Bob couldn't open the old work.
+  Nothing seemed wrong until he tried.
+  B without locks has nothing to withhold.
+  One false lock also left Bob with half a delivery, but that is a bug in the model and not a cost of locks.
 
 ## What this suggests about today's code
 
@@ -74,18 +83,20 @@ I read the code for these and didn't run the attacks against it.
   Alice's words would be real, but the setting would be false.
 - **Files may not mention an old copy.**
   Cod Sync has a way to report that a fetched head is older than the one already held.
-  I found no place where Files uses that report.
+  Files drops that report: the newer copy survives, but nobody is told.
 - **The Hub already refuses work in Alice's space that isn't signed by her computers.**
 
 ## Predictions
 
-I wrote a prediction for each of the 19 attacks on each design before running them.
+I wrote a prediction for each of the first 19 attacks on each design before running them.
 Of those 57, two were wrong, both for E.
 I expected a newcomer to notice an old copy, but he couldn't open it at all.
 I expected a false key for Alice to be refused, but it was harmless.
 
 The first model didn't check who may write where.
 I added those checks after reading what our Hub does, before running any attack.
+
+A teammate's review then led to two more: the inviter and provider working together, and the two conflicting reports.
 
 ## What this doesn't show
 

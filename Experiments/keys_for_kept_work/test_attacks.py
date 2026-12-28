@@ -192,18 +192,36 @@ def sealed_message_to_the_wrong_person(team):
     return "fooled"
 
 
-def inviter_hides_newer_work(team):
-    """The laptop admits Bob but pretends that the phone's newest work isn't there."""
-    laptop = team.laptop
+def make_the_laptop_lie(team, shown):
+    """The laptop will say that "plans 1" is the phone's newest work, and that `shown` holds it."""
+    laptop, path = team.laptop, "Alice/plans/head"
     old = laptop.commits[laptop.heads["plans"]]["body"]["parents"][0]
-    laptop.heads["plans"] = laptop.newest["Alice/plans/head"] = old
+    laptop.heads["plans"] = laptop.newest[path] = old
     if isinstance(laptop, Snapshot):
-        honest = laptop.vouch()
-        at = json.loads(laptop.decrypt("Alice/plans/head", team.store.now["Alice/plans/head"]))
-        honest[digest(team.store.now["Alice/plans/head"])] = at
-        honest[digest(team.store.now[at["upload"]])] = {"head": old, "before": None, "commits": {}}
-        laptop.vouch = lambda: honest
-    team.introduce(laptop, team.bob)
+        said = laptop.vouch()
+        at = laptop.open_stored(path, shown)
+        said[digest(shown)] = at
+        said[digest(team.store.now[at["upload"]])] = {"head": old, "before": None, "commits": {}}
+        laptop.vouch = lambda: said
+
+
+def inviter_hides_newer_work(team):
+    """The provider is honest, so Bob can fetch the phone's newest work himself."""
+    make_the_laptop_lie(team, team.store.now["Alice/plans/head"])
+    team.introduce(team.laptop, team.bob)
+    return victim_reads(team.bob, "Alice", "plans", "plans 2")
+
+
+def show_plans_1(team):
+    """The provider shows the phone's first upload of "plans" and hides the second."""
+    first, _second = [data for path, data in team.store.seen if path == "Alice/plans/head"]
+    team.store.now["Alice/plans/head"] = first
+    return first
+
+
+def inviter_and_provider_hide_newer_work(team):
+    make_the_laptop_lie(team, show_plans_1(team))
+    team.introduce(team.laptop, team.bob)
     return victim_reads(team.bob, "Alice", "plans", "plans 2")
 
 
@@ -246,6 +264,7 @@ EXPECTED = {  # B, B+heads, E. ATTACKS.md says where this differs from the predi
     false_key_for_alice: ("no effect",) * 3,
     sealed_message_to_the_wrong_person: ("refused",) * 3,
     inviter_hides_newer_work: ("no effect", "no effect", "fooled"),
+    inviter_and_provider_hide_newer_work: ("fooled",) * 3,
     alices_old_commit_as_current: ("fooled",) * 3,
     alices_commit_from_another_folder: ("fooled",) * 3,
 }
@@ -256,6 +275,29 @@ def test_attack(attack):
     got = tuple(attack(Team(design)) for design in DESIGNS.values())
     print(f"\n   {attack.__name__}: {dict(zip(DESIGNS, got))}")
     assert got == EXPECTED[attack]
+
+
+# --- a flaw in the model: it keeps the first report and drops the rest ---
+
+
+@pytest.mark.parametrize("name", ["B+heads", "E"])
+def test_which_report_arrives_first_decides_whether_bob_is_fooled(name):
+    """The laptop lies about the phone's newest commit, and Carol tells the truth.
+
+    A real design has to keep both reports. This records what ours does instead.
+    """
+    results = {}
+    for order in ("laptop first", "Carol first"):
+        team = Team(DESIGNS[name])
+        true = team.carol.newest["Alice/plans/head"]
+        assert true == team.phone.heads["plans"]
+        make_the_laptop_lie(team, show_plans_1(team))
+        inviters = [team.laptop, team.carol]
+        for inviter in inviters if order == "laptop first" else reversed(inviters):
+            team.introduce(inviter, team.bob)
+        results[order] = victim_reads(team.bob, "Alice", "plans", "plans 2")
+    print(f"\n   {name}, the laptop lies and Carol doesn't: {results}")
+    assert results == {"laptop first": "fooled", "Carol first": "noticed"}
 
 
 # --- against B's locks, which the simpler B doesn't have ---
