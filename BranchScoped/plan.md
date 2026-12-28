@@ -40,8 +40,9 @@ We are amateurs at protocol design, so the method matters as much as the answer.
   [The architecture](../architecture.md#security-under-radical-decentralization) says that a newcomer may read everything the team still shares, and that a group wanting other limits should start a separate team.
   So the main thing a one-way ratchet offers us, access only from some point onward, is something we decided not to promise.
 - **The problem has shrunk since the issue was written.**
-  When someone joins, the Manager now uploads the whole Core history again, encrypted so that the newcomer can open it.
-  Files does the same for the folders this computer uploaded last.
+  On the first push after someone joins, the Manager uploads the whole Core history again, encrypted so that the newcomer can open it.
+  For unchanged work, Files checks who last uploaded each folder and the registry that lists the folders.
+  It uploads full history again only where this computer wrote the current link.
   Alice's laptop may therefore be able to help Bob already.
   Nobody has tried it with the original computer gone and a newcomer who holds no keys.
 
@@ -62,14 +63,15 @@ One mechanism does all three today, which makes it hard to see what we need.
 
 | | Design | Borrowed from | What to find out |
 |---|---|---|---|
-| **A** | Keep Sender Keys and upload everything again when a reader joins. This is today's behavior. | Signal, plus our own additions | Where does it fail when the writer is gone, and what does it cost as history grows? |
+| **A** | Keep Sender Keys and use today's rules for uploading full history on the next push. | Signal, plus our own additions | Where does it fail when the writer is gone, and what does it cost as history grows? |
 | **B** | Each computer has one key for everything it uploads. It makes a new key when it stops accepting someone, and locks the old key inside the new one. | Keybase's team keys, but one set for each computer | What does one stolen key open? |
 | **C** | Each upload has its own random key, listed in an encrypted index. | Tahoe-LAFS and similar stores | Does choosing what to share upload by upload earn the cost of keeping the index? |
 | **D** | Each upload carries the key to the one before it. | Keyhive | Is walking back through Cod Sync's links enough, and what does a missing link do? |
+| **E** | The laptop sends Bob a signed snapshot of the history it offers, encrypted with a fresh key. Bob gets that key and access to future updates. The laptop keeps the old publication keys private. | [Signal's linked-device transfer, adapted for teammates](../Documentation/crypto/sharing-history.md#transfer-history-once-then-start-receiving-updates) | Can Bob verify the original authors and follow the next update while the phone is gone? |
 
 **I'd bet on B, which is mostly what we have with the ratchet removed.**
 Our NoteToSelf encryption already works much like it.
-The bet should be easy to lose: C or D wins if B exposes something we care about.
+If B exposes something we care about, see whether C, D or E avoids that exposure and at what cost.
 
 **No design may assume that the team agrees on its members.**
 Keybase changes one key for the whole team, and a server puts those changes in order.
@@ -85,19 +87,42 @@ Use local MinIO, real Hubs and real Managers.
 Write the predictions first.
 
 1. Alice's phone and laptop both publish to Core and to two Files folders.
-   The phone uploads one folder last, and the laptop the other.
-   A sender key is replaced partway through, and one upload loses the race to publish.
+   Replace a sender key partway through and run the publication race below.
+   Check the stored links before taking the phone offline.
+   The phone must have uploaded one folder last, and the laptop the other folder and the registry.
+   Check that the laptop and Carol can read both folders and the registry.
 2. The phone goes away for good.
 3. The laptop admits Bob, who starts with nothing.
-4. For Core and for each folder, record whether Bob can **fetch** the bytes, **open** them, **check who wrote them**, and **use** them.
-5. Bob publishes, and the laptop reads it.
-6. Carol, who could read everything before, still can.
+4. From the laptop, push Core and explicitly push the laptop's folder without editing either folder or the registry.
+   Record which stored links change.
+5. For Core, the registry and each folder separately, record whether Bob can **fetch** the bytes, **open** them, **check who wrote them**, and **use** them.
+   If Bob can't discover a folder through the registry, record that before trying its known path separately.
+6. Bob publishes, and the laptop reads it.
+7. Carol, who could read everything before, still can.
 
-**Prediction:** Core works, and so does the folder the laptop uploaded last.
+**Prediction:** Core works, and Bob can read the registry, discover both folders and use the folder the laptop uploaded last.
 The phone's folder fails, because each computer uploads again only what it uploaded itself.
 I read that in the code and haven't run it.
 
 If everything works, the question becomes whether today's design is worth its complexity, and step 3 can be smaller.
+
+#### Run the publication race twice
+
+Repeat the [earlier Git experiment](../Documentation/crypto/sharing-history.md#one-edit-two-histories) in the folder the laptop publishes last.
+The laptop uploads a commit with unique wording, but the phone wins the race to publish.
+The laptop then publishes a resolution with the phone's file tree.
+Start Bob from scratch in each run.
+
+- In the control, the resolution names only the phone's commit as its parent.
+- In the second run, it names both commits as parents.
+
+For each run, ask two separate questions.
+Can Bob recover the unique wording from the history he receives while the store withholds the losing bundle and link?
+If the store then supplies those original objects, can Bob decrypt the losing bundle with the keys he received?
+
+**Prediction:** If Bob receives the full Git history, he can recover the wording only in the two-parent run, even if he can't decrypt the original bundle.
+Record when the race happens relative to the key replacement.
+Before each run, predict whether Bob can decrypt the losing bundle under that design.
 
 ### 2. Read a few things closely
 
@@ -116,10 +141,13 @@ Add what we learn to the [prior-art note](../Documentation/history-access-prior-
 
 So far I have read only search summaries of the last two and of Key Regression.
 
-### 3. Run the same story through B, C and D
+### 3. Run the same story through B, C, D and E
 
 Build a small throwaway model in a new directory under `Experiments/`, with real encryption from a standard library and no Hub or network.
-Give every design the same story as step 1.
+Give every design both runs from step 1 and record both answers about the losing upload.
+For E, include the complete ancestry of each offered Git commit, the original signatures and the evidence Bob needs to check each author's authority.
+Record separately whether Bob can use the snapshot, whether he can verify the latest stored publication while the team is idle, and whether he can fetch the laptop's next update.
+Have the laptop publish that update before Bob publishes, and keep the phone offline throughout.
 Then Alice stops accepting Bob, one of Carol's computers doesn't hear about it for a while, and someone steals the laptop.
 
 For each design, record:
@@ -189,6 +217,6 @@ Neither holds up step 1.
 1. **If a computer is stolen, is it acceptable that the thief can open all the old work it could read?**
    I think it has to be, since the computer holds that work anyway.
    But the thief could also open old copies that the storage provider kept.
-2. **May a newcomer be able to open an upload that lost the race to publish?**
+2. **May a newcomer decrypt a losing upload even when the history we offer leaves out its commit?**
    It was meant for the team, but its author may have reworded it since.
-   B would allow this, and C could prevent it.
+   If we include that commit as a merge parent, sharing full Git history already shares the wording.
