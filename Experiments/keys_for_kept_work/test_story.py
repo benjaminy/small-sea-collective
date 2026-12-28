@@ -83,7 +83,9 @@ class Team:
         self.lost_commit = laptop.commit("race", "agreed, plus the laptop's unlucky words")
         phone.commit("race", "agreed, and the phone won")
         assert phone.publish("race")[0]
+        self.winning_head = self.store.now["Alice/race/head"]
         won, self.lost_path = laptop.publish("race", onto=saw)
+        self.lost_head = self.store.seen[-1][1]
         assert not won
         laptop.read("Alice", "race")
         laptop.commit("race", "agreed, and settled")

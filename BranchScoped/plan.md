@@ -185,6 +185,9 @@ For each design, record:
 
 ### 4. Attack what's left
 
+**Done.**
+[The results](../Experiments/keys_for_kept_work/ATTACKS.md) still favor the simpler B, if a newcomer is also told the newest commit in each folder.
+
 Make a list of attacks from the papers in step 2 and try each one on the designs still standing.
 Assume that the storage provider is hostile and can read, replace, reorder, delete or replay anything it holds.
 At least try to:

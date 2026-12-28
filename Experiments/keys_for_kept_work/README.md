@@ -86,7 +86,8 @@ I had also expected a bigger gap in what the thief could open.
 
 ## What this doesn't show
 
-- What a hostile storage provider can do. That is step 4.
+- What a hostile storage provider or teammate can do.
+  [The attacks](ATTACKS.md) try that.
 - Whether a person's computers should hand over each other's keys while both are in use.
   In B, the laptop can let Bob read what the phone uploads *next*, before the phone has heard of him.
 - What happens when a dropped person comes back.
@@ -95,7 +96,7 @@ I had also expected a bigger gap in what the thief could open.
 
 ## Run it
 
-It takes about 15 seconds and needs no other programs.
+It takes about 30 seconds, attacks included, and needs no other programs.
 
 ```sh
 .venv/bin/python -m pytest -q -s Experiments/keys_for_kept_work

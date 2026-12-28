@@ -35,6 +35,14 @@ class MissingHistory(Exception):
     """An update builds on work that this computer can't get."""
 
 
+class OldCopy(Exception):
+    """The newest upload doesn't build on one that this computer knows about."""
+
+
+class Withheld(Exception):
+    """The provider didn't return something that should be there."""
+
+
 def pack(value):
     return json.dumps(value, sort_keys=True).encode()
 
@@ -89,6 +97,8 @@ class Computer:
         self.team = None  # digest of the first record, carried by a person
         self.commits = {}
         self.heads = {}  # folder -> the commit this computer is working on
+        self.dropped = set()  # computers that this one stopped accepting
+        self.newest = {}  # head path -> the newest commit this computer knows of
         self.setup()
 
     # --- who is who ---
@@ -207,7 +217,23 @@ class Computer:
         )
 
     def open_stored(self, path, data=None):
-        return json.loads(self.decrypt(path, data or self.store.now[path]))
+        if data is None and path not in self.store.now:
+            raise Withheld(path)
+        data = data or self.store.now[path]
+        upload = json.loads(data)
+        self.check_writer(path, upload.get("body", upload)["by"])
+        return json.loads(self.decrypt(path, data))
+
+    def check_writer(self, path, writer):
+        """Our Hub makes the first check too. The second applies to heads only:
+
+        a computer that we still accept may build on a dropped one's old upload.
+        """
+        card = self.cards().get(writer)
+        if card is None or card["person"] != path.split("/")[0]:
+            raise Rejected(f"{writer} may not write to {path}")
+        if path.endswith("/head") and writer in self.dropped:
+            raise Rejected(f"{writer} is no longer accepted")
 
     def publish(self, folder, onto="now"):
         """Upload what the last upload lacked. Return (won the race, upload path).
@@ -227,6 +253,8 @@ class Computer:
         won = self.put_encrypted(
             head_path, {"upload": path}, expect=seen, conditional=True
         )
+        if won:
+            self.newest[head_path] = head
         return won, path
 
     def fetch(self, person, folder):
@@ -249,6 +277,11 @@ class Computer:
                 raise MissingHistory(sorted(wanted))
             path = upload["before"]
         self.take(commits)
+        head_path = f"{person}/{folder}/head"
+        known = self.newest.get(head_path)
+        if known is not None and known not in self.ancestry(head):
+            raise OldCopy(f"{head_path} doesn't build on {known}")
+        self.newest[head_path] = head
         return head
 
     def read(self, person, folder):
@@ -290,6 +323,7 @@ class Computer:
             self.record(newcomer.card)
             newcomer.team = self.team
             newcomer.learn_records(self.records)
+            newcomer.dropped |= self.dropped
         else:
             self.learn_records(newcomer.records)
             newcomer.learn_records(self.records)
@@ -299,6 +333,7 @@ class Computer:
     def stop_accepting(self, name, everyone):
         """Give a fresh key to every computer that this one still accepts."""
         self.accepts.discard(name)
+        self.dropped.add(name)
         self.fresh_key()
         for other in sorted(self.accepts):
             everyone[other].receive(self.seal(everyone[other].card, self.newest_key()))
@@ -322,6 +357,7 @@ class OneKeyEach(Computer):
     """
 
     lock_old_keys = True
+    tells_heads = False  # also tell a newcomer the newest commit of each folder
 
     def setup(self):
         self.seeds = {}  # writer -> {key id: seed}
@@ -353,10 +389,12 @@ class OneKeyEach(Computer):
             if cards[writer]["person"] == self.person:
                 values = list(held.values())  # oldest first
                 seeds[writer] = [s.hex() for s in (values[-1:] if self.lock_old_keys else values)]
-        return {"seeds": seeds}
+        return {"seeds": seeds, "newest": self.newest if self.tells_heads else {}}
 
     def receive(self, path):
         _, value = self.unseal(path)
+        for head_path, head in value.get("newest", {}).items():
+            self.newest.setdefault(head_path, head)
         for writer, seeds in value["seeds"].items():
             held = self.seeds.setdefault(writer, {})
             found = {}
@@ -413,6 +451,10 @@ class OneKeyEachListed(OneKeyEach):
     lock_old_keys = False
 
 
+class OneKeyEachListedWithHeads(OneKeyEachListed):
+    tells_heads = True
+
+
 class Snapshot(Computer):
     """E: Sender Keys for daily uploads, and one snapshot for each newcomer.
 
@@ -443,6 +485,8 @@ class Snapshot(Computer):
         Without this, a newcomer can read the history but can't tell which
         stored upload it matches, so it can't publish on top of that upload.
         """
+        if data is None and path not in self.store.now:
+            raise Withheld(path)
         data = data or self.store.now[path]
         try:
             return super().open_stored(path, data)
@@ -474,7 +518,10 @@ class Snapshot(Computer):
                 commits.update(self.ancestry(head))
             key, path = os.urandom(32), f"snapshots/{os.urandom(8).hex()}"
             body = {"by": self.name, "for": newcomer.name}
-            contents = pack({"heads": self.heads, "commits": commits, "vouched": self.vouch()})
+            contents = pack({
+                "heads": self.heads, "commits": commits,
+                "vouched": self.vouch(), "newest": self.newest,
+            })
             body["locked"] = lock(key, contents, pack([self.context(path).hex(), body["by"], body["for"]]))
             made = {"body": body, "signature": self.sign("snapshot", body)}
             self.store.put(self.name, path, pack(made))
@@ -499,6 +546,9 @@ class Snapshot(Computer):
             contents = json.loads(unlock(bytes.fromhex(key), body["locked"], about))
             self.take(contents["commits"])
             self.vouched.update(contents["vouched"])
+            for head_path, head in contents["newest"].items():
+                if head in self.commits:
+                    self.newest.setdefault(head_path, head)
             for folder, head in contents["heads"].items():
                 self.heads.setdefault(folder, head)
 
