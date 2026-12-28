@@ -160,7 +160,7 @@ Note what each option needs for it, but don't build it here.
 
 ## Next
 
-Stories 1–3 are done for E, with predictions and results in [the comparison](constitution-options.md).
-Run story 4, Alice's sleeping laptop, next.
-It tests whether a person's own computers should follow each other's decisions, which stories 2 and 3 left open.
+Stories 1–4 are done for E, with predictions and results in [the comparison](constitution-options.md).
+Story 4 ran two ways: a person's own computers ask about each other's decisions, or follow them.
+Next, try the third way it suggests: follow when they stop trusting someone, and ask about everything else.
 Then run stories 5–10.

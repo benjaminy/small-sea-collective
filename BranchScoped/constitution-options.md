@@ -1,7 +1,7 @@
 # Comparing the Constitution options
 
 This file holds steps 1 and 3 of [the plan](plan.md).
-So far it covers option E, where each computer keeps its own answer, in three cases.
+So far it covers option E, where each computer keeps its own answer, in stories 1–4.
 
 Each answer is marked:
 
@@ -66,7 +66,7 @@ Alice removes Bob on her desktop.
 
 ## What the model showed
 
-The [model](../Experiments/simple_constitution/model.py) is about 225 lines, and its [stories](../Experiments/simple_constitution/test_stories.py) check all eleven predictions.
+The [model](../Experiments/simple_constitution/model.py) was 226 lines at this point, and its [stories](../Experiments/simple_constitution/test_stories.py) check all eleven predictions.
 They all held, under the rules we chose.
 That says the rules do what we thought, not that people would like them or that they are secure.
 
@@ -123,9 +123,7 @@ The spine uses that to judge every change, and it is what lets the thief reopen 
 ## What we still don't know
 
 - **Should a person's own computers follow each other?**
-  If Alice's laptop simply followed her desktop, she would answer once.
-  But a thief with one of her computers could then change the answer on the others.
-  Story 4 looks at this.
+  [Story 4](#story-4-alices-sleeping-laptop) tries it both ways.
 - **How does a computer return to work it refused?**
   The model just waits and merges; a real app would have to merge a long gap.
 - **What if one computer signs two different changes with the same number?**
@@ -133,3 +131,78 @@ The spine uses that to judge every change, and it is what lets the thief reopen 
   The model keeps whichever it hears first and says nothing, which breaks our rule about showing disagreements.
 - **Would people understand the questions?**
   Nobody has seen them.
+
+## Story 4: Alice's sleeping laptop
+
+Alice stops Carol's stolen phone on her desktop while her laptop sleeps.
+The laptop wakes up and hears from the phone first.
+
+We tried it two ways.
+
+- **Ask:** the laptop treats the desktop's decision like anyone else's news and asks Alice. This is rule 6 above.
+- **Follow:** the laptop takes on what Alice decided on the desktop, including her answers to other people's news.
+  It asks only when Alice's own computers disagree with each other.
+  It keeps a list of what it followed.
+
+### Predictions
+
+We wrote these before changing the model.
+
+12. Either way, whatever the laptop publishes before it hears from the desktop goes to the phone.
+    The laptop has no way to know that it's behind.
+13. With "ask", the laptop sends the desktop's newer work to the phone too, until Alice answers on the laptop.
+    With "follow", it doesn't.
+14. With "follow", the laptop can go on accepting a computer that the phone linked after the desktop's decision.
+    The desktop never accepted that computer, so Alice was never shown it there.
+15. If the laptop reads everyone's waiting copies before it acts on any, "follow" sends the thief nothing.
+    "Ask" still does.
+16. With "follow", the mistaken removal in story 2 costs one question per person each time, so eight instead of eighteen.
+17. With "follow", a thief who has Alice's laptop can make her desktop drop Bob without asking.
+    The thief can also answer Carol's warning in Alice's name, so that the desktop never asks about the stolen phone.
+18. Stopping the stolen laptop doesn't undo what the desktop already followed.
+    Alice has to go through the list.
+19. "Follow" doesn't let the thief reverse a decision that Alice made on the desktop itself.
+    The desktop asks her.
+
+### Results
+
+All eight predictions held. (tested)
+
+| | Ask | Follow |
+|---|---|---|
+| **The thief reads what the laptop sends before it hears from the desktop** | Yes | Yes |
+| **The laptop sends the desktop's new work to the phone** | Yes, until Alice answers | No |
+| **The laptop sends it to a computer the phone linked later** | Yes | Yes, if it accepted that computer before hearing from the desktop |
+| **The laptop reads all waiting copies before acting** | The thief still gets everything until Alice answers | The thief gets nothing |
+| **Questions after a mistaken removal in a team of six** | 18 | 8 |
+| **A thief with Alice's laptop drops Bob from her desktop** | Alice is asked | It happens without a question |
+| **That thief answers Carol's warning for Alice** | Alice is asked anyway | Alice isn't asked, and her desktop keeps sending to the stolen phone |
+
+**With "ask", Alice's own laptop undoes her decision.**
+It is Bob's problem from story 3 again, but inside her own house:
+she stops the phone on her desktop, and her laptop hands the phone the desktop's new work.
+
+**Following the phone's removal isn't enough.**
+If the laptop had already accepted something the phone linked, it goes on accepting it, and the desktop has never heard of that computer.
+The laptop can list what the phone linked, and the desktop can notice an unfamiliar reader on the laptop's copy.
+Someone still has to ask Alice about it.
+
+**Reading everything first helps more than we expected.**
+With "follow", a laptop that reads its waiting copies before publishing leaks nothing in this story.
+This works only if the desktop's copy is there to read.
+A laptop that can't reach it doesn't know what it missed, and shouldn't claim to be up to date.
+
+**We hadn't predicted one cost of "follow".**
+If Alice removes Bob on her desktop and corrects it on her laptop, the desktop asks her again.
+Nothing in the laptop's change says that it had already taken the desktop's into account.
+Changes could name the ones they replace, but then a thief with her laptop could replace the desktop's decision without a question.
+
+### A third way to try
+
+"Follow" causes harm when a thief uses it to start trusting something, or to answer for Alice.
+"Ask" causes harm when the laptop goes on sending to something she has stopped trusting.
+So a laptop could follow its owner's other computers when they **stop** trusting someone, and ask about everything else. (reasoned)
+
+A thief with Alice's laptop could still make her desktop stop sending to Bob.
+But that gives nothing away, it's easy to reverse, and the desktop can tell her what it did.
+A mistaken removal would cost more questions than "follow", because each computer would ask about the correction.
