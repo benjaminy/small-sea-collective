@@ -151,10 +151,24 @@ def additions(count, parent=BASE, first=20):
             for i in range(count)]
 
 
-def test_merge_checks_up_to_ten_independent_events(state):
-    events = additions(11)
-    assert len(policy.merge(state, events[:10])[0]["devices"]) == 14
-    assert policy.merge(state, events) == (None, policy.TOO_MANY)
+def test_merge_takes_in_many_events_that_do_not_touch_each_other(state):
+    merged, reason = policy.merge(state, additions(200))
+    assert reason is None
+    assert len(merged["devices"]) == 204
+
+
+def test_merge_refuses_a_group_with_too_many_combinations(state):
+    # Approvals of one device all touch its row, so they are checked together.
+    approvals = [event(str(i), BASE, "a", add("alice", A2)) for i in range(11)]
+    assert policy.merge(state, approvals[:10])[1] is None
+    assert policy.merge(state, approvals) == (None, policy.TOO_MANY)
+
+
+def test_a_conflict_is_found_among_many_unrelated_events(state):
+    clash = [event("x", BASE, "a", {"op": "remove_member", "member_id": "bob"}),
+             event("y", BASE, "b", add("bob", B3))]
+    assert policy.merge(state, [*additions(50), *clash]) == (
+        None, "some order fails or the orders disagree")
 
 
 def test_merge_takes_in_a_long_branch_made_while_a_device_was_offline(state):

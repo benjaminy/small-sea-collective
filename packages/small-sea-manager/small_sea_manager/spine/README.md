@@ -181,10 +181,12 @@ An event is checked against the state at its parent; its signer must be a device
   See the [concurrent retirement experiment](../../../../Documentation/crypto/constitution.md#retiring-a-phone-while-it-adds-a-tablet).
 - `remove_member` is valid iff the target is a member other than the actor; it deletes the member and the member's devices.
 - Branch events merge iff every ancestry-respecting order of them succeeds and all orders reach equal tables.
-  Orders that have applied the same events and reached the same tables continue alike, so `policy.merge` checks each such combination once.
-  More than 1,024 combinations are too many to check.
-  That allows ten independent events, or two branches of 31 events each.
-  Every device must use the same limit and count the same way, or one could accept a join that another refuses.
+  Events that touch different rows can't affect one another, so `policy.merge` checks each group of events that might separately.
+  Two device additions affect each other only if they add the same device, or if one adds the device that signs the other.
+  A removal is in one group with everything the removed member's devices signed.
+  Within a group, orders that have applied the same events and reached the same tables continue alike, so each such combination is checked once.
+  A group that needs more than 1,024 combinations is too many to check.
+  Every device must group and count the same way, or one could accept a join that another refuses.
 - A reconciliation is authorized iff its signer is a device at its base (at the anchor, for an anchored one).
 
 ## 6. Decisions and their caveats

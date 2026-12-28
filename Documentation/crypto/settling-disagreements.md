@@ -5,7 +5,7 @@
 Two computers can each change the team before hearing of the other's change.
 Most such changes fit together, and the software combines them.
 When they don't fit, someone has to decide.
-This sketch tells three stories about what that person sees, what they can do, and what happens to everyone else.
+This sketch tells four stories about what that person sees, what they can do, and what happens to everyone else.
 
 The sections marked **today** describe what the [spine](../../packages/small-sea-manager/small_sea_manager/spine/README.md) does.
 We played each story on its demo devices to check.
@@ -190,6 +190,32 @@ The screen should carry straight on:
 
 > You chose Alice's version. One more change needs an answer: **Carol linked a tablet.** Keep it?
 
+## Story 4: Two people settle it the same way
+
+Start again from Story 1.
+Alice and Carol both see the question, and both press "Remove Bob" before hearing from each other.
+They agree completely.
+
+**What happens (today).**
+The spine sees two settlements and calls it a conflict, even though they keep and reject the same decisions.
+We tried this with two people keeping the same eleven new computers.
+Withdrawing, refusing and signing a third settlement all failed.
+We found no way to get the team going again.
+
+This is not a rare accident.
+Every teammate is shown the same question, so two of them will answer it at about the same time.
+
+**What people should see (proposed).**
+Nothing.
+Two settlements of the same split that keep and reject the same decisions, and lead to the same team, should count as one.
+
+**What makes that hard.**
+Someone may have built on each settlement before the two meet.
+Alice's computer adds a tablet on top of her settlement, and Carol's adds one on top of hers.
+Both additions have to survive, so it is not enough to pick one settlement and drop the other.
+We haven't designed this yet.
+No settlement screen should ship before we do.
+
 ## If people never agree
 
 Nobody is forced to follow anyone.
@@ -203,23 +229,17 @@ We suggest telling the other side by default, and letting the person choose not 
 
 ## What to build first
 
-**Start with "too many changes to check".**
+**Make identical settlements count as one.**
+Every settlement screen depends on it, and it needs no screen of its own.
+
+After that, build the screen for Story 1.
 The Manager records only new computers in the spine so far; removals still use the older records.
-New computers almost always fit together, so Story 1 can't happen in the Manager yet.
-A team can still get stuck in one way: more than ten computers are linked independently before anyone combines the changes.
+New computers almost always fit together, so Story 1 can't happen in the Manager until removals move into the spine ([#303](https://github.com/benjaminy/small-sea-collective/issues/303)).
+Its screen should exist by then.
 
-One person can clear that by keeping them all.
-We tried it with eleven crossing additions: one settlement kept them, rejected nothing, and the other two computers followed without asking anyone.
-
-> **Eleven computers were linked at about the same time.**
-> Here is the list. Does it look right?
->
-> **Keep them all.**
-> **Not now.**
-
-This is a small step that makes the Manager accept, publish and remember settlements.
-The harder screens need all of that anyway.
-Story 1 becomes possible when removals move into the spine ([#303](https://github.com/benjaminy/small-sea-collective/issues/303)), and its screen should exist by then.
+An earlier version of this sketch suggested starting with a screen for "too many changes to check".
+That screen would have asked people to approve changes that don't affect one another, which is no decision at all.
+The software now checks such changes separately and combines them without asking.
 
 ## Questions to decide
 
@@ -232,3 +252,5 @@ Story 1 becomes possible when removals move into the spine ([#303](https://githu
    We suggest yes.
 4. **Should refusing tell the others?**
    We suggest yes, by default.
+5. **When do two settlements count as the same?**
+   We suggest: when they settle the same split, keep and reject the same decisions, and lead to the same team.

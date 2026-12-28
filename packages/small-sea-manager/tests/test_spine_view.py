@@ -182,7 +182,7 @@ def test_compatible_additions_split_awaiting_join(w):
 
 
 def test_too_many_combinations_to_check(w, monkeypatch):
-    monkeypatch.setattr(policy, "MERGE_LIMIT", 2**7 - 1)
+    monkeypatch.setattr(policy, "MERGE_LIMIT", 1)
     adds = [("a", "alice", "a2"), ("a", "alice", "a3"), ("b", "bob", "b2"), ("b", "bob", "b3"),
             ("b", "bob", "b4"), ("c", "carol", "c3"), ("c", "carol", "c4")]
     events = [w.event(f"+{name}", seed, w.id("P"), add(member, name)) for seed, member, name in adds]
