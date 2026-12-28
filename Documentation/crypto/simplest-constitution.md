@@ -1,17 +1,18 @@
 # What is the simplest Constitution a cooperative team can use?
 
-*Draft recommendation for [issue 328](https://github.com/benjaminy/small-sea-collective/issues/328), 2026-12-28.
-A human still has to decide, and nothing here has been built into the Manager.*
+*Recommendation for [issue 328](https://github.com/benjaminy/small-sea-collective/issues/328), accepted on 2026-12-28 as the direction for the next experiment.
+Nothing here has been built into the Manager.*
 
 **Let each computer keep its own answer about whom it accepts, and stop trying to work out one answer for the whole team.**
 Keep the parts of the [spine](../../packages/small-sea-manager/small_sea_manager/spine/README.md) that make and check signed evidence.
 Replace the parts that combine histories and settle conflicts.
 
-We recommend this as the direction for the next experiment.
-Its rules aren't settled, and the [last section](#what-could-change-our-minds) says what would change our minds.
+This is the direction for the next experiment.
+Its rules aren't settled, and [a later section](#what-could-change-our-minds) says what would change our minds.
 
 Statements marked **(t)** were tested in a [throwaway model](../../Experiments/simple_constitution/model.py) or on the spine.
 Those marked **(r)** are reasoned.
+Those marked **(c)** come from reading today's code, which we didn't run.
 The model pretends to sign and encrypts nothing.
 It can show whether the rules make sense, not whether they are secure.
 
@@ -36,8 +37,8 @@ Four rules cover most of it:
 3. **Everything else asks.**
    When a teammate stops accepting someone, accepts them again, or vouches for someone new, each hearer's computer asks its owner.
    The one exception is that your own computers follow each other's stops at once, and then ask you to confirm.
-4. **A computer always shows where teammates have reported a different answer.**
-   This list never interrupts anyone.
+4. **A computer shows where teammates have reported a different answer.**
+   This list never interrupts anyone, and [it can't show what they haven't reported](#what-a-computer-can-know-about-another).
 
 Each rule is applied by the computer that hears the news.
 None of them needs another computer to go along.
@@ -88,11 +89,37 @@ That gives them what a maintainer offers, and they can stop at any time. (r)
 **It never needs to know what the whole team looked like when a change was signed.**
 The spine works that out for every change, and that is where most of its rules come from.
 
+## What a computer can know about another
+
+Alice's computer must keep three things apart, because each is weaker than it looks.
+
+**What Bob's computer said.**
+Bob says that he accepts Carol.
+Carol then links a tablet, and Alice hears of it and stops it.
+The model tells Alice that Bob includes the tablet, though Bob has never heard of it. (t)
+The real list should give his words, "Bob's desktop accepted Carol", and say separately what Alice's computer concludes from them.
+
+**Who could read what Bob sent.**
+Bob may never answer Alice's warning about the phone, yet go on sending the phone his key.
+When his computer sends its key to another one, it leaves a signed file in Bob's storage that openly identifies the recipient and which key it carries.
+The key itself is encrypted. (c)
+
+- If there is a file for the phone, and Bob's new work uses that key, Alice has good evidence that the phone can read the work. (r)
+- If there is no file, that proves nothing.
+  The key may have travelled another way, such as in an invitation, or someone may have passed it on. (r)
+
+So Alice may learn that the phone can read something, but never that it can't.
+The Hub has no call that would tell her, because today it fetches only the keys meant for the computer that asks. (c)
+
+**What Alice doesn't know.**
+Bob may not have heard, or may have heard and not answered.
+Her computer should say so, and not fill the gap with a guess.
+
 ## How much of the spine's evidence this needs
 
 The model is 423 lines, but it has no real signatures, encryption or storage.
-Three problems it doesn't solve need real evidence, so they decide how simple this will really be.
-All the answers below are reasoned.
+Three more problems need real evidence, so they decide how simple this will really be.
+The answers below are reasoned, except where marked.
 
 ### A newcomer
 
@@ -104,10 +131,21 @@ His computer checks that each one is there, and names any that aren't.
 This is a short walk: who introduced this computer, who introduced that one, back to a founder.
 It needs signatures and the origin, but no shared history, joins or settlements.
 
-This proves who said what, not that Bob told Frank everything.
-Bob's computer could leave out Carol's warning about the phone.
+**The walk shows who vouched for whom, not whom to trust.**
+Frank gets the team's origin from Bob's invitation, so his trust starts with Bob, whom he knows, and not with a founder he has never met.
+Every signature can be good and the walk still pass through a stolen phone: a founder's computer accepted Carol's phone, the phone linked a laptop, the laptop introduced Bob, and Bob introduced Frank.
+The software can point at the step in doubt.
+Frank decides how much it matters.
+
+**The warning may never reach Frank, even if nobody holds it back.**
+We ran that story in the model, with Carol as one of the founders. (t)
+Carol's other laptop had stopped the phone, so it never accepted the computers that followed from it, and never sent them keys.
+Neither Bob nor Frank could read its warning.
+If Frank hears some other way and stops the thief's laptop, his computer lists what rests on it, including Bob and Frank himself.
+
 So Frank should compare answers with a second person, and his screen should say that he hasn't until he does.
-The spine has the same limit: its verifier says that it can't tell whether other branches exist.
+He can't read that person's copies until they accept him, so they may have to compare in person or by phone.
+The spine has a similar limit: its verifier says that it can't tell whether other branches exist.
 
 ### Two owners claimed for one computer
 
@@ -160,7 +198,18 @@ Keep the micro tests for encoding and keys.
 The rest test rules that would no longer exist, but read them once more before deleting them.
 [The settlement sketch](settling-disagreements.md) would then describe a design we didn't choose, so it should say so or go.
 
-Nothing should be deleted until its replacement works.
+**The spine stays as a working reference until its replacement works, which means two things:**
+
+1. The next experiment shows that real signatures can carry the evidence this design needs.
+2. The Manager uses that evidence to decide whom this computer accepts, and to recover from a lost computer.
+   The Hub uses those decisions to deliver keys and judge incoming work.
+
+For work signed before or after a removal (#304), working means that micro tests cover these cases:
+
+- Alice tells her computer to stop accepting Bob, who then signs more work, and Carol merges it.
+  Alice's computer pauses and shows why.
+- Work that Alice's computer accepted before that stays usable.
+- When Alice decides to take one piece of paused work, that covers only the history she named.
 
 ## What this means for the cutover (#303)
 
@@ -168,13 +217,15 @@ The gaps that #303 lists still need closing.
 Some of its questions change:
 
 - **Its first gap mostly goes away.**
-  The Manager still has to carry signed changes to teammates, but two valid sets of them can always be combined, so linking never stops because of a split.
+  The Manager still has to store signed changes for the Hub to deliver, but two valid sets of them can always be combined, so linking never stops because of a split.
 - **"Who is on the team?" becomes "whom does this computer accept?"**
   The Hub answers apps from this computer's own answers.
   Two teammates' apps can show different teams, so apps need to be able to say so.
+  Shared work that depends on a list of people should record that list ([below](#what-we-decided)).
 - **Each shared Core table needs one of two answers**: work it out from this computer's answers, or keep it to this computer.
-- **The admission quorum becomes something each person chooses.**
-  Nobody can stop Bob from sharing with Frank, so a quorum can only be a reason for Alice's computer to wait before it asks her.
+- **The admission quorum may become something each person chooses.**
+  Nobody can stop Bob from sharing with Frank, so under E a quorum could only be a reason for Alice's computer to wait before it asks her.
+  That is a proposal, and it needs its own decision.
 - **Removing one computer comes with the design**, where the Manager can remove only a whole teammate today.
 - **Judging work by when it was signed (#304) needs another look.**
   There is no team state for a commit to name.
@@ -187,41 +238,65 @@ These come from holes we found in the model, whether or not we fixed them there.
 1. Apply an owner's whole decision before acting on anything it allows.
    The model once let in a thief's laptop between two halves of one answer. (t)
 2. When accepting a computer again, show what it linked in the meantime, and let the same answer cover that.
-3. Say "Dave's desktop last reported", not "Dave thinks".
+3. Say "Dave's desktop last reported", not "Dave thinks", and keep the report apart from what this computer concludes.
    Show when someone hasn't answered, because silence looks like agreement.
 4. Tell Alice that refusing Frank doesn't keep her work from him.
    Bob can still pass it on, and her answer decides only what she sends Frank and takes from him. (t)
-5. Give a newcomer the signed changes behind every computer, and suggest a second person to check with.
+5. Give a newcomer the signed changes behind every computer, and suggest a second person to check with, outside the software if need be.
 6. Have a new computer sign its own link.
 7. Notice when one computer signs two changes that cross, and when a change is missing.
 8. Let a person say which owner is right, or neither, when two are claimed.
+9. Show a stopped computer's protest quietly, next to the replacement it disputes ([below](#what-we-decided)).
 
 We haven't looked at how a computer replaces its own encryption key, how teammates agree on settings that aren't about people, or what a person sees after a long gap in shared work.
 
 ## The next experiment
 
-**Tell Carol's story again with real signatures.**
-Keep the model's rules as they are.
-Use the spine's encoding, and include a newcomer, a disputed owner and a restored backup.
-Keep it outside the Manager.
+**Tell three stories with real signatures.**
+Use the spine's encoding, and stay outside the Manager.
+Start afresh, and add nothing more to the model.
 
-It answers the question we know least about: whether the evidence stays as small as this document says.
-Show its questions and its list to a few people who haven't followed this work, since nobody has seen them yet.
+1. **The disputed introduction.**
+   Frank receives the chain above, which runs through a stolen phone, and the evidence against it.
+   What does his computer show him, and what does he need from other people?
+   The phone also claims Bob's new laptop as Carol's, to test the new computer's signature on its own link.
+2. **The restored backup.**
+   Carol restores a laptop, and it signs a second history.
+   Alice has already relied on one history, and Bob on the other.
+   What do they see, and what must a person decide?
+3. **The silent teammate.**
+   Bob keeps publishing after Alice warns him about the phone.
+   What exactly can Alice establish about who could read each copy?
+
+Judge the result by three things:
+
+- how much evidence each computer needs;
+- how much of it people have to understand;
+- whether checking it makes us rebuild a shared history of the team.
+
+Show the questions and the list to a few people who haven't followed this work, since nobody has seen them yet.
 
 ## What could change our minds
 
 - **The evidence grows into another spine.**
   If newcomers, owners and backups need a shared history after all, much of the simplicity is gone.
 - **People can't tell the questions apart**, or answer them without thinking.
-- **Teams need one agreed list of people.**
-  An app that divides a bill, say, may not work if two teammates have different teams.
+- **Apps need one agreed list of the team**, and recording who took part in each piece of work isn't enough.
 - **The repeated answers annoy people**, and following a teammate's answers doesn't help.
 
-## Questions for a human
+## What we decided
 
-1. Is this the direction for the next experiment?
-2. Alice stopped Carol's old laptop, and it now says that Carol's new computer isn't hers.
-   Should Alice's computer show her that?
-   A thief may be talking, or Bob may have been fooled, and the computer can't tell which.
-   We suggest a quiet note on the list, never a question.
-3. May an app show two teammates different teams, as long as it can say why?
+A human accepted these on 2026-12-28.
+
+1. **Option E is the direction for the next experiment.**
+2. **Alice's computer shows a protest from a computer she has stopped, as a quiet notice.**
+   Say Carol's old laptop claims that her new computer isn't hers.
+   A thief may be talking, or Alice may have been fooled, and the computer can't tell which.
+   So it keeps the protest, and shows it beside the new computer when Alice reviews Carol's computers.
+   The protest never interrupts her, reopens her decision or holds up her work, and repeats of it make one notice.
+   A stopped computer's opinions about other people don't get this treatment.
+3. **An app may show two teammates different teams.**
+   Shared work that depends on a list of people records the list.
+   If Alice thinks the team has four members and Bob thinks five, they can still split a dinner bill among the four people named on it.
+   The app doesn't divide the bill again when someone's view of the team changes.
+   The Hub supplies this computer's view of the team, and the app uses it to help write the list.

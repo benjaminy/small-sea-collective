@@ -209,7 +209,23 @@ The model is now 423 lines.
 We've stopped adding to E.
 The holes that remain are requirements for the real design.
 
-**Step 5 has a draft.**
-[The recommendation](../Documentation/crypto/simplest-constitution.md) favors E for the next experiment, keeps the spine's encoding and signature checks, and replaces most of the rest.
-Next, a human decides whether to accept it, and answers the questions it ends with.
-Then tell #328 and #303 what was decided.
+**Step 5 is done.**
+On 2026-12-28 a human accepted [the recommendation](../Documentation/crypto/simplest-constitution.md) of E for the next experiment, and [answered its questions](../Documentation/crypto/simplest-constitution.md#what-we-decided).
+The spine stays as a working reference until the Manager and the Hub can use what replaces it.
+
+What's left on this branch is to tell #328 and #303 what was decided.
+
+## The next experiment
+
+Tell three stories with real signatures, in a new directory under `Experiments/`: the disputed introduction, the restored backup and the silent teammate.
+[The recommendation](../Documentation/crypto/simplest-constitution.md#the-next-experiment) says what each one asks and how to judge the result.
+
+Some things to settle or find out along the way:
+
+- **Start with the disputed introduction.**
+  It is the likeliest to force a shared history on us, so it could end the experiment early.
+- **Write down what each story should show before running it**, as we did for the model.
+- **Check the silent teammate against today's delivery code.**
+  We have only read that Bob's computer leaves a signed file naming each recipient of its key.
+  Run it with local storage, and look for ways the phone could have the key without a file, or a file without the key.
+- **Stop and ask a human** if a story needs a rule for a conflict about a conflict, or needs to know what the whole team looked like when a change was signed.
