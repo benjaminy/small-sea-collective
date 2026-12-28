@@ -40,9 +40,16 @@ def _tables(conn):
     return [name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
 
 
+# Columns to compare where a device fills in others for itself: the ID of a role
+# it derived from an event, and the time it recorded another device.
+_SHARED_COLUMNS = {
+    "berth_role": "teammate_id, berth_id, role",
+    "team_device": "device_key_id, teammate_id, public_key",
+}
+
+
 def _table_rows(conn, table):
-    # Each device makes up its own ID for a role it derived from the same event.
-    columns = "teammate_id, berth_id, role" if table == "berth_role" else "*"
+    columns = _SHARED_COLUMNS.get(table, "*")
     return set(conn.execute(f'SELECT {columns} FROM "{table}"'))
 
 

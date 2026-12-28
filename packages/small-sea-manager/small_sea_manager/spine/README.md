@@ -169,7 +169,9 @@ A publisher runs the same checks on its own objects that a receiver would.
 
 State tables are `members(member_id, name)`, `devices(device_key, member_id, label)`, `retired_devices` with the same columns, and `policy(name, settings)`, keyed by content.
 An event is checked against the state at its parent; its signer must be a device in that state, and that device's member is the actor.
-- `add_device` adds a device for the actor only, with a signing key absent from both device tables.
+- `add_device` adds a device for the actor only, with a signing key that was never retired.
+  If the key is already in `devices`, the event is valid only when it would add exactly the same row, and then it changes nothing.
+  So two of a member's devices can approve the same request without a conflict.
 - `retire_device` moves another active device belonging to the actor into `retired_devices`.
   It leaves membership and all other devices alone.
   The retired key can still verify earlier events.

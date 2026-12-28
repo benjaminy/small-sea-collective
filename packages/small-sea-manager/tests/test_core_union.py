@@ -342,11 +342,11 @@ def _spine_change(playground_dir):
     (founder,) = spine.decode_genesis(genesis)["body"]["devices"]
     seed, _public = provisioning.get_current_team_device_key(root, alice_hex, "ProjectX")
 
-    def link(signer=seed, origin=origin, parent=None, device=None, time=1):
+    def link(signer=seed, origin=origin, parent=None, device=None, label="", time=1):
         """One signed event that adds a device to the founder's."""
         device = device or spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw())
         return spine.make_event(signer, origin, "ordinary", parent or origin, {
-            "op": "add_device", "member_id": founder["member_id"], "device_key": device, "label": "",
+            "op": "add_device", "member_id": founder["member_id"], "device_key": device, "label": label,
         }, time)
 
     def integrate(*rows):
@@ -421,14 +421,22 @@ def test_a_late_spine_change_beside_work_built_on_the_join_joins_too(playground_
     assert _classification(held()) == "followed"
 
 
+def test_union_joins_two_approvals_of_the_same_device(playground_dir):
+    link, integrate, held, _sync = _spine_change(playground_dir)
+    device = spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw())
+    approvals = {_spine_row(link(device=device, time=time)) for time in (1, 2)}
+    assert integrate(*approvals)["outcome"] == "integrated"
+    assert approvals <= held()
+    assert _classification(held()) == "followed"
+
+
 @pytest.mark.parametrize("why, expected", [
-    ("same_device", "conflict"), ("seven", "too many to check automatically")])
+    ("different_labels", "conflict"), ("seven", "too many to check automatically")])
 def test_union_leaves_changes_it_cannot_join_for_a_person(playground_dir, why, expected):
     link, integrate, held, sync = _spine_change(playground_dir)
-    if why == "same_device":
-        # Two computers approved one request, so each order applies the same device twice.
+    if why == "different_labels":
         device = spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw())
-        rows = [_spine_row(link(device=device, time=time)) for time in (1, 2)]
+        rows = [_spine_row(link(device=device, label=label)) for label in ("", "laptop")]
     else:
         rows = [_spine_row(link()) for _ in range(7)]
     assert integrate(*rows)["outcome"] == "integrated"

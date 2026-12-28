@@ -27,7 +27,10 @@ def _copy(state: dict) -> dict:
 
 
 def apply_ordinary(state: dict, signer: str, payload: dict) -> tuple[dict | None, str | None]:
-    """Return a fresh state, or (None, reason) when the operation is refused."""
+    """Return the new state, or (None, reason) when the operation is refused.
+
+    An operation that changes nothing returns the state it was given.
+    """
     device = state["devices"].get(signer)
     if device is None:
         return None, "signer is not a device"
@@ -50,16 +53,18 @@ def apply_ordinary(state: dict, signer: str, payload: dict) -> tuple[dict | None
             return None, "device address does not match team policy"
         if payload["member_id"] != actor:
             return None, "cannot add a device for another member"
-        if payload["device_key"] in state["devices"]:
-            return None, "device key already exists"
+        row = {key: payload[key] for key in ("device_key", "member_id", "label")}
+        if delivery:
+            row["encryption_key"] = payload["encryption_key"]
+        held = state["devices"].get(row["device_key"])
+        if held is not None:
+            # Two of a member's devices may approve the same request.
+            return (state, None) if held == row else (None, "device key already exists")
         if not encoding.public_key_allowed(payload["device_key"]):
             return None, "disallowed device key"
         if payload["device_key"] in state["retired_devices"]:
             return None, "device key was retired"
         result = _copy(state)
-        row = {key: payload[key] for key in ("device_key", "member_id", "label")}
-        if delivery:
-            row["encryption_key"] = payload["encryption_key"]
         result["devices"][row["device_key"]] = row
         return result, None
     if op == "replace_encryption_key" and delivery:

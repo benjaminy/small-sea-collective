@@ -1401,6 +1401,7 @@ It uses only the session the person opened, so it never asks for a PIN.
 - Two devices may each record a Constitution decision before hearing of the other's, such as two device links.
   If the decisions merge cleanly, integration stores the join that combines them, since the person has nothing to decide.
   Every device that holds the same decisions builds the same join, and this device publishes it like the links it combines.
+  Two devices that approve the same join request agree: both approvals are kept, and the new device is added once.
   If the decisions conflict, or there are too many to check, integration keeps them all and stores no join.
   Until they are settled, the person can't link another device, and nobody can accept a new invitation; each refusal says which of the two it is.
   The Manager has no way yet to settle them.

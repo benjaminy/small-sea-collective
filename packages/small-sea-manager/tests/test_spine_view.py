@@ -341,6 +341,14 @@ def test_no_join_while_followed_or_in_conflict(w):
     assert join_of(w, w.P, w.X, w.Y) is None
 
 
+def test_retiring_a_device_between_two_approvals_of_it_is_a_conflict(w):
+    first = w.event("first", "c", w.id("P"), add("carol", "c3"))
+    retire = w.event("retire", "c", w.id("first"), {"op": "retire_device", "device_key": KEY["c3"]})
+    second = w.event("second", "c2", w.id("P"), add("carol", "c3"))
+    assert w.view(w.P, first, second)["classification"] == "split awaiting join"
+    assert w.view(w.P, first, retire, second)["classification"] == "conflict"
+
+
 def test_join_without_one_covered_event_is_pending(w):
     a2, b3 = two_adds(w)
     j = join_of(w, w.P, a2, b3)

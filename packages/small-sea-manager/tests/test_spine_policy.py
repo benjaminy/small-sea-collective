@@ -91,6 +91,13 @@ def test_ordinary_refusals(state, signer, payload, reason):
     assert state == before
 
 
+def test_adding_the_same_device_again_changes_nothing(state):
+    linked, _ = policy.apply_ordinary(state, "b", add("bob", B3))
+    assert policy.apply_ordinary(linked, "b2", add("bob", B3)) == (linked, None)
+    assert policy.apply_ordinary(linked, "b2", add("bob", B3, "tablet")) == (
+        None, "device key already exists")
+
+
 def test_retired_device_cannot_act_or_rejoin_under_the_same_key(state):
     linked, _ = policy.apply_ordinary(state, "a", add("alice", A2))
     after, reason = policy.apply_ordinary(linked, "a", {"op": "retire_device", "device_key": A2})

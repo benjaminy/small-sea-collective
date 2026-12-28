@@ -491,6 +491,38 @@ def test_an_old_join_request_does_not_bring_back_an_old_prekey(linked, tmp_path,
     assert set(_rows(b, "device_prekey_bundle")) == current
 
 
+def test_two_computers_approving_one_request_leave_the_team_able_to_link_more(linked, tmp_path, monkeypatch):
+    a, b = linked.manager_a, linked.manager_b
+    _exchange(b)
+    linked.a.watcher_pass()
+    _exchange(a)
+    requests = []
+    create = a.create_linked_device_bootstrap
+    monkeypatch.setattr(a, "create_linked_device_bootstrap",
+                        lambda team, request: requests.append(request) or create(team, request))
+    device_c, c = _link_another_device(linked, tmp_path, monkeypatch, a)
+    anyio.run(b.refresh_note_to_self)
+    b.create_linked_device_bootstrap(TEAM, requests[0])  # B hasn't heard of A's approval.
+    managers, devices = [a, b, c], [linked.a, linked.b, device_c]
+
+    def settle():
+        for _round in range(2):
+            outcomes = [_exchange(m) for m in managers]
+            for device in devices:
+                device.watcher_pass()
+        assert outcomes == ["up_to_date"] * len(managers)
+        assert len({frozenset(_rows(m, "spine_object")) for m in managers}) == 1
+        assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [len(managers)] * len(managers)
+
+    settle()
+    # The new computer can link another, so the two approvals left nothing to decide.
+    anyio.run(c.refresh_note_to_self)
+    device_d, d = _link_another_device(linked, tmp_path, monkeypatch, c, "D")
+    managers.append(d)
+    devices.append(device_d)
+    settle()
+
+
 def test_one_device_has_nothing_to_exchange(playground_root):
     alice = provisioning.create_new_participant(playground_root, "Alice")
     provisioning.create_team(playground_root, alice, TEAM)
