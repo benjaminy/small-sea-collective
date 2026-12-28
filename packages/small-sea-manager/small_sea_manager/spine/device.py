@@ -292,7 +292,11 @@ class Device:
         with self.engine.begin() as conn:
             v = self._view(conn)
             if ("withdrawal" not in v["may_publish"] or decision != self._choices(conn)[0]
-                    or replacement not in v["contested"] or replacement not in v["heads"]):
+                    or replacement not in v["contested"]):
+                raise Refused("withdrawal needs the followed decision and its competitor")
+            identity = reconcile.Evaluator(
+                history.build_lookup(self._objects(conn), self.genesis_bytes)).identity
+            if identity(replacement) not in map(identity, v["heads"]):
                 raise Refused("withdrawal needs the followed decision and its competitor")
             payload = {"copies": [self._get(conn, decision).hex()]}
             encoded = encoding.make_event(self.seed, self.origin, "withdrawal", replacement,
@@ -360,11 +364,10 @@ def _base_and_covered(lookup, tips, anchor):
         if failure:
             raise Refused(f"cannot draft reconciliation: {failure['reason']}")
         chains.append([obj["id"] for obj in chain])
-    depth = 0
-    while all(len(ch) > depth and ch[depth] == chains[0][depth] for ch in chains):
-        depth += 1
+    evaluator = reconcile.Evaluator(lookup)
+    ancestor, after = reconcile.split_point(evaluator, chains)
     included = set()
     if anchor is not None:
-        included, _ = reconcile.anchor_events(lookup, chains[tips.index(anchor)][depth:])
-    covered = {eid for ch in chains for eid in ch[depth:] if eid not in included}
-    return (anchor if anchor is not None else chains[0][depth - 1]), covered
+        included, _ = reconcile.anchor_events(evaluator, after[tips.index(anchor)])
+    covered = {eid for branch in after for eid in branch if eid not in included}
+    return (anchor if anchor is not None else ancestor), covered

@@ -37,7 +37,7 @@ What decoding cannot know is the pinned genesis, so the Evaluator compares
 every object's origin with it.
 """
 
-from . import history, policy
+from . import encoding, history, policy
 
 
 def _result(check, status, reason=None, missing=(), state=None):
@@ -64,6 +64,7 @@ class Evaluator:
     def __init__(self, lookup: history.Lookup):
         self.lookup = lookup
         self.memo = {}  # object ID -> result
+        self._identities = {}
 
     def result(self, object_id: str) -> dict:
         """Walk up to an object already judged (or genesis), then judge downward."""
@@ -92,6 +93,35 @@ class Evaluator:
             self.memo[oid] = self._judge(objects[oid], below)
             below = self.memo[oid]
         return self.memo[object_id]
+
+    def identity(self, object_id: str) -> str:
+        """What an object stands for when histories are compared.
+
+        People may settle one split the same way before hearing of each other.
+        Valid reconciliations with the same base, tips, adopted and rejected
+        events, and resulting state share one identity. A valid withdrawal
+        changes nothing about the team, so it has its parent's. Every other
+        object has its own ID.
+        """
+        path, current = [], object_id
+        while current is not None and current not in self._identities:
+            path.append(current)
+            obj = self.lookup.objects.get(current)
+            current = obj["body"].get("parents", [None])[0] if obj else None
+        for oid in reversed(path):
+            obj, found = self.lookup.objects.get(oid), oid
+            body = obj["body"] if obj else {"kind": None}
+            if (body["kind"] in ("reconciliation", "withdrawal")
+                    and self.result(oid)["status"] == "valid"):
+                found = self._identities[body["parents"][0]]
+                if body["kind"] == "reconciliation":
+                    payload = body["payload"]
+                    found = encoding.object_id({
+                        "base": found, "tips": sorted(self.identity(tip) for tip in payload["tips"]),
+                        "adopted": sorted(payload["adopted"]), "rejected": payload["rejected"],
+                        "state": self.result(oid)["state"]})
+            self._identities[oid] = found
+        return self._identities[object_id]
 
     def _judge(self, obj, below):
         """Judge one object given its parent's result (None for a genesis)."""
@@ -123,13 +153,18 @@ class Evaluator:
         author = obj["body"]["author"]
         a, b = parent["body"], old["body"]
         if (a["kind"] != "reconciliation" or b["kind"] != "reconciliation"
-                or a["parents"] != b["parents"] or a["payload"]["tips"] != b["payload"]["tips"]):
+                or a["payload"]["tips"] != b["payload"]["tips"]):
+            return _fail("shape", "withdrawal needs two decisions on the same split")
+        old_base = b["parents"][0]
+        if old_base not in self.lookup.objects:
+            return _fail("shape", "missing the base of the withdrawn decision", "incomplete", [old_base])
+        if self.identity(a["parents"][0]) != self.identity(old_base):
             return _fail("shape", "withdrawal needs two decisions on the same split")
         if author != b["author"] or author not in state["devices"]:
             return _fail("authority", "only the original signer with current authority can withdraw")
         if not set(a["payload"]["rejected"]).intersection(b["payload"]["adopted"]):
             return _fail("shape", "the new decision must reject something the signer kept")
-        # Both decisions have the same parent. Its state is already known.
+        # Both parents have one identity, so the original's base is already known.
         found = self.result(old["id"])
         if found["status"] != "valid":
             return _fail("original", "invalid withdrawn decision", found["status"], found["missing"])
@@ -157,17 +192,15 @@ class Evaluator:
             if failure:
                 return _fail("base", failure["reason"], failure["status"], failure["missing"])
             chains.append([obj["id"] for obj in chain])
-        depth = 0  # length of the common prefix; every chain starts at genesis
-        while all(len(ch) > depth and ch[depth] == chains[0][depth] for ch in chains):
-            depth += 1
+        ancestor, after = split_point(self, chains)
         base = body["parents"][0]
-        anchored = base != chains[0][depth - 1]
+        anchored = self.identity(base) != self.identity(ancestor)
         if anchored and base not in tips:
             return _fail("base", "parent is neither the tips' nearest common ancestor nor a tip")
         if anchored and any(tip in chain for tip in tips for chain in chains if chain[-1] != tip):
             return _fail("shape", "a tip lies on another tip's path")
         if anchored and all(lookup.objects[oid]["body"]["kind"] == "ordinary"
-                            for oid in chains[tips.index(base)][depth:]):
+                            for oid in after[tips.index(base)]):
             return _fail("base", "the anchor's history holds no reconciliation or join")
         at_base = self.result(base)
         if at_base["status"] != "valid":
@@ -182,11 +215,11 @@ class Evaluator:
         # (README section 4: R may name any published tip).
         included = set()
         if anchored:
-            included, rejected_there = anchor_events(lookup, chains[tips.index(base)][depth:])
-            if any(eid in rejected_there for ch in chains for eid in ch[depth:]):
+            included, rejected_there = anchor_events(self, after[tips.index(base)])
+            if any(eid in rejected_there for branch in after for eid in branch):
                 return _fail("partition", "a tip builds on an event the anchor's history rejected")
         covered = {eid: lookup.objects[eid]["body"]["parents"][0]
-                   for ch in chains for eid in ch[depth:] if eid not in included}
+                   for branch in after for eid in branch if eid not in included}
         copies = {e["id"]: e for e in r["copies"]}
         if set(copies) != set(covered):
             return _fail("partition", "copies are not exactly the covered events")
@@ -247,8 +280,7 @@ class Evaluator:
             chains.append([obj["id"] for obj in chain])
         if any(tip in chain for tip in tips for chain in chains if chain[-1] != tip):
             return _fail("shape", "a tip lies on another tip's path")
-        depth = sum(1 for column in zip(*chains) if len(set(column)) == 1)
-        base = chains[0][depth - 1]
+        base, after = split_point(self, chains)
         if body["parents"] != [base]:
             return _fail("base", "parent is not the tips' nearest common ancestor")
         at_base = self.result(base)
@@ -257,7 +289,7 @@ class Evaluator:
             return _fail("base", f"base is {word}: {at_base['reason']}",
                          at_base["status"], at_base["missing"])
 
-        covered = sorted({eid for chain in chains for eid in chain[depth:]})
+        covered = sorted({eid for branch in after for eid in branch})
         if any(lookup.objects[eid]["body"]["kind"] not in ("ordinary", "join") for eid in covered):
             return _fail("partition", "a covered object is not an ordinary event or a join")
         # A join counts as its tips, so that one set of events has one join.
@@ -270,28 +302,52 @@ class Evaluator:
                              found["status"], found["missing"])
 
         # Every join on the paths is valid, so the device holds what it covers.
-        if any(tip in events_after(lookup, base, [other]) for tip in tips for other in tips if other != tip):
+        if any(tip in events_after(self, base, [other]) for tip in tips for other in tips if other != tip):
             return _fail("shape", "another tip's history already includes a tip")
-        state, reason = merge_events(lookup, at_base["state"], events_after(lookup, base, tips))
+        state, reason = merge_events(self, at_base["state"], events_after(self, base, tips))
         if reason:
             return _fail("merge", f"events do not merge: {reason}")
         return _result(None, "valid", state=state)
 
 
-def anchor_events(lookup: history.Lookup, chain: list) -> tuple[set, set]:
+def split_point(evaluator: Evaluator, chains: list) -> tuple[str, list]:
+    """The nearest common ancestor of some chains, and what each chain holds after it.
+
+    Chains agree as long as their objects have the same identities. Several
+    identical reconciliations, and withdrawals to them, may stand at the split.
+    The lowest ID among each chain's last one is the ancestor, so the same tips
+    always give the same one, whatever else the device holds.
+    """
+    steps = []  # for each chain, [identity, position after the last object with it]
+    for chain in chains:
+        steps.append([])
+        for position, object_id in enumerate(chain, 1):
+            identity = evaluator.identity(object_id)
+            if steps[-1] and steps[-1][-1][0] == identity:
+                steps[-1][-1][1] = position
+            else:
+                steps[-1].append([identity, position])
+    # Every chain starts at genesis; once two chains differ they never meet again.
+    depth = sum(1 for column in zip(*steps) if len({identity for identity, _ in column}) == 1)
+    ends = [step[depth - 1][1] for step in steps]
+    ancestor = min(chain[end - 1] for chain, end in zip(chains, ends))
+    return ancestor, [chain[end:] for chain, end in zip(chains, ends)]
+
+
+def anchor_events(evaluator: Evaluator, chain: list) -> tuple[set, set]:
     """An anchor already carries each withdrawn decision as signed evidence.
     Leave that decision out of replay without treating its choices as followed.
     Its children still need a decision.
     """
-    included, rejected = history_events(lookup, chain)
+    included, rejected = history_events(evaluator, chain)
     for oid in chain:
-        obj = lookup.objects[oid]
+        obj = evaluator.lookup.objects[oid]
         if obj["body"]["kind"] == "withdrawal":
             included.add(obj["copies"][0]["id"])
     return included, rejected
 
 
-def history_events(lookup: history.Lookup, chain: list) -> tuple[set, set]:
+def history_events(evaluator: Evaluator, chain: list) -> tuple[set, set]:
     """What a chain of object IDs includes, and what it rejected.
 
     Included: the chain's objects, the events its reconciliations adopted, and the
@@ -300,21 +356,21 @@ def history_events(lookup: history.Lookup, chain: list) -> tuple[set, set]:
     included, rejected = set(), set()
     for object_id in chain:
         included.add(object_id)
-        obj = lookup.objects[object_id]
+        obj = evaluator.lookup.objects[object_id]
         if obj["body"]["kind"] == "reconciliation":
             included |= set(obj["body"]["payload"]["adopted"])
             rejected |= set(obj["body"]["payload"]["rejected"])
         elif obj["body"]["kind"] == "join":
-            included |= set(covered_by_join(lookup, obj))
+            included |= set(covered_by_join(evaluator, obj))
     return included, rejected
 
 
-def covered_by_join(lookup: history.Lookup, j: dict) -> list:
+def covered_by_join(evaluator: Evaluator, j: dict) -> list:
     """What a join covers: everything after its parent in a tip's history."""
-    return sorted(events_after(lookup, j["body"]["parents"][0], j["body"]["payload"]["tips"]))
+    return sorted(events_after(evaluator, j["body"]["parents"][0], j["body"]["payload"]["tips"]))
 
 
-def events_after(lookup: history.Lookup, base: str, tips: list) -> set:
+def events_after(evaluator: Evaluator, base: str, tips: list) -> set:
     """Everything after base on the tips' paths, and what the joins there cover.
 
     The device must hold it all. A join's own base is never before `base`,
@@ -323,18 +379,19 @@ def events_after(lookup: history.Lookup, base: str, tips: list) -> set:
     out, pending = set(), [(tip, base) for tip in tips]
     while pending:
         current, stop = pending.pop()
-        while current != stop and current not in out:
+        while evaluator.identity(current) != evaluator.identity(stop) and current not in out:
             out.add(current)
-            body = lookup.objects[current]["body"]
+            body = evaluator.lookup.objects[current]["body"]
             if body["kind"] == "join":
                 pending.extend((tip, body["parents"][0]) for tip in body["payload"]["tips"])
             current = body["parents"][0]
     return out
 
 
-def merge_events(lookup: history.Lookup, base_state: dict, covered: set):
+def merge_events(evaluator: Evaluator, base_state: dict, covered: set):
     """policy.merge for covered ordinary events and joins."""
-    joins = {oid: covered_by_join(lookup, lookup.objects[oid]) for oid in covered
+    lookup = evaluator.lookup
+    joins = {oid: covered_by_join(evaluator, lookup.objects[oid]) for oid in covered
              if lookup.objects[oid]["body"]["kind"] == "join"}
     return policy.merge(
         base_state, [lookup.objects[oid] for oid in sorted(covered) if oid not in joins], joins)

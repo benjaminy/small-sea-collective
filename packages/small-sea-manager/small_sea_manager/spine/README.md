@@ -128,9 +128,20 @@ A join that covers an earlier join also covers that join's events.
 An event built on the earlier join is replayed after all of them.
 A join needs no authority because it rejects nothing.
 
+**Identical reconciliations** count as one decision.
+Two people may settle a split the same way before hearing of each other.
+Valid reconciliations share an *identity* if they have the same base, tips, adopted events, rejected events and resulting state.
+A valid withdrawal changes nothing about the team, so it has the identity of the reconciliation it switches to.
+Every other object's identity is its own ID.
+Wherever these rules compare histories, they compare identities, so work built on either reconciliation continues the same history.
+When several objects with one identity stand where branches part, the lowest ID among those on the tips' paths is the common ancestor.
+So devices that hold the same tips build the same join, whatever else they hold.
+Both signed reconciliations stay in the Constitution, and a bundle carries each one that its history uses.
+Reconciliations that reach the same state but reject different events are different decisions.
+
 **Withdrawal** lets a signer switch to a competing reconciliation and record both decisions.
 The device signs a withdrawal with the replacement reconciliation as its parent and the original reconciliation as its only embedded copy.
-Both reconciliations must be valid, have the same parent and name the same tips.
+Both reconciliations must be valid, have the same base and name the same tips.
 The replacement must reject at least one event the original adopted.
 The withdrawal must use the original signing key, and that key must still represent an active device under the replacement.
 The withdrawal inherits the replacement's state.
@@ -148,6 +159,7 @@ A reader can check these facts without knowing which heads the signer had seen.
    A valid withdrawal suppresses the original reconciliation as a head, leaving its descendants and its record of rejected events intact.
    Also suppress a join if either a larger valid join covers its events or a valid reconciliation or its history already settled them.
 3. *Heads* are valid objects that are not suppressed and have no valid child.
+   A child of an object with the same identity counts too, and one object stands for each identity: a withdrawal if there is one, then the followed head, then the lowest ID.
 4. *Classify*, in this order:
    - **Owner must choose** if a reconciliation on the heads' history rejects an event that the followed head's history includes.
      The acting state stays the followed head's.
@@ -162,7 +174,8 @@ A reader can check these facts without knowing which heads the signer had seen.
      Over `policy.merge`'s limit (section 5), the split is **too many to check automatically**; otherwise, including when a branch holds a reconciliation, it is a **conflict**.
      In both, the acting state is the base state, and the Manager may publish only a reconciliation.
 
-Competing reconciliations block publication until the device learns of a valid withdrawal or the owner rules out a branch.
+Competing reconciliations that decide differently block publication until the device learns of a valid withdrawal or the owner rules out a branch.
+Refusing a reconciliation also refuses any identical one, including one that arrives later.
 An anchored reconciliation can settle an unrelated ordinary branch beside a reconciled split.
 A pause begins with a conflict, too many events to check, or an owner choice, and ends when the view has one head again.
 A split whose events merge does not pause in practice: the device acts on the join's state and publishes the join.
@@ -225,6 +238,6 @@ These are candidates for the next slice:
 - App records and anchors, and "acting" while a split exists (an event that reads no row any branch wrote could be published at the split point, keeping it mergeable).
 - A query over history, key release and rotation, and resets.
 - Resolving competing reconciliations automatically; slice 1 keeps them visible and blocking.
-- Rejections that apply only within their own continuation, letting equal-state reconciliations pass without a choice, telling authors their event was rejected, and fission screens.
+- Rejections that apply only within their own continuation, telling authors their event was rejected, and fission screens.
 - Configurable policy, including comparing two policies.
 - Cutting team flows over to the spine and deleting the old constitution modules.

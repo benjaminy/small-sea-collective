@@ -210,48 +210,30 @@ Start again from Story 1.
 Alice and Carol both see the question, and both press "Remove Bob" before hearing from each other.
 They agree completely.
 
-**What happens (today).**
-The spine sees two settlements and calls it a conflict, even though they keep and reject the same decisions.
-Worse, a computer in a conflict goes back to the team as it was before the split.
-Bob is in that team.
-So two people who agree to remove Bob put him back, until someone sorts it out.
-The same happens if each of them has added a tablet since.
-
-We also tried two people keeping the same eleven new computers.
-Withdrawing, refusing and signing a third settlement all failed.
-We found no way to get the team going again.
-
-This is not a rare accident.
-Every teammate is shown the same question, so two of them will answer it at about the same time.
-
-**What people should see (proposed).**
+**What people see.**
 Nothing.
-Two settlements of the same split that keep and reject the same decisions, and lead to the same team, should count as one.
+Two settlements count as one if they settle the same split, keep and reject the same decisions, and lead to the same team.
 
-**What makes that hard.**
-Someone may have built on each settlement before the two meet.
-Alice's computer adds a tablet on top of her settlement, and Carol's adds one on top of hers.
-Both additions have to survive, so it is not enough to pick one settlement and drop the other.
-
-**An approach that worked in a throwaway experiment.**
-Give each settlement an identity made from what it decided: the split, the decisions kept, the decisions rejected, and the team that results.
-Wherever the spine compares two histories, it compares these identities instead of the settlements' own IDs.
+**How it works (today).**
+The spine gives each settlement an identity made from what it decided, and compares those identities when it compares histories.
 Both signed settlements stay on record.
 A withdrawal changes nothing about the team, so it counts as the settlement it switches to.
 
-- Both tablets survived, and everyone built the same join.
-- When later changes conflicted, only those needed a person, and Bob stayed out meanwhile.
-- If one signer withdrew, the other's settlement still stood.
-- Removing Bob with and without rejecting his laptop stayed two different decisions.
-- In 1,000 random schedules with four people, every team settled and kept every new computer.
-  On the current spine, all 239 schedules with more than one settlement got stuck, out of 300.
+- If Alice and Carol each add a tablet before their settlements meet, both tablets survive.
+- If their later changes conflict, only those need a person, and Bob stays out meanwhile.
+- If one of them withdraws, the other's settlement still stands.
+- If Alice removes Bob and rejects his laptop while Carol removes him and keeps its record, those are two different decisions, and someone has to choose.
 
-One gap remains.
+**Why it matters.**
+This is not a rare accident.
+Every teammate is shown the same question, so two of them will answer it at about the same time.
+Before we built this, the spine called two identical settlements a conflict, and we found no way to get the team going again.
+A computer in a conflict also goes back to the team as it was before the split, so two people who agreed to remove Bob put him back.
+
+**One gap.**
 Suppose Alice adds a tablet, and then withdraws the settlement it was built on.
 Someone can still keep the tablet, but only by building on Alice's own withdrawal, because only that one carries her earlier settlement as evidence.
 The screen would have to pick the right one for them.
-
-None of this is in the spine yet, and no settlement screen should ship before it is.
 
 ## If people never agree
 
@@ -266,10 +248,7 @@ We suggest telling the other side by default, and letting the person choose not 
 
 ## What to build first
 
-**Make identical settlements count as one.**
-Every settlement screen depends on it, and it needs no screen of its own.
-
-After that, build the screen for Story 1.
+**Build the screen for Story 1.**
 The Manager records only new computers in the spine so far; removals still use the older records.
 New computers almost always fit together, so Story 1 can't happen in the Manager until removals move into the spine ([#303](https://github.com/benjaminy/small-sea-collective/issues/303)).
 Its screen should exist by then.
@@ -290,5 +269,3 @@ The software now checks such changes separately and combines them without asking
    We suggest yes.
 4. **Should refusing tell the others?**
    We suggest yes, by default.
-5. **When do two settlements count as the same?**
-   We suggest: when they settle the same split, keep and reject the same decisions, and lead to the same team.
