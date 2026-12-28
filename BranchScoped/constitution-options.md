@@ -66,6 +66,9 @@ Alice removes Bob on her desktop.
 
 ## What the model showed
 
+These results use "ask" between a person's own computers, as rule 6 says.
+Commit `fa10260` has the model that produced them.
+
 The [model](../Experiments/simple_constitution/model.py) was 226 lines at this point, and its [stories](../Experiments/simple_constitution/test_stories.py) check all eleven predictions.
 They all held, under the rules we chose.
 That says the rules do what we thought, not that people would like them or that they are secure.
@@ -123,7 +126,7 @@ The spine uses that to judge every change, and it is what lets the thief reopen 
 ## What we still don't know
 
 - **Should a person's own computers follow each other?**
-  [Story 4](#story-4-alices-sleeping-laptop) tries it both ways.
+  [Story 4](#story-4-alices-sleeping-laptop) tries it [three ways](#the-third-way-follow-stops-ask-about-the-rest).
 - **How does a computer return to work it refused?**
   The model just waits and merges; a real app would have to merge a long gap.
 - **What if one computer signs two different changes with the same number?**
@@ -167,6 +170,7 @@ We wrote these before changing the model.
 ### Results
 
 All eight predictions held. (tested)
+Commit `64423d0` has the model that ran both ways.
 
 | | Ask | Follow |
 |---|---|---|
@@ -206,3 +210,56 @@ So a laptop could follow its owner's other computers when they **stop** trusting
 A thief with Alice's laptop could still make her desktop stop sending to Bob.
 But that gives nothing away, it's easy to reverse, and the desktop can tell her what it did.
 A mistaken removal would cost more questions than "follow", because each computer would ask about the correction.
+
+## The third way: follow stops, ask about the rest
+
+A computer follows its owner's other computers when they stop accepting someone, and adds that to a list it can show her.
+It asks about everything else.
+If any of her computers has said to accept that person or computer, it asks instead of following.
+
+### Predictions
+
+We wrote these before changing the model.
+
+20. It protects Alice's work in story 4 as well as "follow" does, with the same gap for a computer the phone linked later.
+21. The mistaken removal costs thirteen questions: four for the removal and nine for the correction.
+22. If Alice corrects the mistake before anyone answers, her own laptop may still ask once, because it has already followed the removal.
+23. A thief with Alice's laptop can't answer Carol's warning for her, or make her desktop start accepting anything.
+24. That thief can make her desktop stop accepting everyone else, one by one.
+    Nothing is disclosed, but her desktop goes quiet until she looks at the list.
+25. We said that following a stop "gives nothing away".
+    That's wrong if the thief also has Carol's phone.
+    The thief can make Alice's desktop stop accepting Carol's laptop, and then it ignores Carol's warning.
+26. Whatever a stolen laptop says, it can't make Alice's desktop stop accepting Alice or itself.
+
+### Results
+
+All seven predictions held. (tested)
+
+| | Ask | Follow | Follow stops only |
+|---|---|---|---|
+| **The laptop sends the desktop's new work to the phone** | Until Alice answers | No | No |
+| **It sends it to a computer it accepted from the phone** | Yes | Yes | Yes |
+| **Questions after a mistaken removal** | 18 | 8 | 13 |
+| **Questions if Alice corrects it before anyone answers** | 0 | 0 (reasoned) | 1, on her laptop |
+| **A thief with Alice's laptop answers Carol's warning for her** | No | Yes | No |
+| **That thief makes the desktop accept someone again** | No | Only if the desktop had stopped them by following (reasoned) | No |
+| **That thief makes the desktop drop people** | No | Yes | Yes |
+
+Everything not marked "reasoned" was tested.
+
+We recommend the third way for E, and the model now does only that.
+It stops the laptop from handing the phone Alice's new work, and a thief gains less than with "follow".
+It costs more questions after a mistake than "follow" does, but mistakes should be rare.
+
+**The thief can still use it to silence a warning.**
+If the thief has both Alice's laptop and Carol's phone, the laptop can say "stop accepting Carol's laptop".
+Alice's desktop follows, and then ignores Carol's laptop when it warns about the phone.
+The desktop holds the warning but doesn't show it.
+
+Two small changes might help, and we have tried neither:
+
+- When a computer follows a stop, it tells its owner right away, instead of only keeping a list.
+- When it holds a warning from a computer that it stopped by following, rather than by its owner's own choice, it still asks about that warning.
+
+The first also helps a desktop that has gone quiet because a thief made it drop everyone.

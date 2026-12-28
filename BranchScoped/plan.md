@@ -161,6 +161,5 @@ Note what each option needs for it, but don't build it here.
 ## Next
 
 Stories 1–4 are done for E, with predictions and results in [the comparison](constitution-options.md).
-Story 4 ran two ways: a person's own computers ask about each other's decisions, or follow them.
-Next, try the third way it suggests: follow when they stop trusting someone, and ask about everything else.
-Then run stories 5–10.
+Story 4 ran three ways, and the model kept one: a person's own computers follow each other when they stop accepting someone, and ask about everything else.
+Next, run stories 5–10 with that rule.
