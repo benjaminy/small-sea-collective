@@ -160,6 +160,12 @@ Note what each option needs for it, but don't build it here.
 
 ## Next
 
-Stories 1–4 are done for E, with predictions and results in [the comparison](constitution-options.md).
-Story 4 ran three ways, and the model kept one: a person's own computers follow each other when they stop accepting someone, and ask about everything else.
-Next, run stories 5–10 with that rule.
+E has been through all ten stories, with predictions and results in [the comparison](constitution-options.md).
+Before step 3, make two changes to its model:
+
+- Ask about a reply when it answers someone whom this computer doesn't accept.
+  This is what Dave needed in story 9.
+- Let a teammate vouch for a new computer when its owner has no other, and see whether the same rule can bring in a new person.
+
+Then finish the comparison and run the stories through B and C together (step 3).
+Story 5 is the one to watch, because it's where E asks the most of people in ordinary use.

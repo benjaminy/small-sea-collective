@@ -1,7 +1,7 @@
 # Comparing the Constitution options
 
 This file holds steps 1 and 3 of [the plan](plan.md).
-So far it covers option E, where each computer keeps its own answer, in stories 1–4.
+So far it covers option E, where each computer keeps its own answer, in all ten of the plan's stories.
 
 Each answer is marked:
 
@@ -263,3 +263,114 @@ Two small changes might help, and we have tried neither:
 - When it holds a warning from a computer that it stopped by following, rather than by its owner's own choice, it still asks about that warning.
 
 The first also helps a desktop that has gone quiet because a thief made it drop everyone.
+
+## Stories 5–10, with two more changes
+
+First we make the two changes suggested above.
+When a computer follows a stop, it tells its owner, and keeps telling them until they confirm it or undo it.
+Until then it still asks about warnings from the computer it stopped.
+
+### Predictions
+
+We wrote these before changing the model.
+
+**The two changes**
+
+27. A thief with Alice's laptop and Carol's phone can no longer silence Carol's warning.
+28. There's a price.
+    If Alice's laptop follows an honest stop of the stolen phone, the thief can go on asking the laptop questions until Alice confirms the stop there.
+
+**Story 5: Carol replaces a lost phone.**
+
+29. Nobody is asked about the new phone.
+    Everyone else is asked once about the old one, so five questions in a team of six.
+
+**Story 6: Alice removes Bob while Bob links a laptop.**
+
+30. The two changes don't conflict.
+    Removing Bob covers the laptop, in either order, even on a computer that has never heard of it.
+    Nobody is asked anything beyond the removal.
+
+**Story 7: Carol's phone and laptop retire each other.**
+
+31. Each teammate gets two questions.
+    If they stop the phone first, the other question goes away.
+32. Carol's tablet follows whichever of the two it hears first, then asks about the other.
+33. Once a teammate stops the phone, nothing it signs reaches them as a question.
+
+**Story 8: Bob links a laptop just before he hears that Carol has replaced her list.**
+
+34. Nothing happens to Bob's laptop, because nothing in E ties it to Carol's computers.
+
+**Story 9: Dave returns after a month and hears the thief first.**
+
+35. If Dave believes the phone and stops Carol's laptop, hearing the truth later doesn't fully repair it.
+    Alice's warning makes him ask about the phone, but nothing asks him to accept Carol's laptop again.
+    His computer can show that Alice chose to keep it.
+36. If he reads everyone's copies before answering, he sees both claims together.
+
+**Story 10: the team really does split.**
+
+37. Each side ends up with its own team and all the work from before, and no questions are left.
+38. Someone who stays with both sides carries each side's new work to the other.
+
+### Results
+
+Eleven of the twelve predictions held, and 35 was wrong in the bad direction. (tested)
+
+**Dave gets stuck, and nobody asks him anything.**
+He believed the phone and stopped Carol's laptop.
+We expected Alice's warning to make him ask about the phone.
+But Alice hadn't raised a warning of her own.
+She had answered Carol's laptop, and replies raise no questions.
+Dave's computer ignores Carol's laptop because he told it to.
+So it holds the warning and two answers from Alice that disagree with him, and it asks him nothing.
+It goes on sending to the phone and the thief's laptop.
+It can show the difference if he goes looking, but this comes too close to hiding a disagreement.
+
+A small change fixes most of it.
+A reply should raise a question when it answers someone whom this computer doesn't accept, because its owner may never have seen what was being answered.
+On a scratch copy, Dave was then asked about the phone, and after that about accepting Carol's laptop again.
+All the other stories still passed.
+He still accepted the thief's laptop, until someone asks Carol what the phone had linked.
+This isn't in the model yet.
+
+**Carol's tablet can drop both of her computers.**
+Prediction 32 holds when the two stops arrive one after the other.
+If they arrive together, the tablet follows both and tells her so, but asks nothing.
+That is safe, and she can undo either one, but the message should say that the two computers stopped each other.
+
+| Story | Who is asked, and how often | Whose work waits | Harm while waiting, and what the thief reads |
+|---|---|---|---|
+| 5. Lost phone | Each of five teammates, once | Nobody's | If the phone was only lost, none. If someone found it, everything sent until each teammate answers. |
+| 6. Removal and link | Each teammate, once, about Bob | Bob's, for those who stopped him | Bob goes on reading what undecided teammates send. |
+| 7. Mutual retirement | Each teammate, once or twice | Nobody's until they answer; then one computer's | The phone reads what undecided teammates send. If they believe the phone, Carol's laptop is cut off. |
+| 8. Bob links during Carol's change | Nobody, about Bob's laptop | Nobody's | None |
+| 9. Dave returns | Dave once, if he hears the thief first; about both computers, if he reads everything first | Carol's, if he believes the thief | The phone and the thief's laptop read all that Dave sends, with no end in sight. |
+| 10. Real split | Eve, four times; the other followers, twice each | Nobody's | No thief. Eve passes each side's new work to the other. |
+
+The counts, and who accepts whom, were tested. The harms were reasoned, except that Eve passes work on, which was tested.
+
+## What E looks like after ten stories
+
+**What went well.** (tested)
+We never needed a rule for a conflict about a conflict.
+Changes by different people don't collide, because no change depends on the state of the team.
+Once Alice decides about the phone on a computer, nothing the phone signs changes that or asks her about it there.
+A split is just people accepting different computers.
+
+**What it costs.**
+
+- Every removal, however ordinary, asks one question of every person. (tested)
+  Replacing a lost phone may be the most common case, and it asks five people in a team of six.
+  Option C might save them those questions, but a thief with the phone could then drop Carol's laptop without anyone being asked. (reasoned)
+- Protection is only as good as the slowest teammate.
+  Until Bob acts, he passes work in both directions. (tested)
+- Most of the harm came from what a computer *didn't* say:
+  Bob's copies still reaching the thief, a phone's link still accepted, Dave's ignored warnings. (tested)
+  E may depend more on what each computer shows its owner than on its rules.
+
+**What E can't do yet.** (reasoned)
+If the lost phone was Carol's only computer, nothing she still has can sign for the new one.
+A teammate would have to vouch for it, and E has no rule for that.
+Inviting a new person has the same shape, so one rule might serve both.

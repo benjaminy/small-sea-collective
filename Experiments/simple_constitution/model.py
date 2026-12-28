@@ -75,6 +75,9 @@ class Computer:
             and self.owners[computer] not in self.stopped
         )
 
+    def _why_stopped(self, computer):
+        return {computer, self.owners.get(computer, computer)} & self.stopped
+
     def accepted(self):
         return {c for c in self.owners if self.accepts(c)}
 
@@ -148,13 +151,23 @@ class Computer:
 
     # What it can tell its owner
 
+    def unconfirmed(self):
+        """Stops it followed that its owner hasn't confirmed or undone here."""
+        decided = {c.about for c in self.changes.values() if c.signer == self.name}
+        return [c for c in self.followed if c.about not in decided]
+
     def questions(self):
         """News that differs from this computer's answer. Replies don't count."""
+        unconfirmed = {c.about for c in self.unconfirmed()}
         found = {}
         for change in self._latest_opinions():
             stopped = change.about in self.stopped
             if (
-                self.accepts(change.signer)
+                (
+                    self.accepts(change.signer)
+                    or change.kind == "stops"
+                    and self._why_stopped(change.signer) <= unconfirmed
+                )
                 and not change.replies_to
                 and change.id not in self.answered
                 and change.about not in (self.name, self.owner)

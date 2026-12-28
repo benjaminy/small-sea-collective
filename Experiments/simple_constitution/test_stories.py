@@ -1,4 +1,4 @@
-"""Stories 1-4 from BranchScoped/plan.md, checking the numbered predictions in
+"""The stories from BranchScoped/plan.md, checking the numbered predictions in
 BranchScoped/constitution-options.md.
 
     uv run pytest Experiments/simple_constitution
@@ -407,18 +407,39 @@ def test_a_stopped_laptop_is_no_longer_followed():
     assert desktop.accepts("bob-desktop") and desktop.followed == []
 
 
-def test_the_thief_can_silence_carols_warning():
+def test_the_thief_cannot_silence_carols_warning():
     pcs, desktop, stolen = with_alices_laptop_stolen()
     stolen.stop("carol-laptop")
     tell(stolen, desktop)
     pcs["carol-laptop"].stop("carol-phone")
     tell(pcs["carol-laptop"], desktop)
-    assert desktop.accepts("carol-phone")
-    assert desktop.questions() == []  # the warning is held, but not shown
-    assert [c.about for c in desktop.followed] == ["carol-laptop"]
-    # The warning comes back when Alice undoes what the laptop did.
-    desktop.accept("carol-laptop")
+    assert [c.about for c in desktop.unconfirmed()] == ["carol-laptop"]
     assert [q.about for q in desktop.questions()] == ["carol-phone"]
+    desktop.accept("carol-laptop")
+    assert desktop.unconfirmed() == []
+    assert [q.about for q in desktop.questions()] == ["carol-phone"]
+
+
+def test_the_phone_can_ask_until_alice_confirms_the_stop():
+    pcs = team(alice=["desktop", "laptop"], bob=["desktop"], carol=["laptop", "phone"])
+    desktop, laptop, phone = (
+        pcs[n] for n in ("alice-desktop", "alice-laptop", "carol-phone")
+    )
+    desktop.stop("carol-phone")
+    tell(desktop, laptop)
+    for _ in range(2):
+        phone.stop("bob")
+        tell(phone, desktop, laptop)
+        assert desktop.questions() == []  # she decided there
+        laptop.answer("bob", follow=False)
+    # Only stops count as warnings, so the phone can't ask to be let back in.
+    phone.accept("carol-phone")
+    tell(phone, laptop)
+    assert laptop.questions() == []
+    laptop.stop("carol-phone")
+    phone.stop("bob")
+    tell(phone, laptop)
+    assert laptop.questions() == [] and laptop.unconfirmed() == []
 
 
 @pytest.mark.parametrize("order", permutations(range(2)))
@@ -446,3 +467,199 @@ def test_alices_computers_may_differ_on_purpose():
     # The desktop's reply answers the laptop, so the laptop doesn't ask too.
     assert asked(pcs) == []
     assert not desktop.accepts("bob-desktop") and laptop.accepts("bob-desktop")
+
+
+# Story 5: Carol replaces a lost phone
+
+
+def test_replacing_a_lost_phone():
+    pcs = team(**SIX)  # carol-two is the phone
+    carol = pcs["carol-one"]
+    pcs["carol-three"] = carol.link("carol-three")
+    carol.stop("carol-two")
+    tell_everyone(carol, pcs)
+    for person in ("alice", "bob", "dave", "eve", "frank"):
+        (question,) = pcs[f"{person}-one"].questions()
+        assert question.about == "carol-two"
+        pcs[f"{person}-one"].answer("carol-two", follow=True)
+        tell_everyone(pcs[f"{person}-one"], pcs)
+    assert answers_given(pcs) == 5
+    del pcs["carol-two"]
+    assert asked(pcs) == []
+    assert all(c.accepted() == set(pcs) for c in pcs.values())
+
+
+# Story 6: Alice removes Bob while Bob links a laptop
+
+
+@pytest.mark.parametrize("order", permutations(range(2)))
+@pytest.mark.parametrize("follow", [True, False])
+def test_removing_bob_while_he_links(order, follow):
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["desktop"])
+    alice, bob, carol = (pcs[f"{p}-desktop"] for p in ("alice", "bob", "carol"))
+    alice.stop("bob")
+    pcs["bob-laptop"] = bob.link("bob-laptop")
+    copies = [alice.publish(), bob.publish()]
+    for i in order:
+        carol.receive(copies[i])
+    alice.receive(copies[1])
+    assert "bob-laptop" not in alice.accepted() and alice.questions() == []
+    carol.answer("bob", follow)
+    assert carol.accepts("bob-laptop") != follow
+    assert carol.accepts("bob-desktop") != follow
+    assert asked(pcs) == [] and answers_given(pcs) == 1
+
+
+# Story 7: Carol's stolen phone and her laptop retire each other
+
+
+def mutual_retirement():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["laptop", "phone", "tablet"])
+    laptop, phone = pcs["carol-laptop"], pcs["carol-phone"]
+    laptop.stop("carol-phone")
+    phone.stop("carol-laptop")
+    return pcs, laptop.publish(), phone.publish()
+
+
+@pytest.mark.parametrize("order", permutations(range(2)))
+def test_teammates_ask_about_both(order):
+    pcs, *copies = mutual_retirement()
+    alice, bob, phone = (
+        pcs[n] for n in ("alice-desktop", "bob-desktop", "carol-phone")
+    )
+    for i in order:
+        alice.receive(copies[i])
+        bob.receive(copies[i])
+    assert [q.about for q in alice.questions()] == ["carol-laptop", "carol-phone"]
+    alice.answer("carol-phone", follow=True)
+    assert alice.questions() == []
+    bob.answer("carol-laptop", follow=False)
+    bob.answer("carol-phone", follow=True)
+    assert bob.questions() == []
+    for _ in range(3):
+        phone.stop("carol-laptop")
+        phone.link(f"thief-{_}")
+        tell_everyone(phone, pcs)
+        assert alice.questions() == bob.questions() == []
+        assert alice.accepts("carol-laptop") and bob.accepts("carol-laptop")
+
+
+@pytest.mark.parametrize("order", permutations(range(2)))
+def test_carols_tablet_follows_the_first_and_asks_about_the_second(order):
+    pcs, *copies = mutual_retirement()
+    tablet = pcs["carol-tablet"]
+    names = ["carol-phone", "carol-laptop"]  # whom each copy stops
+    first, second = (names[i] for i in order)
+    for i in order:
+        tablet.receive(copies[i])
+    assert [c.about for c in tablet.unconfirmed()] == [first]
+    assert [q.about for q in tablet.questions()] == [second]
+    # Carol keeps the laptop, whichever came first.
+    tablet.stop("carol-phone")
+    tablet.accept("carol-laptop")
+    assert tablet.questions() == [] and tablet.unconfirmed() == []
+
+
+def test_carols_tablet_drops_both_if_it_hears_them_together():
+    pcs, *copies = mutual_retirement()
+    tablet = pcs["carol-tablet"]
+    tablet.receive(*copies)
+    assert tablet.accepted() == {"alice-desktop", "bob-desktop", "carol-tablet"}
+    assert tablet.questions() == []
+    assert {c.about for c in tablet.unconfirmed()} == {"carol-laptop", "carol-phone"}
+
+
+# Story 8: Bob links a laptop just before he hears that Carol changed hers
+
+
+def test_carols_change_leaves_bobs_laptop_alone():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["laptop", "phone"])
+    alice, bob, carol = (
+        pcs[n] for n in ("alice-desktop", "bob-desktop", "carol-laptop")
+    )
+    pcs["carol-tablet"] = carol.link("carol-tablet")
+    carol.stop("carol-phone")
+    tell(carol, alice)
+    alice.answer("carol-phone", follow=True)
+    pcs["bob-laptop"] = bob.link("bob-laptop")
+    tell_everyone(bob, pcs)
+    assert alice.accepts("bob-laptop") and alice.questions() == []
+    tell_everyone(carol, pcs)
+    assert bob.accepts("carol-tablet")
+    assert [q.about for q in bob.questions()] == ["carol-phone"]
+
+
+# Story 9: Dave returns after a month
+
+
+def while_dave_is_away():
+    pcs = team(alice=["desktop"], carol=["laptop", "phone"], dave=["desktop"])
+    alice, laptop, phone = (
+        pcs[n] for n in ("alice-desktop", "carol-laptop", "carol-phone")
+    )
+    laptop.stop("carol-phone")
+    phone.stop("carol-laptop")
+    phone.link("thief-laptop")
+    tell(phone, alice)
+    tell(laptop, alice)
+    alice.answer("carol-laptop", follow=False)
+    alice.answer("carol-phone", follow=True)
+    return pcs["dave-desktop"], phone.publish(), alice.publish(), laptop.publish()
+
+
+def test_dave_believes_the_thief_first():
+    dave, from_phone, from_alice, from_laptop = while_dave_is_away()
+    dave.receive(from_phone)
+    assert dave.accepts("thief-laptop")
+    dave.answer("carol-laptop", follow=True)
+    dave.receive(from_alice, from_laptop)
+    # Carol's own warning is ignored, because Dave chose to stop her laptop.
+    # Alice's copy carries only her replies, and replies raise no questions.
+    assert dave.questions() == []
+    assert not dave.accepts("carol-laptop")
+    assert dave.accepts("carol-phone") and dave.accepts("thief-laptop")
+    assert dave.explain("alice-desktop", "carol-laptop") == "chose to keep"
+
+
+def test_dave_reads_everything_first():
+    dave, *copies = while_dave_is_away()
+    dave.receive(*copies)
+    assert [q.about for q in dave.questions()] == ["carol-laptop", "carol-phone"]
+
+
+# Story 10: the team really does split
+
+
+def test_a_real_split_with_someone_in_the_middle():
+    pcs = team(**{p: ["desktop"] for p in ("alice", "bob", "carol", "dave", "eve")})
+    alice, bob, carol, dave, eve = pcs.values()
+    alice.write("from before")
+    tell_everyone(alice, pcs)
+    for leader, follower, others in (
+        (alice, bob, ("carol", "dave")),
+        (carol, dave, ("alice", "bob")),
+    ):
+        for person in others:
+            leader.stop(person)
+        tell(leader, follower, eve)
+        for person in others:
+            follower.answer(person, follow=True)
+    for question in eve.questions():
+        eve.answer(question.about, follow=False)
+    for sender in list(pcs.values()):
+        tell_everyone(sender, pcs)
+    assert asked(pcs) == []
+    assert len(eve.answers_given) == 4 and answers_given(pcs) == 8
+    assert alice.accepted() == bob.accepted() == {
+        "alice-desktop", "bob-desktop", "eve-desktop"
+    }
+    assert carol.accepted() == dave.accepted() == {
+        "carol-desktop", "dave-desktop", "eve-desktop"
+    }
+    assert all(c.work_signed_by("alice-desktop") for c in pcs.values())
+
+    alice.write("private to our side")
+    tell(alice, bob, carol, eve)
+    assert "private to our side" not in carol.work_signed_by("alice-desktop")
+    tell(eve, carol)
+    assert "private to our side" in carol.work_signed_by("alice-desktop")
