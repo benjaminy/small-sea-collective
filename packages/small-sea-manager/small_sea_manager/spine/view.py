@@ -31,7 +31,8 @@ A device holds every object it stored and every copy carried inside
 a stored reconciliation, valid or not; each gets a disposition as if received alone.
 An object that builds on an event rejected by a valid reconciliation is invalid
 (owner decision, README section 6), so it is kept as evidence but never blocks.
-So is a join that covers such an event.
+So is a join that covers such an event, and what is built on that join, up to
+a reconciliation: that decision to keep the event competes with the rejection.
 """
 
 from . import encoding, history, policy, reconcile
@@ -102,6 +103,7 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
     evaluator = reconcile.Evaluator(lookup)
     memo = {}
     tainted = {}  # object ID -> whether a valid reconciliation rejected it or one of its ancestors
+    on_bad_join = {}  # object ID -> whether a join it is or builds on covers a rejected event
     under_refused = {}  # object ID -> whether it or one of its ancestors is a refused reconciliation
 
     def disposition(object_id):
@@ -120,11 +122,12 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
                     and refused_here_or_before(parent(object_id))):
                 result = history._result("invalid", "builds on a refused reconciliation")
             elif (result["status"] == "valid" and kind(object_id) != "genesis"
-                    and rejected_here_or_before(parent(object_id))):
+                    and (rejected_here_or_before(parent(object_id))
+                         or (kind(object_id) != "reconciliation"
+                             and on_join_covering_rejected(parent(object_id))))):
                 result = history._result("invalid", "builds on a rejected event")
             elif (result["status"] == "valid" and kind(object_id) == "join"
-                    and any(rejected_here_or_before(e)
-                            for e in reconcile.covered_by_join(lookup, lookup.objects[object_id]))):
+                    and covers_rejected(object_id)):
                 result = history._result("invalid", "covers a rejected event")
             memo[object_id] = result
         return memo[object_id]
@@ -142,6 +145,29 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
         for oid in reversed(path):
             found = found or any(disposition(r)["status"] == "valid" for r in rejecters.get(oid, []))
             tainted[oid] = found
+        return found
+
+    def covers_rejected(join_id):
+        return any(rejected_here_or_before(e)
+                   for e in reconcile.covered_by_join(lookup, lookup.objects[join_id]))
+
+    def on_join_covering_rejected(object_id):
+        """Whether object_id is, or builds on, a join that covers a rejected event.
+
+        The walk stops at a reconciliation: its signer decided to keep what the
+        joins before it cover, so that decision competes with the one that
+        rejected the event, and a person settles it. Without that stop, two
+        reconciliations could each wait for the other to be judged.
+        """
+        path, current = [], object_id
+        while (current is not None and current not in on_bad_join
+                and kind(current) != "reconciliation"):
+            path.append(current)
+            current = parent(current)
+        found = on_bad_join.get(current, False)
+        for oid in reversed(path):
+            found = found or (kind(oid) == "join" and covers_rejected(oid))
+            on_bad_join[oid] = found
         return found
 
     def refused_here_or_before(object_id):

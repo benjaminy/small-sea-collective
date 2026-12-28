@@ -141,6 +141,9 @@ A reader can check these facts without knowing which heads the signer had seen.
 1. *Validate* each object: pending if its ancestry is incomplete, else valid or invalid; reconciliations and joins use the checks above.
    A refused reconciliation, and everything built on it, is invalid on this device.
    An event that builds on an event a valid reconciliation rejected is invalid ("builds on a rejected event"); it is kept as evidence and does not block.
+   A join that covers such an event is invalid too, and so is an event built on that join.
+   A reconciliation built on that join stays valid, because its signer decided to keep what the join covers.
+   It then competes with the reconciliation that rejected the event, and a person settles it.
 2. *Suppress* the covered events of every valid reconciliation and join, including competing ones; a standalone copy of a covered event never becomes a head.
    A valid withdrawal suppresses the original reconciliation as a head, leaving its descendants and its record of rejected events intact.
    Also suppress a join if either a larger valid join covers its events or a valid reconciliation or its history already settled them.

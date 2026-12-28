@@ -479,6 +479,48 @@ def test_a_late_event_that_interacts_with_work_on_a_join_is_a_conflict(w):
     assert (v["classification"], v["heads"]) == ("conflict", ["B4", "K"])
 
 
+def work_on_a_join(w):
+    """Bob's new device adds another, on the join that covers its own addition."""
+    a2, b3 = two_adds(w)
+    j = join_of(w, w.P, a2, b3)
+    w.named("J", j)
+    k = w.event("K", "b3", w.id("J"), add("bob", "b4"))
+    k2 = w.event("K2", "b4", w.id("K"), add("bob", "b2"))
+    r = w.r("RJ", w.proposal(["A2"], ["B3"], tips=("A2", "B3")), [a2, b3])
+    return [w.P, a2, b3, j, k, k2], r
+
+
+def test_work_built_on_a_join_that_covers_a_rejected_event_is_invalid(w):
+    held, r = work_on_a_join(w)
+    rejected = ("invalid", "builds on a rejected event", [])
+    assert w.view(*held, r) == followed(
+        {"P": OK, "A2": OK, "B3": OK, "J": ("invalid", "covers a rejected event", []),
+         "K": rejected, "K2": rejected, "RJ": OK},
+        "RJ", {**P_TABLES, "alice": ["a", "a2"]})
+    # A device that already followed that work asks its owner, who may keep it.
+    assert w.view(*held, r, followed="K2")["classification"] == "owner must choose"
+    v = w.view(*held, r, followed="K2", refused=["RJ"])
+    assert (v["classification"], v["heads"]) == ("followed", ["K2"])
+
+
+def test_decisions_that_each_reject_what_the_others_join_covers_both_stay(w):
+    # Each reconciliation builds on a join, so its signer decided to keep what that join covers.
+    adds = {name: w.event(name, seed, w.id("P"), add(member, key)) for name, seed, member, key in [
+        ("A2", "a", "alice", "a2"), ("A3", "a", "alice", "a3"),
+        ("B3", "b", "bob", "b3"), ("B4", "b", "bob", "b4")]}
+    joins = []
+    for name, tips in (("J1", ("A2", "B3")), ("J2", ("A3", "B4"))):
+        joins.append(encoding.make_join(w.g, w.id("P"), [w.id(tip) for tip in tips]))
+        w.named(name, joins[-1])
+    r1 = w.r("R1", w.proposal([], ["A3"], tips=("J1", "A3"), base="J1"), [adds["A3"]])
+    r2 = w.r("R2", w.proposal([], ["A2"], tips=("J2", "A2"), base="J2", signer="b"), [adds["A2"]])
+    k = w.event("K", "b3", w.id("R1"), add("bob", "b2"))
+    v = w.view(w.P, *adds.values(), *joins, r1, r2, k)
+    covers = ("invalid", "covers a rejected event", [])
+    assert v["classification"] == "conflict" and {"K", "R2"} <= set(v["heads"])
+    assert (v["objects"]["J1"], v["objects"]["J2"]) == (covers, covers)
+
+
 def test_join_restating_events_a_reconciliation_rejected_is_invalid(w):
     # Codex critique A2: A2 and B3 do not interact, but R2 adopts A2 and rejects B3.
     # A relay builds the join of both from the old signatures; it must not
