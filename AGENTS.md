@@ -1,3 +1,28 @@
+## What Makes Small Sea Different
+
+Most distributed systems you have read about have a server, a quorum, or an administrator with the final say.
+Small Sea has none, and your habits will pull you toward designs that quietly assume one.
+
+**Nobody can enforce anything on anyone else.**
+No device, clone, or teammate can make another accept a change, forget data, stop signing, or catch up.
+"Removing" Bob means that each teammate decides to stop accepting his changes and sending him keys.
+For every rule in a design, name the device that applies it, and say what happens when another device doesn't.
+
+**Teams are small, and their members mostly cooperate.**
+They can talk to each other.
+When they disagree, the software shows what happened and preserves the competing versions until people can decide.
+It does not judge who is right.
+
+**Stopping to ask a person is the default, not the fallback.**
+Automate a resolution only if the case is common and the answer is obvious, such as two people each adding their own device.
+Otherwise pause, and say whose work waits and what harm waiting could do.
+If you are handling a conflict about a conflict, stop: the design has probably gone wrong, so raise it with a human.
+
+Cooperation is no excuse for weak security.
+Each device still rejects forged input, protects its keys, and never hides a disagreement or silently picks a winner.
+
+See [Security Under Radical Decentralization](architecture.md#security-under-radical-decentralization) and [Human-Scale Coordination](architecture.md#human-scale-coordination).
+
 ## Project Phase: R&D
 
 Small Sea aims to bring decentralized, E2EE, local-first software to ordinary people.
@@ -11,7 +36,7 @@ We have much to learn and build before that is possible, so choosing the next us
   Existing code and documentation vary widely in maturity.
   Judge whether a pattern expresses the intended design or reflects a shortcut from an earlier experiment.
   If that distinction matters and the repository does not resolve it, discuss it with a human.
-  Follow the surgical-change rules below, and discuss broader replacements before expanding the scope.
+  Discuss broader replacements before expanding the scope.
 
 - **Prefer replacement over backward compatibility.**
   We have no installed user base or production service to preserve.
@@ -83,20 +108,7 @@ Sentences that fail usually fail in the same way: a noun is doing the work a ver
 
 ## General Guidelines
 
-**Simplicity first.**
-Minimum code that solves the problem, nothing speculative.
-No features beyond what was asked, no abstractions for single-use code, no unrequested configurability, no error handling for impossible scenarios.
-
-**Human resolution is a design option.**
-Before designing automatic conflict correction, evaluate detecting the problem, preserving the alternatives, and pausing for a human decision.
-Identify whose work is blocked and what harm waiting causes; a person's own device may remain paused indefinitely if they choose not to resolve it.
-Require automatic progress only when the task needs it, while keeping the problem visible and preserving the evidence needed for a meaningful decision.
-See [Human-Scale Coordination](architecture.md#human-scale-coordination).
-
-**Surgical changes.**
 Every changed line should trace to the user's request.
-Do not improve adjacent code, do not refactor what is not broken, and match existing style even where you would do it differently.
-Remove imports and definitions that your own changes orphaned; mention pre-existing dead code rather than deleting it.
 
 **Ask instead of guessing.**
 When multiple readings of a request would lead to materially different work, name the ambiguity and ask rather than picking silently.
@@ -108,7 +120,7 @@ Change position because of a better argument, not because of who made it or when
 
 ## Project Management Rules
 
-- **Commits.** You may commit when every change is inside `.IN_PROGRESS/`, or when a human tells you to in conversation.
+- **Commits.** Commit only when a human tells you to in conversation.
    Otherwise, prepare and stage changes but leave the commit to a human.
    Do not amend or rewrite existing commits.
 - **Micro tests, not unit tests.** The project calls quick, developer-focused tests "micro tests".
