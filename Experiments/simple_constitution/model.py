@@ -144,8 +144,11 @@ class Computer:
     def decide(self, person, *keep):
         """Say which of someone's computers to accept, all in one answer."""
         before = len(self.answers_given)
-        computers = self.computers_of(person)
+        computers = set(self.computers_of(person))
         if keep and person in self.stopped:
+            # Accepting lets in what their computers linked, so stop these first.
+            for computer in sorted(computers - set(keep) - self.stopped):
+                self.stop(computer)
             self.accept(person)
         for computer in sorted(computers):
             differs = (computer in keep) != self.accepts(computer)
@@ -253,6 +256,24 @@ class Computer:
             )
             for name in names - {self.name}
         }
+
+    def differences(self):
+        """Where a computer we accept last reported including someone we don't.
+
+        Or the reverse. This never asks anything. Each entry gives the computer
+        that reported, whether it includes the other one, which one that is, and
+        what it said about that computer or its owner.
+        """
+        found = []
+        for signer in sorted(self.accepted() - {self.name}):
+            said = {c.about: c.kind for c in self._latest_opinions() if c.signer == signer}
+            for computer in sorted({*self.owners, *said} - {*self.owners.values()}):
+                about = {computer, self.owners.get(computer)} & set(said)
+                includes = "stops" not in {said[a] for a in about}
+                if about and includes != self.accepts(computer):
+                    reasons = tuple((said[a], a) for a in sorted(about))
+                    found.append((signer, includes, computer, reasons))
+        return found
 
     def _denied_by(self, kind, about):
         return frozenset(

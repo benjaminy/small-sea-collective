@@ -201,8 +201,15 @@ We then [tried two ideas from the lists in E](constitution-options.md#e-again-wi
 
 **Step 4 is done.**
 [Attacking E](constitution-options.md#attacking-e) found nothing that needs a rule for a conflict about a conflict.
-It did find that E hides some disagreements, which breaks one of the things that must stay true.
-One 12-line list closes that hole on a scratch copy.
+It did find that E hid some disagreements, which broke one of the things that must stay true.
+A list of differences now shows them.
+Its first version compared what people had said, not whom their computers include, so [we corrected it](constitution-options.md#checking-the-list) and kept the random histories that check it.
 
-Before step 5, decide whether to add that list to the model, which is already 402 lines.
-Then write the recommendation, and carry the other holes into it as requirements for the real design.
+The model is now 423 lines.
+We've stopped adding to E.
+The holes that remain are requirements for the real design.
+
+**Step 5 has a draft.**
+[The recommendation](../Documentation/crypto/simplest-constitution.md) favors E for the next experiment, keeps the spine's encoding and signature checks, and replaces most of the rest.
+Next, a human decides whether to accept it, and answers the questions it ends with.
+Then tell #328 and #303 what was decided.

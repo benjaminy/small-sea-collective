@@ -104,7 +104,7 @@ It could say so at once, rather than wait for Carol to pass on the news.
 | **What could be lost or disclosed?** | Nothing. (tested) | Nothing is lost; Bob's work waits. (tested) Edits made meanwhile may conflict. (reasoned) | The thief reads everything sent to either computer, and everything Bob passes on until he acts. (tested) |
 | **What must the software establish?** | That a computer it accepts signed the link. (tested) | Which of Alice's changes is her latest, and whether this computer has already answered it. (tested) | Which computer linked which, who signed each piece of work, and which copies each computer could read. (tested) |
 | **Could people handle more of it?** | No. This should stay automatic. (reasoned) | Yes. If Alice phones around before anyone answers, nobody needs to. (reasoned) | No program can pick out the thief's laptop; Carol has to. (reasoned) |
-| **Which computer applies each rule, and what if another doesn't?** | Each hearer accepts the link itself. One that doesn't just leaves the new laptop out of its copies. (tested) | Each computer decides about Bob itself. Those that differ keep working, and the difference shows. (tested) | Alice's desktop applies her decision to what she sends and accepts directly. Bob's computer can still pass her work out and the thief's work in. (tested) |
+| **Which computer applies each rule, and what if another doesn't?** | Each hearer accepts the link itself. One that doesn't just leaves the new laptop out of its copies. (tested) | Each computer decides about Bob itself. Those that differ keep working. At this point a reply could hide the difference; [the list](#one-idea-covers-the-hidden-differences) came later. (tested) | Alice's desktop applies her decision to what she sends and accepts directly. Bob's computer can still pass her work out and the thief's work in. (tested) |
 
 ## Which history each computer needed
 
@@ -921,7 +921,7 @@ All of this is reasoned.
 | **C** | Each person's computers keep their list, and teammates choose whether to follow it. One that doesn't goes on sending to the old list. (r) |
 | **B and C** | Each computer chooses a version of each list, and tells the others. (t) |
 | **D** | Everyone's computer accepts only the maintainer's changes. One that stops doing so has left the team as the others see it. (r) |
-| **E** | Each computer applies its own owner's answers to what it accepts and sends. One that differs carries on, and the difference shows. (t) |
+| **E** | Each computer applies its own owner's answers to what it accepts and sends. One that differs carries on. Once its owner's answer reaches you, your computer lists the difference; until then it can only say that they haven't answered. (t) |
 
 ### What the comparison says
 
@@ -949,7 +949,8 @@ E already has most of what this would need.
 We haven't tried it, and it can wait until people complain about the questions.
 
 **The comparison favors E.**
-Before recommending it, step 4 should look for cases in the spine's micro tests that E hides or gets wrong.
+Step 4 then looked for cases in the spine's micro tests that E hides or gets wrong, and [found some](#attacking-e).
+The tables above describe E with the list of differences that came out of that work.
 
 ## Attacking E
 
@@ -957,6 +958,7 @@ This is step 4 of the plan.
 We went through the spine's 194 micro tests and the stuck cases in [the settlement sketch](../Documentation/crypto/settling-disagreements.md), and asked what each one becomes in E.
 We also ran 3,000 short random histories, looking for one thing:
 a teammate's current answer that differs from yours, where your computer never showed you.
+We have since replaced that check with [a better one](#checking-the-list).
 
 The [attacks](../Experiments/simple_constitution/test_attacks.py) are micro tests, and most of them pin something E gets wrong today.
 
@@ -987,7 +989,10 @@ Most of the spine's tests about views, settlements and identical settlements are
 
 ### Group 3: E hides it, or does harm before anyone can act
 
-**Differences that nobody is shown.** (t)
+**Differences that raise no question.** (t)
+
+When we ran these attacks, nobody was shown any of them.
+[The list](#one-idea-covers-the-hidden-differences) now shows all four.
 
 - **Carol's laptop isn't told that her phone has stopped it.**
   The laptop holds the news and says nothing.
@@ -999,8 +1004,8 @@ Most of the spine's tests about views, settlements and identical settlements are
   Neither is told.
   The spine has the same problem, but it stops and asks.
 
-In all four, the news was a reply, or was about the person holding it, or had already been marked as dealt with.
-E stays quiet so that people aren't asked too often, and here it is too quiet.
+In all four, E asked nothing because the news was a reply, or was about the person holding it, or had already been marked as dealt with.
+E stays quiet so that people aren't asked too often, and without the list it was too quiet.
 The software may keep a question to itself, but it must not hide a disagreement.
 
 **Things taken in or dropped without a word.** (t)
@@ -1019,21 +1024,70 @@ The software may keep a question to itself, but it must not hide a disagreement.
   In the model, answering fails.
   Accepting it does nothing.
 
-### Two plain mistakes, now fixed
+### Three plain mistakes, now fixed
 
 Keeping one of Carol's computers did nothing if Alice had stopped Carol as a person.
 And a warning from a computer known only from a stop could crash the model.
 The random histories found both.
 
+A teammate found the third, which came from our fix to the first.
+Alice stops Carol as a person, and Carol's stolen phone links the thief's laptop.
+Alice then decides to keep only Carol's own laptop.
+Her computer accepted Carol first and stopped the phone second, and in between it accepted the thief's laptop, which it had never shown her.
+It also took in the work the phone had sent her.
+Now it stops the phone first.
+
+The random histories missed this one: 10,177 random decisions came out the same with and without the fix.
+**So the real design needs this rule: a computer applies its owner's whole decision before it acts on anything that decision allows.**
+
 ### One idea covers the hidden differences
 
 **Always show where people you accept differ from you, without asking.**
-It is one list, worked out from what the computer already holds: "Dave still stops Bob", "your phone has stopped this laptop".
-Questions stay as rare as they are now, and the list makes sure nothing is hidden.
-
-We tried it on a scratch copy.
-It took 12 lines, and it listed every one of the 522 hidden differences in the random histories.
+It is one list, worked out from what the computer already holds.
+Questions stay as rare as they are now.
 A thief can put things on the list only through a computer that you still accept, and nothing on it interrupts anyone.
+
+The list is now in the model.
+Each entry says who will be left out or included, and then why:
+
+> Dave's desktop last reported that it was excluding Bob's laptop, because Dave stopped accepting Bob.
+> Your computer includes it.
+
+"Last reported" matters.
+Alice's computer knows what Dave's computer last told it.
+It doesn't know what Dave thinks now, or whether his other computers agree.
+
+Our first version compared what people had said, and that was wrong in both directions.
+If Alice had stopped Carol, and Dave had stopped only Carol's laptop, it listed a difference, though both exclude the laptop.
+If Dave then accepted the laptop again, it listed nothing, though they now differ.
+We had reported that it caught all 522 hidden differences in the random histories.
+But that check used the list's own idea of a difference, so it couldn't find this mistake.
+
+### Checking the list
+
+The [random histories](../Experiments/simple_constitution/random_histories.py) are now kept with the model, and the same command always runs the same ones.
+They compare each list with whom the other computer really accepted just after the last change of its that had arrived.
+The list doesn't use that information, so the check can disagree with it.
+
+In 3,000 histories, among computers that had signed something: (t)
+
+| | |
+|---|---|
+| Real differences on the list | 4,853 |
+| Of those, never raised as a question | 962 |
+| Not listed: the other computer hadn't heard of the one in question | 15,357 |
+| Not listed: this computer stopped someone, and the other hasn't said anything about it | 8,495 |
+| Not listed: the other took a stop from its owner's other computer, and signed nothing itself | 149 |
+| Listed wrongly, because the other hadn't heard of the computer in question, or took a stop as above | 39 |
+| Wrong for any other reason | 0 |
+
+The counts depend on how the random histories are made, so they don't say how common any of this would be.
+They do show what the list can promise: **it shows every difference that people have reported, and it can't show what they haven't.**
+
+That leaves 8,495 cases that matter to someone about to share work.
+Alice has stopped the phone, and Bob hasn't said whether he has.
+Her computer mustn't leave that blank, since silence looks like agreement.
+It can already tell "hasn't heard" from "has heard and hasn't answered", if it has Bob's latest copy, so the screen should say which.
 
 The second group needs other fixes, none tried:
 
@@ -1057,5 +1111,6 @@ None of these needs a rule for a conflict about a conflict.
 - **The spine tests about signatures, encoding, storage and explaining a history.**
   Any design still needs those checks.
 
-The random histories had four people, six computers at first, and 30 steps each.
-They looked only for differences that weren't shown, and not for every kind of harm.
+The random histories start with four people and six computers, and have 30 steps each.
+They look for differences that aren't listed, and for computers that one answer lets in without the owner choosing them.
+They don't look for every kind of harm.

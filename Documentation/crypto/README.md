@@ -174,7 +174,7 @@ Each account names the source, the departures we found, and the alternatives.
 | Keeping message keys for rereading | Our own addition | [Encrypting for the team](sender-keys.md#the-hub-keeps-what-the-ratchet-discards) |
 | Identity, device linking, and team admission | Not yet traced | |
 | NoteToSelf epochs | Not yet traced | |
-| Constitution events and the evidence for team authority | Small Sea spine, with a proposed use of HPKE for delivery | [Who can read the Constitution?](constitution.md), [Settling a disagreement](settling-disagreements.md) |
+| Constitution events and the evidence for team authority | Small Sea spine, with a proposed use of HPKE for delivery | [Who can read the Constitution?](constitution.md), [Settling a disagreement](settling-disagreements.md), and a draft proposal for [a simpler Constitution](simplest-constitution.md) |
 | Signed Git history and application records | Not yet traced | |
 
 One finding runs through both accounts.

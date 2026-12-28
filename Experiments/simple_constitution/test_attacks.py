@@ -8,6 +8,7 @@ See "Attacking E" in BranchScoped/constitution-options.md.
 
 from copy import deepcopy
 
+from Experiments.simple_constitution.random_histories import UNEXPLAINED, run
 from Experiments.simple_constitution.test_stories import team, tell
 
 
@@ -43,10 +44,26 @@ def test_news_from_a_computer_known_only_from_a_stop():
     assert news(laptop) == [("stops", "alice-desktop")]
 
 
-# What E hides: a difference that nobody is shown
+def test_keeping_one_computer_does_not_let_in_what_another_linked():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["laptop", "phone"])
+    alice, bob, _, phone = pcs.values()
+    alice.stop("carol")
+    phone.link("thief-laptop")
+    tell(phone, bob)
+    tell(bob, alice)
+    phone.write("a thief's note")
+    tell(phone, alice)
+    assert set(alice.computers_of("carol")) == {"carol-laptop", "carol-phone"}
+    alice.decide("carol", "carol-laptop")
+    # This used to accept Carol first, and so everything her phone had sent.
+    assert alice.accepted() == {"alice-desktop", "bob-desktop", "carol-laptop"}
+    assert alice.work == set()
 
 
-def test_carols_laptop_is_not_told_that_her_phone_stopped_it():
+# Differences that raise no question, but are on the list
+
+
+def test_carols_laptop_lists_that_her_phone_stopped_it():
     pcs = team(alice=["desktop"], carol=["laptop", "phone"])
     alice, laptop, phone = pcs.values()
     phone.stop("carol-laptop")
@@ -54,9 +71,11 @@ def test_carols_laptop_is_not_told_that_her_phone_stopped_it():
     tell(alice, laptop)
     assert ("carol-phone", 1) in laptop.changes
     assert laptop.questions() == [] and laptop.to_review() == []
+    reasons = (("stops", "carol-laptop"),)
+    assert laptop.differences() == [("carol-phone", False, "carol-laptop", reasons)]
 
 
-def test_alice_is_not_told_that_dave_refused_her_correction():
+def test_alices_list_shows_that_dave_refused_her_correction():
     pcs = team(alice=["desktop"], bob=["desktop"], dave=["desktop"])
     alice, _, dave = pcs.values()
     alice.stop("bob")
@@ -68,9 +87,11 @@ def test_alice_is_not_told_that_dave_refused_her_correction():
     tell(dave, alice)
     assert alice.accepts("bob-desktop") and not dave.accepts("bob-desktop")
     assert alice.questions() == []
+    reasons = (("stops", "bob"),)
+    assert alice.differences() == [("dave-desktop", False, "bob-desktop", reasons)]
 
 
-def test_alice_is_not_told_that_carol_still_stops_bob():
+def test_alices_list_shows_that_carol_still_stops_bob():
     pcs = team(alice=["desktop"], bob=["desktop"], carol=["desktop"])
     alice, _, carol = pcs.values()
     alice.stop("bob")
@@ -78,6 +99,8 @@ def test_alice_is_not_told_that_carol_still_stops_bob():
     tell(carol, alice)
     alice.accept("bob")  # she changes her mind after they had agreed
     assert alice.questions() == []
+    reasons = (("stops", "bob"),)
+    assert alice.differences() == [("carol-desktop", False, "bob-desktop", reasons)]
 
 
 def test_alice_and_carol_each_give_way_and_swap_places():
@@ -94,6 +117,53 @@ def test_alice_and_carol_each_give_way_and_swap_places():
                 computer.answer("bob", follow=True)
     assert alice.accepts("bob-desktop") and not carol.accepts("bob-desktop")
     assert alice.questions() == carol.questions() == []
+    assert [d[:3] for d in alice.differences()] == [
+        ("carol-desktop", False, "bob-desktop")
+    ]
+    assert [d[:3] for d in carol.differences()] == [
+        ("alice-desktop", True, "bob-desktop")
+    ]
+
+
+def test_the_list_compares_who_is_included_not_what_was_said():
+    pcs = team(alice=["desktop"], carol=["laptop"], dave=["desktop"])
+    alice, _, dave = pcs.values()
+    alice.stop("carol")
+    dave.stop("carol-laptop")
+    tell(dave, alice)
+    assert alice.differences() == []  # different words, but both exclude it
+    dave.accept("carol-laptop")
+    tell(dave, alice)
+    reasons = (("accepts", "carol-laptop"),)
+    assert alice.differences() == [("dave-desktop", True, "carol-laptop", reasons)]
+
+
+def test_the_list_shows_a_newcomer_whom_alice_refused():
+    pcs = team(alice=["desktop"], bob=["desktop"])
+    alice, bob = pcs.values()
+    bob.vouch("frank-desktop", "frank")
+    tell(bob, alice)
+    alice.answer("frank-desktop", follow=False)
+    assert "frank-desktop" not in alice.owners
+    reasons = (("accepts", "frank-desktop"),)
+    assert alice.differences() == [("bob-desktop", True, "frank-desktop", reasons)]
+
+
+def test_a_thief_leaves_the_list_once_alice_stops_the_phone():
+    pcs = team(alice=["desktop"], bob=["desktop"], carol=["phone"])
+    alice, _, phone = pcs.values()
+    phone.stop("bob")
+    tell(phone, alice)
+    assert [d[0] for d in alice.differences()] == ["carol-phone"]
+    alice.stop("carol-phone")
+    assert alice.differences() == []
+
+
+def test_random_histories_hide_no_reported_difference():
+    count = run(200)
+    assert count["of those, never asked about"] > 0  # the list adds something
+    assert count[UNEXPLAINED] == 0
+    assert count["decisions that let in a computer nobody chose"] == 0
 
 
 # What E hides: something it drops or takes in without a word
@@ -165,10 +235,25 @@ def test_a_warning_that_arrives_before_the_link():
     pcs = team(alice=["desktop"], carol=["laptop", "phone"])
     alice, laptop, phone = pcs.values()
     phone.link("thief-laptop")
+    laptop.stop("thief-laptop")  # Carol sees it on the phone's screen
+    tell(laptop, alice)
+    # Alice's desktop doesn't know this computer, so it has nothing to ask yet.
+    assert news(alice) == [] and "thief-laptop" not in alice.owners
+    tell(phone, alice)
+    # It asks as soon as the link arrives, but has already accepted the laptop.
+    assert news(alice) == [("stops", "thief-laptop")]
+    assert alice.accepts("thief-laptop")
+
+
+def test_a_warning_that_arrives_with_the_link():
+    pcs = team(alice=["desktop"], carol=["laptop", "phone"])
+    alice, laptop, phone = pcs.values()
+    phone.link("thief-laptop")
     tell(phone, laptop)
     laptop.stop("thief-laptop")
     tell(laptop, alice)
     assert news(alice) == [("stops", "thief-laptop")]
+    assert alice.accepts("thief-laptop")
 
 
 def test_carols_tablet_survives_bobs_laptop():
