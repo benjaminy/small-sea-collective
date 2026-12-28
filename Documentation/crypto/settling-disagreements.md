@@ -200,9 +200,21 @@ A Hub refuses to read a removed teammate's storage, so once people follow the re
 We haven't worked out how his last word should travel.
 Bob could send it to one teammate, who passes it on, since anyone can check his signature.
 
+He can withdraw only while both versions are the latest entries in their histories.
+If Alice has since added a computer on top of hers, the spine refuses his withdrawal.
+
 **When politeness crosses.**
 Alice might withdraw for Bob's version while Bob withdraws for hers.
 Then both versions still stand, with the names swapped, and each person has to accept one and refuse the other.
+
+That works only if Alice's version also rejects the laptop.
+If it keeps the laptop's record, as we suggest in Story 1, it rejects nothing.
+The spine offers a choice only about a settlement that rejects something, so Alice can neither accept nor refuse either version.
+
+**Stuck without a withdrawal.**
+The same gap can catch Bob.
+If Alice removes him, keeps the laptop's record, and then adds a computer, Bob can't accept her version, refuse it, or withdraw his own.
+We have left these cases unfixed while we look for a simpler design.
 
 **Leftovers.**
 Choosing a version may not finish the job.
