@@ -194,5 +194,11 @@ Two questions need a human before we go on:
 - Is E still simple enough to be the baseline?
   Most of what grew is deciding whose word may raise a question.
 
-Then finish the comparison and run the stories through B and C together (step 3).
-Story 5 is the one to watch, because it's where E asks the most of people in ordinary use.
+**Step 3 is half done.**
+The stories have been through B and C together, and [the results](constitution-options.md#b-and-c-together-lists-that-replace-earlier-lists) favor keeping E and borrowing two ideas from the lists.
+What's left:
+
+1. Try both ideas in E: one answer that covers all of a person's computers, and agreeing with a change by pointing at it.
+   See whether E gets shorter.
+2. Fill in the comparison of all five options in all seven situations.
+   Options A and D need no new model unless an answer turns out to matter and we can't work it out.

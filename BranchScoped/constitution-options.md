@@ -1,7 +1,7 @@
 # Comparing the Constitution options
 
 This file holds steps 1 and 3 of [the plan](plan.md).
-So far it covers option E, where each computer keeps its own answer, in all ten of the plan's stories.
+So far it covers option E, where each computer keeps its own answer, and options B and C together, in all ten of the plan's stories.
 
 Each answer is marked:
 
@@ -568,8 +568,142 @@ Clearing the list takes 13 of them, and the rest goes to vouching, showing who d
 `questions()` now has three exceptions about whose word counts, and two of the mistakes we made this round were in rules of that kind.
 That is the part of E that is no longer simple.
 
+**A quiet note might be enough for Carol's old laptop.**
+We suggest showing its protest beside Alice's earlier decision, and never raising it as a new question.
+That way a real Carol leaves a trace, and a thief gets no way to interrupt.
+We haven't built it.
+
 **Still unknown.**
 
 - Bob refused Eve's removal of Dave long ago, so Frank starts with Dave accepted and isn't told that Eve disagrees. (reasoned)
 - Can Bob be fooled in practice?
   Everything here rests on him checking with Carol some other way, and the software can only ask him whether he did.
+
+## B and C together: lists that replace earlier lists
+
+Here the team is a list of people, and each person has a list of their own computers.
+Every version of a list is signed, says exactly who is on it, and names the versions it replaces.
+Each computer follows one version of each list, and tells the others which.
+
+### The rules we gave it
+
+1. A computer accepts another if it's on the list it follows for someone who is on the team list it follows.
+2. It follows a new version of a person's list without asking if one of that person's computers signed it, it adds computers and drops none, and it replaces nothing that this computer hasn't followed.
+3. Otherwise, if a computer it accepts follows a version that differs from its own, it asks its owner.
+   It doesn't ask about versions older than its own, or ones its owner has already answered.
+4. A computer follows a shorter list without asking if another computer of the same owner does.
+   This matches the rule we settled on for E.
+5. A person can sign a new version of any list, including someone else's.
+   It replaces every version their computer holds.
+
+There is no rule about replies.
+A computer that follows Alice's version says so, rather than signing a version of its own.
+
+The aim is to see whether these rules stay simpler than E's, which grew three exceptions about whose word may raise a question.
+
+### Predictions
+
+We wrote these before building the model.
+
+**Where it should do better than E**
+
+62. Stopping the thief takes one question, not two.
+    Carol's new list leaves out the phone and everything it linked, so there's no separate laptop to find.
+63. Recovering Carol takes one question per computer, because the new list drops the lost phone and adds its replacement at once.
+64. Dave gets unstuck.
+    Alice follows Carol's list, he accepts Alice, and that differs from his.
+65. If one computer signs two different versions at once, both show up as versions, so the difference can't be hidden.
+
+**Where it should do the same**
+
+66. Two people linking laptops offline need nobody.
+67. Removing Bob while he links a laptop needs only the question about Bob.
+68. Replacing a lost phone asks each teammate once.
+69. A mistaken removal that everyone follows takes 13 answers, as in E.
+70. Bob's new laptop is unaffected when Carol's list changes.
+71. Once Alice drops the phone, nothing it signs reaches her as a question. Bob can be asked without end until he drops it.
+
+**Where it should do worse**
+
+72. If two of Carol's own computers each link another while offline, the versions cross and every teammate is asked.
+    In E nobody is.
+73. If Alice invites Frank while Bob invites Grace, someone has to sign a third list, and everyone is asked again.
+74. Once Alice accepts Carol's replacement, the old laptop has no way to protest to her.
+    In E it could, until she stopped it separately.
+75. A thief with Alice's laptop can silence Carol's warning, as in E before we added an exception.
+
+**Size**
+
+76. The model comes in under 250 lines, against E's 365.
+
+### Two rules we corrected
+
+The first run showed that two of the rules above were wrong, so the results use these instead.
+
+- **Rule 2** said a computer asks if the new version replaces anything it hasn't followed.
+  Then missing one version in the middle raised a question about ordinary links.
+  Now it asks only if one of the versions in between dropped somebody.
+- **Rule 4** didn't apply if this computer had already followed a later version.
+  Then Alice's sleeping laptop didn't follow her desktop once it had accepted something from the phone.
+  Now it follows any shorter list that isn't older than its own, unless that list drops the computer itself.
+
+### Results
+
+Thirteen of the fifteen predictions held. (tested)
+71 was wrong in the bad direction, and 76 missed: the [model](../Experiments/simple_constitution/lists.py) is 263 lines.
+
+| | E: each computer's own answer | B and C: lists that replace lists |
+|---|---|---|
+| **Dropping the phone and the laptop it linked** | Two questions, or one and a review list | One question |
+| **Alice's sleeping laptop, after the phone linked another** | Drops the phone, and lists the other for review | Drops both |
+| **Recovering Carol, team of six** | At least 14 answers | 9 answers |
+| **Replacing a lost phone, team of six** | 5 answers | 5 answers |
+| **A mistaken removal that everyone followed** | 13 answers | 13 answers |
+| **A real split, two against two with one between** | 8 answers | 4 answers |
+| **One computer signs two different things** | Keeps the first it hears and says nothing | Shows both |
+| **Two of Carol's computers each link another** | No questions | Every computer in the team asks, unless Carol signs a third list first |
+| **Alice says no to dropping the phone, then Carol links more** | No more questions | A question for every later change |
+| **The phone keeps linking while Bob is undecided** | Alice isn't asked | Alice is asked each time |
+| **Carol's phone and laptop drop each other, and her tablet hears one first** | Follows the first, asks about the second | Follows the first and says nothing |
+| **Carol's old laptop protests after Alice accepts its replacement** | Alice is asked, until she stops the old laptop | Alice isn't asked |
+
+**Naming the whole list helps people.**
+"Carol's computers are now just this laptop" settles the phone and everything it linked in one answer.
+In E, Alice had to go and find the thief's laptop, and we built the review list to help her.
+
+**It hurts when changes cross.**
+Two links in E are separate facts, and both can be true.
+Two lists can't both be followed, so people get asked about links that never conflicted.
+It hurts for the same reason when Alice disagrees with Carol about one computer:
+every later list includes the part Alice refused.
+
+**Alice can be asked without end about a phone she dropped.**
+Bob hasn't answered yet, so his computer goes on following the phone's routine additions.
+Each one gives Bob a new list, which Alice's computer sees as Bob's opinion, though Bob did nothing.
+This is the spine's reopening problem again, in a milder form: she is asked, but nothing changes unless she says yes.
+
+**The simpler rule wasn't enough.**
+We hoped that "ask when someone I accept follows a different list" would replace E's rules about whose word counts.
+It does free Dave without any special rule.
+But three cases still need exceptions like the ones E has:
+
+- Bob's computer following something isn't the same as Bob choosing it.
+- A list followed only because another of the owner's computers did shouldn't hide what the dropped computer says.
+- Carol's own word about her computers should be heard, even in reply to Bob.
+
+So the hard part seems to belong to the problem, not to E.
+Any design in which people decide separately has to choose whose word is worth interrupting someone for.
+E took several rounds to find its exceptions, and this model has had one, so 263 lines against 365 isn't a fair comparison.
+
+### What this suggests
+
+**Keep E as the baseline, and borrow two things from the lists.** (reasoned)
+
+- **Ask about the whole list.**
+  When Alice drops Carol's phone, show her all of Carol's computers and who linked each one, and let one answer cover them.
+  Underneath, it can still record a separate answer for each computer, so links don't cross.
+- **Point at a change instead of signing a new one.**
+  In the lists model, agreeing with Alice means following her version, so nobody has to work out what a reply answers.
+  E's rules about replies might get shorter this way.
+
+We haven't tried either in E.
