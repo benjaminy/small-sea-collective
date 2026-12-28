@@ -151,12 +151,14 @@ Add what we learn to the [prior-art note](../Documentation/history-access-prior-
 | [End-to-End Encrypted Cloud Storage in the Wild](https://eprint.iacr.org/2024/1616) (Hofmann and Truong, 2024) | They broke four of the five products they studied. Which of those attacks would work on us? |
 | [A Formal Treatment of End-to-End Encrypted Cloud Storage](https://eprint.iacr.org/2024/989) (Backendal and others, 2024) | How do specialists state what such a system should guarantee, and can we say our version in plain words? |
 
-**Mostly done.**
-[The notes](../Documentation/history-access-prior-art.md#a-closer-reading-for-264) cover the first five.
-For BeeKEM they rely on the authors' notebook, because we couldn't download the paper.
-The last source is still unread for the same reason.
+**Done.**
+[The notes](../Documentation/history-access-prior-art.md#a-closer-reading-for-264) cover all six, including our own promises in plain words.
 
 ### 3. Run the same story through B and E
+
+**Done.**
+[The results](../Experiments/keys_for_kept_work/README.md) favor B, in a simpler form that we hadn't listed.
+A newcomer gets the list of a computer's old keys, so nothing has to be locked inside anything else.
 
 Step 1 showed that today's design nearly works for this story, so we'll compare it with only the two strongest replacements.
 Add C or D if the reading gives us a reason.
@@ -193,7 +195,7 @@ At least try to:
 - offer an old copy as the newest ([issue 265](https://github.com/benjaminy/small-sea-collective/issues/265));
 - have a teammate pass off a key or an old file as someone else's;
 - offer an upload that lost the race as the winner;
-- in B, lock a false old key inside a real new one.
+- in B, lock a false old key inside a real new one, or put one in the list.
 
 Some of these will work today.
 Record them without fixing them here.
@@ -244,3 +246,4 @@ Neither holds up step 1.
 2. **May a newcomer decrypt a losing upload even when the history we offer leaves out its commit?**
    It was meant for the team, but its author may have reworded it since.
    If we include that commit as a merge parent, sharing full Git history already shares the wording.
+   **Answered December 28, 2026: yes, that's fine.**

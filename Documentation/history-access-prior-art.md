@@ -231,7 +231,16 @@ BeeKEM exists so that groups of thousands can change keys cheaply.
 Keyhive says that an earlier design, whose cost grows with the number of members, aimed at about 100.
 Our teams are far smaller, so we don't need the tree.
 
-I read the lab notebook and not [the paper](https://eprint.iacr.org/2026/1434).
+[The paper](https://eprint.iacr.org/2026/1434) adds two useful points.
+
+- **Keeping old keys is the price of working apart.**
+  If Alice throws away her old key while Bob is offline, she can't open what he encrypted to that key in the meantime.
+  Keeping it means that whoever breaks into her computer can open that work too.
+  The authors suspect that no design without a server escapes this trade.
+- **After a removal, the group has no key until someone makes one.**
+  In B, each computer makes its own new key and waits for nobody.
+
+I read the design and its security goals, not the proofs.
 
 ### Encrypted storage in the wild: which attacks would work on us?
 
@@ -267,14 +276,39 @@ The computer that owns the keys must sign each locked key, and the signature mus
 The authors' general lesson is that sound parts fail when they are combined badly.
 They advise against designing your own protocol, and also say that no standard one exists for encrypted storage.
 
-### Not read yet
+### A Formal Treatment: how do specialists state what storage should guarantee?
 
-We couldn't download [A Formal Treatment of End-to-End Encrypted Cloud Storage](https://eprint.iacr.org/2024/989) automatically.
-Its question is still open: how do specialists state what such a system should guarantee?
+[Backendal and others](https://eprint.iacr.org/2024/989) assume that the provider is an attacker who can answer each request however it likes.
+They ask for two things.
+
+- **Secrecy:** the provider can't tell which of two files, both chosen by itself, someone uploaded.
+  This holds unless the file was shared with someone whose account the attacker controls.
+- **Honest contents:** if you fetch a file that only honest people could change, you get something that one of them really uploaded there.
+
+**They leave out old copies on purpose.**
+A provider that returns last week's file has not broken their rules.
+They say that nobody can prevent this for a new device without extra help, such as devices talking to each other.
+They knew of no product in use that tries.
+
+They also leave out taking away someone's access, and theft of one of a person's several devices.
+Those two are the center of our problem, so their proofs wouldn't cover us even if we copied their design.
+
+**Our version in plain words:**
+
+1. A storage provider can't read our work.
+   It can see sizes, times and some names.
+2. If your computer shows you Alice's work, one of Alice's computers signed it.
+3. Your computer may be shown an old copy, and we don't yet promise to notice.
+4. When your computer stops accepting someone, they can't open what it uploads next.
+   They may still see your new work through a teammate whose computer hasn't heard.
+5. A stolen computer exposes everything it could read.
+
+I read the goals, limits and conclusions, not the proofs.
 
 ### What this changes for #264
 
 - **B still stands**, with three rules: make each key at random, never use one key for two jobs, and sign every locked key.
+  [The model](../Experiments/keys_for_kept_work/README.md) later showed that we can drop the locks, and the third rule with them.
 - **Nothing here gives us a reason to add designs C or D, or MLS.**
   Their machinery serves large groups, or sharing one piece at a time.
 - **B lets a newcomer decrypt losing uploads**, as Keybase's design would.
@@ -307,3 +341,5 @@ Read 2026-12-28, for the closer reading.
 - p2panda, [Local-First group- and message encryption](https://p2panda.org/2025/02/24/group-encryption.html), and the crate's README, documentation and `group_secret.rs`
 - Keyhive notebook, entries [01](https://www.inkandswitch.com/keyhive/notebook/01/), [02](https://www.inkandswitch.com/keyhive/notebook/02/) and [06](https://www.inkandswitch.com/keyhive/notebook/06/)
 - Hofmann and Truong, [End-to-End Encrypted Cloud Storage in the Wild](https://brokencloudstorage.info/paper.pdf), CCS 2024
+- Backendal, Davis, Günther, Haller and Paterson, [A Formal Treatment of End-to-End Encrypted Cloud Storage](https://eprint.iacr.org/2024/989), full version, sections 1 to 4 in part, 6.5 and 7
+- Yen, Fábrega and others, [BeeKEM](https://eprint.iacr.org/2026/1434), sections 1 to 5
