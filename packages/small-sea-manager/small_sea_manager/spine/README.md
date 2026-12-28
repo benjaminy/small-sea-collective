@@ -156,7 +156,7 @@ A reader can check these facts without knowing which heads the signer had seen.
      If the heads' events merge, the view builds the join, the acting state is the join's, and the Manager may publish only that join (**split awaiting join**).
      A join head counts as its tips, so a late child of a joined event leads to a larger join.
      The same holds if something was already built on the first join: the larger join covers it too.
-     Over `policy.merge`'s six-event limit, the split is **too many to check automatically**; otherwise, including when a branch holds a reconciliation, it is a **conflict**.
+     Over `policy.merge`'s limit (section 5), the split is **too many to check automatically**; otherwise, including when a branch holds a reconciliation, it is a **conflict**.
      In both, the acting state is the base state, and the Manager may publish only a reconciliation.
 
 Competing reconciliations block publication until the device learns of a valid withdrawal or the owner rules out a branch.
@@ -177,7 +177,11 @@ An event is checked against the state at its parent; its signer must be a device
   The retired key can still verify earlier events.
   See the [concurrent retirement experiment](../../../../Documentation/crypto/constitution.md#retiring-a-phone-while-it-adds-a-tablet).
 - `remove_member` is valid iff the target is a member other than the actor; it deletes the member and the member's devices.
-- Branch events merge iff every ancestry-respecting order of them succeeds and all orders reach equal tables; more than 6 events are too many to check.
+- Branch events merge iff every ancestry-respecting order of them succeeds and all orders reach equal tables.
+  Orders that have applied the same events and reached the same tables continue alike, so `policy.merge` checks each such combination once.
+  More than 1,024 combinations are too many to check.
+  That allows ten independent events, or two branches of 31 events each.
+  Every device must use the same limit and count the same way, or one could accept a join that another refuses.
 - A reconciliation is authorized iff its signer is a device at its base (at the anchor, for an anchored one).
 
 ## 6. Decisions and their caveats

@@ -69,7 +69,8 @@ def compute_view(encoded_objects, genesis_bytes: bytes, followed=None, refused=(
     heads:             sorted head IDs
     classification:    "followed", "conflict", "split awaiting join",
                        "too many to check automatically" (the events may not
-                       interact, but there are more than policy.merge checks), or
+                       interact, but policy.merge would have to check too
+                       many combinations of them), or
                        "owner must choose" (see contested)
     base:              nearest common ancestor of the heads, or None with one head
     acting_state:      state tables the device acts on: the head's; the join's while

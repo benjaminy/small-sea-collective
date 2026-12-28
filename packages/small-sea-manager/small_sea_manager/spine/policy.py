@@ -91,46 +91,53 @@ def apply_ordinary(state: dict, signer: str, payload: dict) -> tuple[dict | None
     return None, "unknown operation"
 
 
-TOO_MANY = "more than six events"
+MERGE_LIMIT = 1024  # ten independent events, or two branches of 31
+TOO_MANY = "too many combinations to check"
 
 
 def merge(base_state: dict, events: list[dict], joined=None) -> tuple[dict | None, str | None]:
     """Return the state after the branch events together, or (None, reason).
 
     The events merge when every order allowed by their parent links applies
-    cleanly and all orders reach equal tables. More than six events are refused.
+    cleanly and all orders reach equal tables.
     joined maps the ID of each join among the branches to the events it covers;
     an event built on a join comes after all of them.
+
+    Orders that have applied the same events and reached the same state continue
+    alike, so each such combination is checked once. More than MERGE_LIMIT
+    combinations are refused. Every device must count them alike, or one could
+    accept a join that another refuses.
     Any replacement rule must stay pure, agree with replaying the events in every
     such order, and not depend on how the events are grouped into branches.
     """
-    if len(events) > 6:
-        return None, TOO_MANY
-    by_id = {event["id"]: event for event in events}
     joined = joined or {}
-    final_state = None
-    found_order = False
+    bit = {event["id"]: 1 << i for i, event in enumerate(events)}
+    needs = []  # for each event, the bits of the events that must come before it
+    for event in events:
+        parent = event["body"]["parents"][0]
+        needs.append(sum(bit.get(e, 0) for e in {parent, *joined.get(parent, ())}))
 
-    def visit(state, remaining):
-        nonlocal final_state, found_order
-        if not remaining:
-            found_order = True
-            if final_state is None:
-                final_state = state
-            return state == final_state
-        for event_id in remaining:
-            event = by_id[event_id]
-            parent = event["body"]["parents"][0]
-            if parent in remaining or not remaining.isdisjoint(joined.get(parent, ())):
-                continue
-            next_state, reason = apply_ordinary(
-                state, event["body"]["author"], event["body"]["payload"]
-            )
-            if reason or not visit(next_state, remaining - {event_id}):
-                return False
-        return True
-
-    if not (visit(base_state, set(by_id)) and found_order):
+    checked = 1
+    level = {0: [base_state]}  # bits of the events applied so far -> the states they can lead to
+    for _step in events:
+        following = {}
+        for applied, states in level.items():
+            for i, event in enumerate(events):
+                if applied >> i & 1 or needs[i] & ~applied:
+                    continue
+                reached = following.setdefault(applied | 1 << i, [])
+                for state in states:
+                    state, reason = apply_ordinary(
+                        state, event["body"]["author"], event["body"]["payload"])
+                    if reason:
+                        return None, "some order fails or the orders disagree"
+                    if state not in reached:
+                        reached.append(state)
+                        checked += 1
+                        if checked > MERGE_LIMIT:
+                            return None, TOO_MANY
+        level = following
+    final_states = [state for states in level.values() for state in states]
+    if len(final_states) != 1:
         return None, "some order fails or the orders disagree"
-    return final_state, None
-
+    return final_states[0], None

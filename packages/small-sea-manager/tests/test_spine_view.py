@@ -9,7 +9,7 @@ Expected values are literals; object IDs are translated to these story names.
 
 import pytest
 
-from small_sea_manager.spine import encoding, history, reconcile, view
+from small_sea_manager.spine import encoding, history, policy, reconcile, view
 
 TIME = 1_760_000_000  # the author's claimed time; no check reads it
 
@@ -181,7 +181,8 @@ def test_compatible_additions_split_awaiting_join(w):
         "may_publish": ["join"], "conflicting_heads": [], "contested": []}
 
 
-def test_seven_concurrent_additions_are_too_many_to_check(w):
+def test_too_many_combinations_to_check(w, monkeypatch):
+    monkeypatch.setattr(policy, "MERGE_LIMIT", 2**7 - 1)
     adds = [("a", "alice", "a2"), ("a", "alice", "a3"), ("b", "bob", "b2"), ("b", "bob", "b3"),
             ("b", "bob", "b4"), ("c", "carol", "c3"), ("c", "carol", "c4")]
     events = [w.event(f"+{name}", seed, w.id("P"), add(member, name)) for seed, member, name in adds]

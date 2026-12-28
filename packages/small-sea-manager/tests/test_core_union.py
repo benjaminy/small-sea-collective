@@ -431,14 +431,14 @@ def test_union_joins_two_approvals_of_the_same_device(playground_dir):
 
 
 @pytest.mark.parametrize("why, expected", [
-    ("different_labels", "conflict"), ("seven", "too many to check automatically")])
+    ("different_labels", "conflict"), ("eleven", "too many to check automatically")])
 def test_union_leaves_changes_it_cannot_join_for_a_person(playground_dir, why, expected):
     link, integrate, held, sync = _spine_change(playground_dir)
     if why == "different_labels":
         device = spine.public_key(Ed25519PrivateKey.generate().private_bytes_raw())
         rows = [_spine_row(link(device=device, label=label)) for label in ("", "laptop")]
     else:
-        rows = [_spine_row(link()) for _ in range(7)]
+        rows = [_spine_row(link()) for _ in range(11)]
     assert integrate(*rows)["outcome"] == "integrated"
     assert set(rows) <= held()
     assert not [kind for _id, kind, _raw in held() if kind == "join"]

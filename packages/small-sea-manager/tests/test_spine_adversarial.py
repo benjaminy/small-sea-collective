@@ -436,7 +436,6 @@ def six_event_split(w):
 
 
 def test_six_event_split_view_is_quick_and_awaits_join(w):
-    # README s5: six branch events are the compatibility limit and still supported
     a_chain, c_chain = six_event_split(w)
     start = time.perf_counter()
     v = w.view(*a_chain, *c_chain)

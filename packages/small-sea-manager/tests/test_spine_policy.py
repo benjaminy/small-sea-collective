@@ -1,5 +1,8 @@
 """Micro tests for the fixed spine-demo-1 policy on hand-built states."""
 
+import itertools
+import random
+
 import pytest
 
 from small_sea_manager.spine import encoding, policy
@@ -142,11 +145,75 @@ def test_merge_respects_parent_links(state):
     assert policy.merge(state, events)[1] is None
 
 
-def test_merge_limit_is_more_than_six(state):
-    events = [
-        event(str(i), BASE, "a", add("alice", encoding.public_key(bytes([i + 20]) * 32)))
-        for i in range(1, 8)
-    ]
-    assert policy.merge(state, events[:6])[1] is None
-    assert policy.merge(state, events) == (None, "more than six events")
+def additions(count, parent=BASE, first=20):
+    """Events that each add a device, all with the same parent."""
+    return [event(f"{first + i}", parent, "a", add("alice", encoding.public_key(bytes([first + i]) * 32)))
+            for i in range(count)]
 
+
+def test_merge_checks_up_to_ten_independent_events(state):
+    events = additions(11)
+    assert len(policy.merge(state, events[:10])[0]["devices"]) == 14
+    assert policy.merge(state, events) == (None, policy.TOO_MANY)
+
+
+def test_merge_takes_in_a_long_branch_made_while_a_device_was_offline(state):
+    branch = additions(100)
+    for earlier, later in zip(branch, branch[1:]):
+        later["body"]["parents"] = [earlier["id"]]
+    merged, reason = policy.merge(state, [*branch, *additions(1, first=150)])
+    assert reason is None
+    assert len(merged["devices"]) == 105
+
+
+def _try_every_order(base, events, joined):
+    """What merge must agree with: replay the events in full in every allowed order."""
+    ids = {e["id"] for e in events}
+    before = {e["id"]: ids & {e["body"]["parents"][0], *joined.get(e["body"]["parents"][0], ())} for e in events}
+    results = []
+    for order in itertools.permutations(events):
+        done, state = set(), base
+        for e in order:
+            if not before[e["id"]] <= done:
+                break
+            state, reason = policy.apply_ordinary(state, e["body"]["author"], e["body"]["payload"])
+            if reason:
+                return None
+            done.add(e["id"])
+        else:
+            if state not in results:
+                results.append(state)
+    return results[0] if len(results) == 1 else None
+
+
+def test_merge_agrees_with_trying_every_order_on_random_events(state):
+    """Every event is valid on its own branch; some build on a join of earlier events."""
+    outcomes = {(merges, join): 0 for merges in (True, False) for join in (True, False)}
+    for seed in range(400):
+        rng = random.Random(seed)
+        branches, events, joined = [(BASE, state)], [], {}
+        while len(events) < 5:
+            parent, there = rng.choice(branches)
+            signer = rng.choice(sorted(there["devices"]))
+            member = there["devices"][signer]["member_id"]
+            payload = rng.choice([
+                add(member, rng.choice([A2, A3, B3, C2])),
+                add(member, rng.choice([A2, A3, B3, C2])),
+                add(member, rng.choice([A2, A3, B3, C2]), "tablet"),
+                {"op": "retire_device", "device_key": rng.choice(sorted(there["devices"]))},
+                {"op": "remove_member", "member_id": rng.choice(["alice", "bob", "carol"])},
+            ])
+            after, reason = policy.apply_ordinary(there, signer, payload)
+            if reason:
+                continue
+            events.append(event(f"e{len(events)}", parent, signer, payload))
+            branches.append((events[-1]["id"], after))
+            together = _try_every_order(state, events, joined) if len(events) in (2, 3) else None
+            if together:
+                joined[f"j{len(events)}"] = [e["id"] for e in events]
+                branches.append((f"j{len(events)}", together))
+        expected = _try_every_order(state, events, joined)
+        assert policy.merge(state, events, joined)[0] == expected, seed
+        on_join = any(e["body"]["parents"][0] in joined for e in events)
+        outcomes[expected is not None, on_join] += 1
+    assert min(outcomes.values()) >= 20, outcomes

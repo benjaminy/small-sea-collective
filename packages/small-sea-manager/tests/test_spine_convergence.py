@@ -33,7 +33,7 @@ def _run(seed):
         return bootstrap.merge_objects(conns[target], origin, rows(source))
 
     approvals = []  # (member, device key)
-    wanted = rng.randint(2, 6)
+    wanted = rng.randint(2, 12)
     while len(approvals) < wanted or rng.random() < 0.5:
         if len(approvals) < wanted and rng.random() < 0.5:
             i = rng.randrange(len(MEMBERS))
