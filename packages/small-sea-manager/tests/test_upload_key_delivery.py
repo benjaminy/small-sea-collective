@@ -407,7 +407,7 @@ def test_a_computer_without_a_published_prekey_waits_for_a_later_delivery(team):
     assert laptop.id in phone.prepare()
 
 
-def test_a_removed_person_gets_nothing_more_and_is_not_believed(team):
+def test_a_removed_person_gets_nothing_more_but_the_keys_they_left_still_count(team):
     alice, bob = team
     before, from_bob = alice.key(), bob.prepare()[alice.id]
     keys.mark_delivered(*alice.me, alice.prepare()[bob.id])
@@ -415,8 +415,12 @@ def test_a_removed_person_gets_nothing_more_and_is_not_believed(team):
     after = alice.key()
     assert after != before and alice.key() == after  # one new key, not one each time
     assert bob.id not in alice.prepare()
-    refuses(alice, from_bob, bob, "expected current teammate")
-    refuses(alice, from_bob, bob, "expected current teammate|not a device", accept_introduction=True)
+    assert alice.receive(from_bob, bob)
+    assert alice.holds(bob.key())
+    with alice.db() as conn:  # still his, so not hers to pass on
+        assert bob.key().label not in {
+            k.label for k in upload_keys.keys_to_pass_on(conn, alice.team_id, None, {})}
+    assert alice.key() == after
 
 
 def test_a_late_laptop_keeps_back_the_phones_new_key(team):
@@ -444,7 +448,7 @@ def test_a_delivery_that_was_changed_or_misdirected_is_refused(team):
     alice, bob = team
     delivery = alice.prepare()[bob.id]
     refuses(alice, delivery, alice, "another purpose, team or computer")
-    refuses(bob, delivery, bob, "expected current teammate")
+    refuses(bob, delivery, bob, "not a computer of the expected")
     # Bob would otherwise take Alice's key for his own, and pass it on.
     refuses(bob, delivery, bob, "not a computer of the expected", accept_introduction=True)
     refuses(bob, b"not json", alice, "Not a readable")

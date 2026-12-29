@@ -1747,18 +1747,19 @@ The device deletes expired keys whenever it receives a delivery, prepares one, o
 The cost is weaker forward secrecy: a delivery can be decrypted by whoever later obtains both the recipient's X3DH identity private key and the signed prekey it used, until the device deletes that signed prekey.
 A device compromise exposes both, so the deletion still matters.
 A replayed delivery adds nothing, because the receiver already holds its keys.
-The receiver accepts keys only from a device of a current team member.
+The receiver accepts keys only from a device that its adopted anchor traces to the expected teammate, and to no other.
+That teammate may have been removed since: a device that was offline may collect the delivery only then, and needs its keys to open their old work.
+Those keys open uploads and do nothing else, so accepting them accepts none of that teammate's work.
 The sender chooses recipients from that same anchored view, so a device outside it receives no delivery even if its membership and a valid bundle reached the sender's Core.
 Without an adopted anchor, the sender sends its keys to no one.
-Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a delivery that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
 A key that lists someone's removal never goes to them, even while the removal is disputed, but everyone else may have it.
 If the sender hasn't heard of a removal that a key lists, it sends that key to no one yet.
 The sender delivers again when its list of keys grows or the recipient publishes a new prekey, so a delivery that expires uncollected is replaced once either happens.
 
 Inside its encryption, each delivery carries every Constitution event the sender holds, so it can introduce a device its recipient has not yet learned of, such as one linked while the recipient was offline.
 The receiver uses those events only when called with `accept_introduction`, which only the Manager passes; the Hub does not write Constitution events.
-It then checks and projects them as Core integration would, and accepts the delivery only if, in the authority view rooted at the receiver's adopted anchor with removals applied, the sender is a device of the expected teammate and of no other.
-Every receive applies that same check, introduction or not.
+If it can't already trace the sender, it checks and projects them as Core integration would, and accepts the delivery only if, in the authority view rooted at the receiver's adopted anchor with removals applied, the sender is a device of the expected teammate and of no other.
+So a removed teammate cannot introduce another device.
 Otherwise it stores none of the events, so an introduction cannot undo a removal the receiver already holds.
 When the events are new, the receiver commits them to its Core; if that Git commit fails, the next receive with `accept_introduction` records the uncommitted `core.db` first.
 `fetch_teammate_core` uses this when a read fails with `upload_key_unavailable` or `device_ownership_unavailable`.

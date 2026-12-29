@@ -5,9 +5,11 @@ may pass on to it: its own, and those of the same person's other computers. So a
 later delivery can safely replace one that hasn't been collected. The sender
 makes a new one when that list changes or the recipient publishes a new prekey.
 
-The recipient checks that a current computer of the expected teammate signed
-the delivery. It doesn't check who made each key, because holding a key never
-says who wrote something (see cuttlefish/uploads.py).
+The recipient checks that a computer of the expected teammate signed the
+delivery, even if that person has since been removed: a computer that was asleep
+may find it only then, and needs it to open their old work. It doesn't check who
+made each key, because holding a key never says who wrote something (see
+cuttlefish/uploads.py).
 """
 
 import hashlib
@@ -254,8 +256,8 @@ def receive_delivery(
 ) -> bool:
     """Keep the keys in a delivery. Return False if we have already taken in the same list.
 
-    The sender must be a current computer of `expected_teammate_id` and of no
-    other teammate. With `accept_introduction`, a computer that we haven't heard
+    The sender must be a computer of `expected_teammate_id`, who may have been
+    removed since, and of no other teammate. With `accept_introduction`, a computer that we haven't heard
     of is accepted if the Constitution events in the delivery show that it is
     theirs, and those events are stored in Core. Only the Manager passes it,
     since the Hub doesn't write Constitution events.
@@ -275,10 +277,9 @@ def receive_delivery(
     if len(sender) != 32 or not p._verify_signature(sender, p._json_bytes(body), signature):
         raise DeliveryRefused("The signature on this delivery does not verify")
 
-    computers, _removals, _heard = _view(root_dir, participant_hex, team_name, team_id)
-    owners = {teammate for teammate, keys in computers.items() if sender in keys}
+    owners = p.get_uploader_owners(root_dir, participant_hex, team_name, sender)
     if owners != {expected_teammate_id} and (owners or not accept_introduction):
-        raise DeliveryRefused("The sender is not a computer of the expected current teammate")
+        raise DeliveryRefused("The sender is not a computer of the expected teammate")
     sender_id = p.key_id_from_public(sender)
     with closing(_local_db(root_dir, participant_hex)) as conn:
         if owners and conn.execute(

@@ -324,14 +324,44 @@ The last commit deletes the chain, the record of where each reader starts, the "
 - **A removal arrives during an upload.**
   Whichever happens first, the next upload uses the new key.
 
-**All of these now have tests, and all but one passed.**
+**All of these now have tests, and they pass.**
 The removal cases are [a second story](../Experiments/lost_writer/README.md#what-happens-when-alice-removes-bob) with whole computers.
 
-**The one that failed: "Alice's computer can open his old uploads" isn't true of every computer.**
-Her laptop first heard of Bob after he had been removed, so it never got his keys.
-Her phone has them, but passes on only Alice's own keys.
-Linking already gives a new computer everything, teammates' keys included.
-Later deliveries between Alice's own computers could do the same, still marked as not hers to pass on.
+**One failed at first: Alice's laptop couldn't open Bob's old uploads.**
+It first heard of Bob after he had been removed.
+He had left his keys for it, but it refused anything from a removed person.
+Now it takes keys from any computer that was ever his.
+It still asks Alice before accepting work of his that it hasn't seen.
+
+#### Should Alice's computers also share teammates' keys with each other?
+
+**Not yet, because few cases are left that need it.**
+A teammate already leaves their keys for each of Alice's computers, and linking gives a new computer every key that the old one holds.
+Two cases remain, and both need the teammate to be gone too:
+
+- Bob never heard of the laptop, so he left nothing for it.
+- The laptop replaced its prekey and deleted the old one before it collected what Bob had left.
+
+If Bob's storage is gone, his delivery is gone, but so are the uploads that it would open.
+
+These are the choices if one of those cases turns out to matter.
+The last column is what I expect, not something we tested.
+
+| Choice | Who does something like it | Works if the phone is lost before the laptop asks? |
+|---|---|---|
+| **Send them automatically.** The phone gives the laptop every key it holds, marked as not Alice's to pass on. | [Apple's keychain](https://support.apple.com/en-ie/guide/security-pdf/sec0a319b35f/1/web/1) syncs chosen secrets among a person's devices, through Apple's servers | Yes, if they were already sent |
+| **Ask for one.** The laptop asks Alice's other computers for the key that it lacks. | [Matrix](https://spec.matrix.org/latest/client-server-api/#key-requests), which warns that key sharing "can be a big attack vector" and limits it to one user's verified devices | No, unless another computer has it |
+| **Keep a backup.** Alice's computers store the keys, encrypted, where any of them can get them. | [Matrix](https://spec.matrix.org/latest/client-server-api/#server-side-key-backups), where a device needs the backup's own key to read it | Yes, if they were already stored |
+
+[Signal](https://signal.org/blog/a-synchronized-start-for-linked-devices/) sends a new device its history once, when it is linked, much as our linking does.
+
+**I'd start with the first.**
+It needs no new messages, and it survives a lost phone.
+It adds little for a thief: a computer linked later gets the same keys anyway, and [we accept](../Documentation/crypto/keys-for-kept-work.md#what-it-doesnt-promise) that a thief can open what the stolen computer could read.
+
+A backup answers a bigger question that this branch doesn't ask: what Alice can recover if she loses all her computers at once.
+
+Whether her computers should share her decisions about Bob's work is [a separate question](../Documentation/removed-teammate-work.md#questions-this-leaves-open).
 
 ### 6. Stop uploading everything again when someone joins
 

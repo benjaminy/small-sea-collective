@@ -76,7 +76,11 @@ Carol, who was there all along, could read everything before and after, includin
 
 ## What happens when Alice removes Bob?
 
-**Nothing uploaded by a computer that has heard about it opens for Bob, and a computer that hasn't heard goes on sharing with him.**
+**Once a computer has heard, Bob can't open anything that it encrypts from then on.**
+A computer that hasn't heard goes on sharing with him.
+An upload that was already encrypted when the news arrived can still finish, and he can open it.
+[A micro test](../../packages/small-sea-hub/tests/test_publication_routes.py) shows that last case.
+
 A [second story](test_removal.py) ran on December 29, 2026, with the same kind of setup.
 Alice's laptop is asleep while her phone invites Bob and then removes him.
 I wrote down what I expected before each run.
@@ -89,16 +93,18 @@ I wrote down what I expected before each run.
 | Carol uploads before she hears, and again after | Bob opens the first and not the second |
 | Bob keeps working after his removal | the phone can open his new upload, but asks Alice before taking anything in |
 | The phone looks again at what Bob did while on the team | still accepted, without asking |
+| The laptop, which heard of Bob only after he was gone, looks in his storage | it can open what he uploaded before and after his removal, but asks Alice about both |
 
 This story can't show whether a computer that knows Bob, but hasn't heard that he is out, would pass him a new key.
 [A micro test](../../packages/small-sea-manager/tests/test_upload_key_delivery.py) shows that it doesn't.
 
 **Three things I hadn't expected:**
 
-- **Alice's laptop can't open anything in Bob's own storage, and her phone can.**
-  The laptop first heard of Bob after he was gone, so it never collected his keys.
-  The phone doesn't pass on a teammate's keys, even to the laptop.
-  The laptop still gets any of Bob's work that the phone took in and uploaded.
+- **At first, Alice's laptop couldn't open anything in Bob's own storage, though her phone could.**
+  Before he was removed, Bob had left his keys there for the laptop.
+  By the time it looked, it knew that he was out, so it refused them.
+  Now it takes them: the delivery only has to come from a computer that was his.
+  To see the old result, run this story at `ca4de95`.
 - **The laptop couldn't finish a push until it had heard who Bob was.**
   He had added a folder to the list that all of Alice's computers share, and the laptop couldn't tell whose signature that was.
   The folder that it was pushing had already gone up.

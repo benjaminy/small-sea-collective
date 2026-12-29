@@ -37,7 +37,7 @@ def knows(computer, other):
 
 def refused_without_a_trace(bob, laptop, delivery, owner, **options):
     head = git(bob, "rev-parse", "HEAD")
-    with pytest.raises(ValueError, match="not a (computer|device) of the expected current teammate"):
+    with pytest.raises(ValueError, match="not a (computer|device) of the expected (current )?teammate"):
         bob.receive(delivery, owner, **options)
     assert not bob.holds(laptop.key())
     assert not knows(bob, laptop)

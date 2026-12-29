@@ -181,6 +181,9 @@ def test_alice_removes_bob(tmp_path, monkeypatch, minio_server_gen):
 
     # 6. Bob goes on working. His uploads can be read, and nothing new in them is accepted without asking.
     see("the phone opens Bob's old upload", can_open(phone, bob_id, HARVEST), "yes")
+    # The laptop first heard of Bob after he was gone, but he had left his keys for it.
+    alices_exchange(laptop, phone)
+    see("the laptop opens Bob's old upload", can_open(laptop, bob_id, HARVEST), "yes")
     late = bob.edit(HARVEST, "harvest: Bob, after his removal\n")
     bob.push(HARVEST)
     see("the phone opens Bob's late upload", can_open(phone, bob_id, HARVEST), "yes")
@@ -189,10 +192,9 @@ def test_alice_removes_bob(tmp_path, monkeypatch, minio_server_gen):
     see("the phone asks about Bob's late edit", verdict(phone, HARVEST, late), ("needs_decision", bob_id))
     see("the phone still accepts his early one", verdict(phone, HARVEST, early), ("authorized", bob_id))
     see("the phone's copy", (phone.folders[HARVEST] / "beds.txt").read_text(), "harvest: Bob, while on the team\n")
-    # A gap: the laptop heard of Bob only after he was gone, so it never collected his keys,
-    # and the phone, which has them, doesn't pass on a teammate's.
-    alices_exchange(laptop, phone)
-    see("the laptop opens Bob's old folder", can_open(laptop, bob_id, HARVEST), "Missing upload key")
+    see("the laptop opens Bob's late upload", can_open(laptop, bob_id, HARVEST), "yes")
+    asked = asks_about(lambda: laptop.files(sync.fetch_via_hub, HARVEST, bob_id))
+    see("the laptop asks about both of his edits", {early, late} <= {c["commit"] for c in asked}, True)
 
     print(json.dumps(got, indent=1, default=str))
     assert {k: v for k, v in got.items() if not matches(v, expected[k])} == {}
