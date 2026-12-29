@@ -320,7 +320,6 @@ def test_create_team(playground_dir):
         issuer_public_key=team_device_key[0],
         team_id=bytes.fromhex(team_id_hex),
         issuer_teammate_id=bytes.fromhex(teammate_id_hex),
-        admitted_teammate_id=bytes.fromhex(teammate_id_hex),
         subject_public_key=team_device_key[0],
     )
 

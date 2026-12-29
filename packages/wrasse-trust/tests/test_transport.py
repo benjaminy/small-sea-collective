@@ -8,7 +8,7 @@ from wrasse_trust.identity import (
     issue_membership_cert,
     trusted_device_keys_for_teammate,
 )
-from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
+from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public, teammate_id_for
 from wrasse_trust.transport import (
     TeammateBerthStorageAnnouncement,
     canonical_teammate_berth_storage_announcement_bytes,
@@ -19,7 +19,8 @@ from wrasse_trust.transport import (
 
 
 TEAM_ID = bytes.fromhex("11" * 16)
-TEAMMATE_ID = bytes.fromhex("22" * 16)
+FOUNDER = generate_key_pair(ProtectionLevel.DAILY)
+TEAMMATE_ID = teammate_id_for(FOUNDER[0].public_key)
 BERTH_ID = bytes.fromhex("55" * 16)
 
 
@@ -58,14 +59,13 @@ def _signed_storage_announcement(
 
 
 def test_key_certificate_from_team_db_record_injects_team_id_for_trust_lookup():
-    founder_key, founder_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    founder_key, founder_private_key = FOUNDER
     membership = issue_membership_cert(
         founder_key,
         founder_key,
         founder_private_key,
         TEAM_ID,
         issuer_teammate_id=TEAMMATE_ID,
-        admitted_teammate_id=TEAMMATE_ID,
     )
     reconstructed = key_certificate_from_team_db_record(
         team_id=TEAM_ID,
@@ -112,14 +112,13 @@ def test_teammate_berth_storage_canonical_bytes_are_stable():
 
 
 def test_select_effective_teammate_berth_storage_uses_announcement_id_and_berth():
-    founder_key, founder_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    founder_key, founder_private_key = FOUNDER
     membership = issue_membership_cert(
         founder_key,
         founder_key,
         founder_private_key,
         TEAM_ID,
         issuer_teammate_id=TEAMMATE_ID,
-        admitted_teammate_id=TEAMMATE_ID,
     )
     signer_key_id = key_id_from_public(founder_key.public_key)
     other_berth = _signed_storage_announcement(
@@ -172,7 +171,7 @@ def test_select_effective_teammate_berth_storage_uses_announcement_id_and_berth(
 
 
 def test_select_effective_teammate_berth_storage_binds_signer_key_id_in_signature():
-    founder_key, founder_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    founder_key, founder_private_key = FOUNDER
     linked_key, linked_private_key = generate_key_pair(ProtectionLevel.DAILY)
     membership = issue_membership_cert(
         founder_key,
@@ -180,7 +179,6 @@ def test_select_effective_teammate_berth_storage_binds_signer_key_id_in_signatur
         founder_private_key,
         TEAM_ID,
         issuer_teammate_id=TEAMMATE_ID,
-        admitted_teammate_id=TEAMMATE_ID,
     )
     device_link = issue_device_link_cert(
         linked_key,
@@ -226,15 +224,14 @@ def test_select_effective_teammate_berth_storage_binds_signer_key_id_in_signatur
 def test_select_effective_teammate_berth_storage_rejects_other_teammates_signer():
     alice_key, alice_private_key = generate_key_pair(ProtectionLevel.DAILY)
     bob_key, bob_private_key = generate_key_pair(ProtectionLevel.DAILY)
-    alice_teammate_id = bytes.fromhex("33" * 16)
-    bob_teammate_id = bytes.fromhex("44" * 16)
+    alice_teammate_id = teammate_id_for(alice_key.public_key)
+    bob_teammate_id = teammate_id_for(bob_key.public_key)
     alice_membership = issue_membership_cert(
         alice_key,
         alice_key,
         alice_private_key,
         TEAM_ID,
         issuer_teammate_id=alice_teammate_id,
-        admitted_teammate_id=alice_teammate_id,
     )
     bob_membership = issue_membership_cert(
         bob_key,
@@ -242,7 +239,6 @@ def test_select_effective_teammate_berth_storage_rejects_other_teammates_signer(
         bob_private_key,
         TEAM_ID,
         issuer_teammate_id=bob_teammate_id,
-        admitted_teammate_id=bob_teammate_id,
     )
     bad_announcement = _signed_storage_announcement(
         announcement_id=_uuid7(4),
@@ -274,10 +270,10 @@ def test_select_effective_teammate_berth_storage_rejects_other_teammates_signer(
 
 
 def _founder():
-    key, private_key = generate_key_pair(ProtectionLevel.DAILY)
+    key, private_key = FOUNDER
     membership = issue_membership_cert(
         key, key, private_key, TEAM_ID,
-        issuer_teammate_id=TEAMMATE_ID, admitted_teammate_id=TEAMMATE_ID,
+        issuer_teammate_id=TEAMMATE_ID,
     )
     return key, private_key, membership
 

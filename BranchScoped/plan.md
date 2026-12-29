@@ -196,35 +196,26 @@ We can still build most of it beforehand, so that **every commit passes its test
 6. Show that the lost-phone story passes.
 7. Delete the old code in a commit of its own.
 
-**Pieces 1 to 4 are done, except that piece 4 found a hole to close before piece 5.**
+**Pieces 1 to 4 are done.**
 
-**The hole: any teammate can certify a key as someone else's.**
-Carol makes a fresh key, and signs a membership certificate saying that it belongs to Alice.
-Alice's computer takes in Carol's records, and from then on treats the key as one of Alice's.
-So tracing a key to the team's first member doesn't stop Carol from signing as Alice.
-This isn't new, and it reaches further than uploads: a delegation signed with that key was accepted, and the key was listed among the computers to send Alice's keys to.
-[test_uploader_check.py](../packages/small-sea-manager/tests/test_uploader_check.py) has it as an expected failure.
+**Piece 4 found a hole, now closed: any teammate could certify a key as someone else's.**
+Carol made a fresh key, and signed a membership certificate saying that it belonged to Alice.
+Alice's computer then treated the key as one of hers, so tracing a key to the team's first member didn't stop Carol from signing as Alice.
+It reached further than uploads: a delegation signed with that key was accepted, and the key was listed among the computers to send Alice's keys to.
 
-The certificates alone can't always show which claim is false.
-If Carol certifies a second key for Dave, whom Alice invited, both certificates come from a current teammate.
-Two ways to close it:
+A person's ID in the team is now a fingerprint of their first key there.
+Each computer ignores a membership certificate that gives a key any other ID, so there is no conflict to settle.
+Their other computers are linked by their own computers, as before.
+An invitation no longer names the newcomer's ID; their signed acceptance supplies it.
+Teams made before this change can't be opened by the new code.
 
-- **Make a person's ID in the team a fingerprint of their first key.**
-  Then a certificate can't name a key that doesn't match the ID, and there is no conflict to settle.
-  Their other computers are linked by their own computers, as now.
-  An invitation picks the newcomer's ID today, before their key exists, so the newcomer's acceptance would have to supply it instead.
-- **Trust the first certificate that this computer heard.**
-  This is a smaller change, but two computers can hear them in a different order and disagree, and a newcomer hears both at once.
-
-The first looks better.
-
-**A related gap that gains Carol nothing:** she can claim Alice's computer as her own.
+**A related gap remains, which gains Carol nothing:** she can claim Alice's computer as her own.
 The key then has two owners, and reads of Alice's uploads stop with an error until people sort it out.
 
 The new deliveries are in [upload_key_delivery.py](../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py), and the check on the uploader is `open_upload` in the Hub's [crypto.py](../packages/small-sea-hub/small_sea_hub/crypto.py).
 Nothing uses either yet.
 
-- Carol, holding Alice's key, fails to pass off an upload as Alice's when she signs it herself, with a stranger's key, or with a key that a false row in Core calls Alice's.
+- Carol, holding Alice's key, fails to pass off an upload as Alice's when she signs it herself, with a stranger's key, or with a key that a false row or a false certificate in Core calls Alice's.
 - Tracing a key took about 2 ms in a team with 2 computers, 8 ms with 10, and 63 ms with 30.
   That is fine for now, but a computer reading many uploads should remember the answer until Core changes.
 - The rule for making a new key is slightly stricter than in the small model.

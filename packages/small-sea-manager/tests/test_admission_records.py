@@ -99,7 +99,7 @@ def test_finalized_admission_writes_four_verifiable_records(playground_dir):
         proposal = conn.execute(
             "SELECT record_id, record_type, author_teammate_id, author_device_key_id, "
             "created_at, anchor_commit, constitution_digest, nonce, team_id, "
-            "invitee_teammate_id, invitee_label_commitment, expires_at, signature, mode_plan "
+            "invitee_label_commitment, expires_at, signature, mode_plan "
             "FROM admission_proposal"
         ).fetchone()
         acceptance = conn.execute(
@@ -129,15 +129,14 @@ def test_finalized_admission_writes_four_verifiable_records(playground_dir):
             "schema_version": 1,
             "nonce": proposal[7].hex(),
             "team_id": proposal[8].hex(),
-            "invitee_teammate_id": proposal[9].hex(),
-            "invitee_label_commitment": _hexn(proposal[10]),
-            "expires_at": proposal[11],
-            "mode_plan": json.loads(proposal[13]),
+            "invitee_label_commitment": _hexn(proposal[9]),
+            "expires_at": proposal[10],
+            "mode_plan": json.loads(proposal[12]),
         }
         assert verify_constitution_record(
             _device_public_key(conn, proposal[3]),
             canonical_constitution_bytes(p_signed),
-            proposal[12],
+            proposal[11],
         )
 
         # -- acceptance: self-certified by its own embedded device key --
@@ -209,12 +208,12 @@ def test_separable_label_payload_does_not_affect_proposal_signature(playground_d
         conn.commit()
         row = conn.execute(
             "SELECT author_device_key_id, created_at, anchor_commit, constitution_digest, "
-            "nonce, team_id, invitee_teammate_id, invitee_label_commitment, expires_at, "
+            "nonce, team_id, invitee_label_commitment, expires_at, "
             "author_teammate_id, signature, mode_plan FROM admission_proposal"
         ).fetchone()
         signed = {
             "record_type": "admission_proposal",
-            "author_teammate_id": row[9].hex(),
+            "author_teammate_id": row[8].hex(),
             "author_device_key_id": row[0].hex(),
             "created_at": row[1],
             "anchor_commit": row[2],
@@ -222,13 +221,12 @@ def test_separable_label_payload_does_not_affect_proposal_signature(playground_d
             "schema_version": 1,
             "nonce": row[4].hex(),
             "team_id": row[5].hex(),
-            "invitee_teammate_id": row[6].hex(),
-            "invitee_label_commitment": _hexn(row[7]),
-            "expires_at": row[8],
-            "mode_plan": json.loads(row[11]),
+            "invitee_label_commitment": _hexn(row[6]),
+            "expires_at": row[7],
+            "mode_plan": json.loads(row[10]),
         }
         assert verify_constitution_record(
-            _device_public_key(conn, row[0]), canonical_constitution_bytes(signed), row[10]
+            _device_public_key(conn, row[0]), canonical_constitution_bytes(signed), row[9]
         )
 
 
@@ -273,6 +271,33 @@ def test_acceptance_signed_by_other_key_is_rejected(playground_dir):
         provisioning.complete_invitation_acceptance(
             root, alice_hex, "ProjectX", _retokenize(acceptance)
         )
+
+
+def test_an_acceptance_cannot_claim_someone_elses_teammate_id(playground_dir, monkeypatch):
+    """Bob signs a complete acceptance of his own, but as Alice."""
+    root = pathlib.Path(playground_dir)
+    alice_hex, bob_hex, cloud, _alice_sync = _setup_team(root)
+    provisioning.set_team_admission_policy(root, alice_hex, "ProjectX", quorum=2)
+    alice_id = provisioning._team_row(root, alice_hex, "ProjectX")[1]
+    with monkeypatch.context() as patch:
+        patch.setattr(provisioning, "teammate_id_for", lambda key: alice_id)
+        acceptance = _make_proposal_and_accept(root, alice_hex, bob_hex, cloud)
+    assert acceptance["author_teammate_id"] == alice_id.hex()
+
+    match = "teammate ID does not match its embedded device key"
+    with pytest.raises(ValueError, match=match):
+        provisioning.complete_invitation_acceptance(
+            root, alice_hex, "ProjectX", _retokenize(acceptance)
+        )
+
+    # Another steward's computer might have recorded it anyway.
+    with monkeypatch.context() as patch:
+        patch.setattr(provisioning, "teammate_id_for", lambda key: alice_id)
+        provisioning.complete_invitation_acceptance(
+            root, alice_hex, "ProjectX", _retokenize(acceptance)
+        )
+    with pytest.raises(ValueError, match=match):
+        provisioning.finalize_admission(root, alice_hex, "ProjectX", acceptance["subject_record_id"])
 
 
 def test_acceptance_with_wrong_nonce_is_rejected(playground_dir):
@@ -938,7 +963,6 @@ def test_proposal_claiming_another_teammates_authorship_is_rejected(playground_d
             snapshot = provisioning._constitution_snapshot(conn)
             digest = provisioning._constitution_digest(snapshot)
             now = provisioning._now_iso()
-            invitee_teammate_id = provisioning.uuid7()
             signed = {
                 **provisioning._record_envelope_fields(
                     record_type="admission_proposal",
@@ -950,7 +974,6 @@ def test_proposal_claiming_another_teammates_authorship_is_rejected(playground_d
                 ),
                 "nonce": nonce.hex(),
                 "team_id": team_id.hex(),
-                "invitee_teammate_id": invitee_teammate_id.hex(),
                 "invitee_label_commitment": None,
                 "expires_at": expires_at,
                 "mode_plan": mode_plan,
@@ -969,7 +992,6 @@ def test_proposal_claiming_another_teammates_authorship_is_rejected(playground_d
                 provisioning._json_dumps_sorted(snapshot),
                 nonce,
                 team_id,
-                invitee_teammate_id,
                 None,
                 expires_at,
                 sign_constitution_record(carol_private, canonical),

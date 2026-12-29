@@ -22,6 +22,7 @@ from wrasse_trust.identity import (
     issue_cert,
     issue_membership_cert,
     issue_revocation,
+    trusted_device_keys_by_teammate,
     trusted_device_keys_for_teammate,
     verify_cert,
     verify_device_link_cert,
@@ -32,6 +33,7 @@ from wrasse_trust.keys import (
     ProtectionLevel,
     generate_hierarchy,
     generate_key_pair,
+    teammate_id_for,
 )
 from wrasse_trust.trust import CertGraph, find_trust_paths
 
@@ -451,7 +453,6 @@ def test_issue_membership_cert_round_trip():
     guarded = collection.guarded_keys()[0]
 
     team_id = b"team-id-bytes-01"
-    admitted_teammate_id = b"teammate-id-bytes1"
 
     cert = issue_membership_cert(
         subject_key=guarded,
@@ -459,7 +460,6 @@ def test_issue_membership_cert_round_trip():
         issuer_private_key=privates[buried.key_id],
         team_id=team_id,
         issuer_teammate_id=ALICE_ID,
-        admitted_teammate_id=admitted_teammate_id,
     )
 
     assert verify_membership_cert(
@@ -467,9 +467,28 @@ def test_issue_membership_cert_round_trip():
         issuer_public_key=buried.public_key,
         team_id=team_id,
         issuer_teammate_id=ALICE_ID,
-        admitted_teammate_id=admitted_teammate_id,
         subject_public_key=guarded.public_key,
     )
+
+
+def test_a_membership_must_name_the_id_that_its_key_gives():
+    """Carol, a trusted teammate, certifies a key of her own as Alice's."""
+    team_id = b"team-id-bytes-01"
+    alice, alice_private = generate_key_pair(ProtectionLevel.DAILY)
+    carol, carol_private = generate_key_pair(ProtectionLevel.DAILY)
+    spare, _ = generate_key_pair(ProtectionLevel.DAILY)
+    alice_id, carol_id = teammate_id_for(alice.public_key), teammate_id_for(carol.public_key)
+    false = issue_cert(
+        spare, carol, carol_private, carol_id, CertType.MEMBERSHIP,
+        team_id=team_id, claims={"teammate_id": alice_id.hex()},
+    )
+    assert verify_cert(false, carol.public_key)  # Carol did sign it
+    trusted = trusted_device_keys_by_teammate([
+        issue_membership_cert(alice, alice, alice_private, team_id, alice_id),
+        issue_membership_cert(carol, alice, alice_private, team_id, alice_id),
+        false,
+    ], team_id)
+    assert trusted == {alice_id: {alice.public_key}, carol_id: {carol.public_key}}
 
 
 def test_issue_device_link_cert_round_trip():
@@ -499,12 +518,11 @@ def test_issue_device_link_cert_round_trip():
 
 def test_trusted_device_keys_for_teammate_allows_transitive_device_links():
     team_id = b"team-id-bytes-01"
-    alice_teammate_id = b"alice-teammate-id0"
-    bob_teammate_id = b"bob-teammate-id0000"
 
     alice_initial, alice_initial_priv = generate_key_pair(ProtectionLevel.DAILY)
     alice_laptop, alice_laptop_priv = generate_key_pair(ProtectionLevel.DAILY)
     bob_initial, bob_initial_priv = generate_key_pair(ProtectionLevel.DAILY)
+    alice_teammate_id = teammate_id_for(alice_initial.public_key)
 
     certs = [
         issue_membership_cert(
@@ -513,7 +531,6 @@ def test_trusted_device_keys_for_teammate_allows_transitive_device_links():
             issuer_private_key=alice_initial_priv,
             team_id=team_id,
             issuer_teammate_id=alice_teammate_id,
-            admitted_teammate_id=alice_teammate_id,
         ),
         issue_membership_cert(
             subject_key=bob_initial,
@@ -521,7 +538,6 @@ def test_trusted_device_keys_for_teammate_allows_transitive_device_links():
             issuer_private_key=alice_initial_priv,
             team_id=team_id,
             issuer_teammate_id=alice_teammate_id,
-            admitted_teammate_id=bob_teammate_id,
         ),
         issue_device_link_cert(
             subject_key=alice_laptop,
@@ -542,9 +558,9 @@ def test_trusted_device_keys_for_teammate_allows_transitive_device_links():
 
 def test_trusted_device_keys_for_teammate_accepts_transitive_non_founding_signer():
     team_id = b"team-id-bytes-01"
-    teammate_id = b"alice-teammate-id0"
 
     first_device, first_priv = generate_key_pair(ProtectionLevel.DAILY)
+    teammate_id = teammate_id_for(first_device.public_key)
     second_device, second_priv = generate_key_pair(ProtectionLevel.DAILY)
     third_device, _third_priv = generate_key_pair(ProtectionLevel.DAILY)
 
@@ -555,7 +571,6 @@ def test_trusted_device_keys_for_teammate_accepts_transitive_non_founding_signer
             issuer_private_key=first_priv,
             team_id=team_id,
             issuer_teammate_id=teammate_id,
-            admitted_teammate_id=teammate_id,
         ),
         issue_device_link_cert(
             subject_key=second_device,
@@ -581,9 +596,9 @@ def test_trusted_device_keys_for_teammate_accepts_transitive_non_founding_signer
 
 def test_trusted_device_keys_for_teammate_ignores_unknown_signer():
     team_id = b"team-id-bytes-01"
-    teammate_id = b"alice-teammate-id0"
 
     founding_device, founding_priv = generate_key_pair(ProtectionLevel.DAILY)
+    teammate_id = teammate_id_for(founding_device.public_key)
     stranger_device, stranger_priv = generate_key_pair(ProtectionLevel.DAILY)
     candidate_device, _candidate_priv = generate_key_pair(ProtectionLevel.DAILY)
 
@@ -594,7 +609,6 @@ def test_trusted_device_keys_for_teammate_ignores_unknown_signer():
             issuer_private_key=founding_priv,
             team_id=team_id,
             issuer_teammate_id=teammate_id,
-            admitted_teammate_id=teammate_id,
         ),
         issue_device_link_cert(
             subject_key=candidate_device,

@@ -139,13 +139,13 @@ def _localfolder_invitation(root, monkeypatch=None, forge_core=False):
                     {"id": inviter_id},
                 ).fetchone()[0]
                 attacker, attacker_private = generate_key_pair(ProtectionLevel.DAILY)
-                attacker_id = provisioning.uuid7()
+                attacker_id = provisioning.teammate_id_for(attacker.public_key)
                 genesis = issue_membership_cert(
-                    attacker, attacker, attacker_private, team_id, attacker_id, attacker_id
+                    attacker, attacker, attacker_private, team_id, attacker_id
                 )
                 inviter_key = provisioning._participant_key_from_public(inviter_public)
                 forged_membership = issue_membership_cert(
-                    inviter_key, attacker, attacker_private, team_id, attacker_id, inviter_id
+                    inviter_key, attacker, attacker_private, team_id, attacker_id
                 )
                 conn.execute(provisioning.text("DELETE FROM key_certificate"))
                 provisioning._upsert_teammate_row(conn, attacker_id, display_name="Mallory")
@@ -256,7 +256,7 @@ def test_a_team_row_arriving_during_the_clone_leaves_no_clone_behind(playground_
                     (
                         bytes.fromhex(token_data["team_id"]),
                         "ProjectX",
-                        bytes.fromhex(token_data["invitee_teammate_id"]),
+                        provisioning.uuid7(),
                     ),
                 )
             await super().download_bundle(bundle_uid, local_path)
@@ -569,7 +569,6 @@ def _run_full_invitation_flow(playground_dir, minio_server_gen, *, link_invitee_
         issuer_public_key=alice_device_public_key,
         team_id=bytes.fromhex(token_data["team_id"]),
         issuer_teammate_id=bytes.fromhex(alice_teammate_id_hex),
-        admitted_teammate_id=bytes.fromhex(bob_teammate_id_hex),
         subject_public_key=bytes.fromhex(acceptance["invitee_device_public_key"]),
     )
 

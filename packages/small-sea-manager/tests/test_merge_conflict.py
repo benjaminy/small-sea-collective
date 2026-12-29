@@ -166,9 +166,9 @@ def _create_invitation_on_device(team_sync_dir, invitee_label):
         "INSERT INTO admission_proposal ("
         "record_id, record_type, author_teammate_id, author_device_key_id, created_at, "
         "anchor_commit, constitution_digest, constitution_snapshot_json, schema_version, "
-        "nonce, team_id, invitee_teammate_id, invitee_label_commitment, expires_at, "
+        "nonce, team_id, invitee_label_commitment, expires_at, "
         "signature, invitee_label_payload, mode_plan"
-        ") VALUES (?, 'admission_proposal', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)",
+        ") VALUES (?, 'admission_proposal', ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?)",
         (
             provisioning.uuid7(),
             team_row["id"],
@@ -179,7 +179,6 @@ def _create_invitation_on_device(team_sync_dir, invitee_label):
             provisioning._json_dumps_sorted(constitution_snapshot),
             secrets.token_bytes(16),
             pseudo_team_id,
-            provisioning.uuid7(),
             provisioning._proposal_expiry(datetime.now(timezone.utc), 7 * 24 * 60 * 60),
             secrets.token_bytes(64),
             invitee_label,

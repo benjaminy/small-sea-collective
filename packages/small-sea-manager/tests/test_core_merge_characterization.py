@@ -46,7 +46,7 @@ ROWS = {
         record_id=b(n), record_type="admission_proposal",
         author_teammate_id=b(n), author_device_key_id=b(n), created_at="2026-01-01",
         anchor_commit=None, constitution_digest=b(n), constitution_snapshot_json="{}",
-        schema_version=1, nonce=b(n), team_id=b(n), invitee_teammate_id=b(n),
+        schema_version=1, nonce=b(n), team_id=b(n),
         invitee_label_commitment=None, expires_at="2026-02-01", mode_plan="{}",
         signature=b(n), invitee_label_payload=None,
     ),

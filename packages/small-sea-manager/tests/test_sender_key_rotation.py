@@ -161,7 +161,8 @@ def _bootstrap_remote_teammate_installation(workspace: pathlib.Path):
     alice_sender = load_team_sender_key(alice_local_db, team_id)
     assert alice_sender is not None
 
-    bob_teammate_id = provisioning.uuid7()
+    key_pair = provisioning.generate_key_pair(provisioning.ProtectionLevel.DAILY)
+    bob_teammate_id = provisioning.teammate_id_for(key_pair[0].public_key)
     alice_team_db = _team_db(alice_root, alice_hex, "ProjectX")
     _copy_team_baseline(
         alice_root,
@@ -184,7 +185,7 @@ def _bootstrap_remote_teammate_installation(workspace: pathlib.Path):
     )
     assert bob_self_teammate_id == bob_teammate_id
 
-    bob_team_keys = provisioning._generate_initial_team_device_key(bob_root, bob_hex, team_id)
+    bob_team_keys = provisioning._generate_initial_team_device_key(bob_root, bob_hex, team_id, key_pair)
     alice_private_key, alice_public_key = get_current_team_device_key(
         alice_root, alice_hex, "ProjectX"
     )
@@ -194,7 +195,6 @@ def _bootstrap_remote_teammate_installation(workspace: pathlib.Path):
         issuer_private_key=alice_private_key,
         team_id=team_id,
         issuer_teammate_id=alice_teammate_id,
-        admitted_teammate_id=bob_teammate_id,
     )
     for team_db in (alice_team_db, _team_db(bob_root, bob_hex, "ProjectX")):
         engine = create_engine(f"sqlite:///{team_db}")
@@ -769,12 +769,12 @@ def test_removal_arrival_order_independent(playground_dir):
         teammate_id=target.hex(),
     ), parents, private)
     late_key, _ = generate_key_pair(ProtectionLevel.DAILY)
-    late_cert = issue_membership_cert(
-        subject_key=late_key, issuer_key=provisioning._participant_key_from_public(public),
-        issuer_private_key=private, team_id=team_id, issuer_teammate_id=author,
-        admitted_teammate_id=target,
+    bob_private, bob_public = get_current_team_device_key(state["bob_root"], state["bob_hex"], "ProjectX")
+    late_cert = provisioning.issue_device_link_cert(
+        subject_key=late_key, issuer_key=provisioning._participant_key_from_public(bob_public),
+        issuer_private_key=bob_private, team_id=team_id, teammate_id=target,
     )
-    child = make_event("key_certificate", encode_certificate(late_cert, author), (parent.event_id,), private)
+    child = make_event("key_certificate", encode_certificate(late_cert, target), (parent.event_id,), bob_private)
     # A concurrent second removal remains separate evidence.
     sibling = make_event("teammate_removed", dict(parent.payload), (), private)
     expected = None

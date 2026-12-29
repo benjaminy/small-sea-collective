@@ -29,14 +29,13 @@ def _core_db(root, participant):
 
 def _mallory_device(team_id):
     device_key, device_private_key = provisioning.generate_key_pair(provisioning.ProtectionLevel.DAILY)
-    mallory = os.urandom(16)
+    mallory = provisioning.teammate_id_for(device_key.public_key)
     cert = provisioning.issue_membership_cert(
         subject_key=device_key,
         issuer_key=device_key,
         issuer_private_key=device_private_key,
         team_id=team_id,
         issuer_teammate_id=mallory,
-        admitted_teammate_id=mallory,
     )
     device_key_id = provisioning.key_id_from_public(device_key.public_key)
     identity = provisioning.generate_identity_key_pair()

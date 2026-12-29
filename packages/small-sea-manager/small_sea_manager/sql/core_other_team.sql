@@ -57,8 +57,8 @@ CREATE TABLE IF NOT EXISTS team_setting (
 -- computed view over which of these rows exist (see `_admission_status`),
 -- not a stored column.
 --
--- `admission_proposal`: the inviter's signed offer. `invitee_teammate_id` is
--- pre-allocated (the invitee is not a teammate yet, so there is no FK on it).
+-- `admission_proposal`: the inviter's signed offer. It can't name
+-- the invitee's teammate ID, which comes from a key they make when they accept.
 -- `invitee_label_commitment` is the signed PII commitment (nullable and left
 -- unpopulated in this slice, per #168 -- the column fixes the schema shape).
 -- `mode_plan` is the inviter's starting-mode intent as the canonical JSON
@@ -80,7 +80,6 @@ CREATE TABLE IF NOT EXISTS admission_proposal (
     schema_version INTEGER NOT NULL DEFAULT 1,
     nonce BLOB NOT NULL,
     team_id BLOB NOT NULL,
-    invitee_teammate_id BLOB NOT NULL,
     invitee_label_commitment BLOB,
     expires_at TEXT NOT NULL,
     mode_plan TEXT NOT NULL,

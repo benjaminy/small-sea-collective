@@ -24,7 +24,8 @@ def _bootstrap_existing_steward_clone(
     display_name: str,
 ) -> str:
     team_id, inviter_teammate_id = provisioning._team_row(root, inviter_hex, team_name)
-    invitee_teammate_id = provisioning.uuid7()
+    key_pair = provisioning.generate_key_pair(provisioning.ProtectionLevel.DAILY)
+    invitee_teammate_id = provisioning.teammate_id_for(key_pair[0].public_key)
 
     with provisioning.attached_note_to_self_connection(root, invitee_hex) as conn:
         conn.execute(
@@ -38,7 +39,7 @@ def _bootstrap_existing_steward_clone(
     invitee_sync.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(inviter_sync, invitee_sync)
 
-    invitee_keys = provisioning._generate_initial_team_device_key(root, invitee_hex, team_id)
+    invitee_keys = provisioning._generate_initial_team_device_key(root, invitee_hex, team_id, key_pair)
     inviter_private_key, inviter_public_key = provisioning.get_current_team_device_key(
         root, inviter_hex, team_name
     )
@@ -48,7 +49,6 @@ def _bootstrap_existing_steward_clone(
         issuer_private_key=inviter_private_key,
         team_id=team_id,
         issuer_teammate_id=inviter_teammate_id,
-        admitted_teammate_id=invitee_teammate_id,
     )
 
     alice_db = inviter_sync / "core.db"

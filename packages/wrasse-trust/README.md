@@ -18,6 +18,7 @@ That work lives elsewhere, especially in `cuttlefish`.
 Each device holds one signing key per team, its **team-device key**.
 There is no per-team identity key above it.
 A `membership` certificate admits a teammate and names their first device key.
+That key determines the teammate's ID, so a certificate that gives it any other ID is refused.
 A `device_link` certificate adds another device key for the same teammate.
 A device trusts these certificates only when they chain back to the team's authority anchor, a public key the device adopted out of band when it created or joined the team.
 

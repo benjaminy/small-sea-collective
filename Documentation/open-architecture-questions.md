@@ -25,7 +25,7 @@ The Hub-as-chokepoint architecture exists to enable transparent E2E encryption, 
 ### Remaining Open Items
 
 - **Key storage format** — how private keys are persisted on disk (OS keychain, encrypted file, secure enclave where available) is TBD.
-- **Prepared recovery format and ceremony** — ordinary device keys never leave their devices. A separate per-team recovery capability may authorize a fresh device key for the same teammate UUID through a loud, signed, replay-resistant recovery event. Backup storage, rotation, rollback protection, and UX remain TBD; see also Section 5.
+- **Prepared recovery format and ceremony** — ordinary device keys never leave their devices. A separate per-team recovery capability may authorize a fresh device key for the same teammate ID through a loud, signed, replay-resistant recovery event. Backup storage, rotation, rollback protection, and UX remain TBD; see also Section 5.
 - **`teammate` key/cert material schema** — placeholder exists in `core.db`; contents now unblocked by Cuttlefish key model.
 - **Cod Sync encryption wiring** — cipher and key-exchange bootstrapping for new teammates joining an existing chain are TBD (see Section 4).
 
@@ -169,8 +169,8 @@ The `NoteToSelf-SmallSeaCollectiveCore` berth (the Core berth) holds personal ke
 
 **Questions to answer:**
 - What is the exact prepared-recovery key and data format, and where does the user keep it?
-- How does a loud recovery ceremony prevent replay and rollback while authorizing a fresh device key for an existing teammate UUID?
-- How should Manager explain that recovery without prepared material requires a new teammate UUID and rebuilding connections?
+- How does a loud recovery ceremony prevent replay and rollback while authorizing a fresh device key for an existing teammate ID?
+- How should Manager explain that recovery without prepared material requires a new teammate ID and rebuilding connections?
 - How does an X3DH prekey bundle get published so that people inviting you can discover it? Is it in your public S3, and what signs it?
 - How should Manager verify and display real human intent when a device signature alone may reflect malware, token theft, or an ambiguous user interaction?
 - Does a concrete cross-participant UI need teammate-visible device labels, rather than stable device-key identifiers and a device count?
@@ -184,9 +184,9 @@ The `NoteToSelf-SmallSeaCollectiveCore` berth (the Core berth) holds personal ke
 
 Answers:
 - Each device has a distinct per-team operational key and one device never copies or impersonates another's key.
-- An already-enrolled sibling can link a fresh device key for the same teammate UUID.
+- An already-enrolled sibling can link a fresh device key for the same teammate ID.
 - A separately prepared per-team recovery capability may also authorize a fresh device key, but only through a conspicuous signed recovery event.
-- Without a sibling or prepared recovery, tier-two recovery creates a new teammate UUID and rebuilds connections through fresh admission.
+- Without a sibling or prepared recovery, tier-two recovery creates a new teammate ID and rebuilds connections through fresh admission.
 - The question about prekeys and signing will be addressed in Section 1.
 
 ### Settled Decisions (from issue-97 trust-domain reframe)

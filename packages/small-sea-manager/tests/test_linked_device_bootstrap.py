@@ -110,7 +110,8 @@ def _bootstrap_remote_teammate_installation(
     team_id: bytes,
     alice_teammate_id: bytes,
 ):
-    bob_teammate_id = provisioning.uuid7()
+    key_pair = provisioning.generate_key_pair(provisioning.ProtectionLevel.DAILY)
+    bob_teammate_id = provisioning.teammate_id_for(key_pair[0].public_key)
     _copy_team_baseline(
         alice_root,
         bob_root,
@@ -128,7 +129,7 @@ def _bootstrap_remote_teammate_installation(
         adopted_via="invitation-acceptance", evidence_ref="test-fixture", enrollment_completed=True,
     )
 
-    bob_team_keys = provisioning._generate_initial_team_device_key(bob_root, bob_hex, team_id)
+    bob_team_keys = provisioning._generate_initial_team_device_key(bob_root, bob_hex, team_id, key_pair)
     alice_private_key, alice_public_key = provisioning.get_current_team_device_key(
         alice_root,
         alice_hex,
@@ -140,7 +141,6 @@ def _bootstrap_remote_teammate_installation(
         issuer_private_key=alice_private_key,
         team_id=team_id,
         issuer_teammate_id=alice_teammate_id,
-        admitted_teammate_id=bob_teammate_id,
     )
 
     bob_device_key_id = key_id_from_public(bob_team_keys["device_key"].public_key)

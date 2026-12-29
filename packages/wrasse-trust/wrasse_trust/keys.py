@@ -103,6 +103,16 @@ def key_id_from_public(public_key: bytes) -> bytes:
     return hashlib.sha256(public_key).digest()[:16]
 
 
+def teammate_id_for(first_public_key: bytes) -> bytes:
+    """Derive a person's ID in a team from the key of the first computer they join with.
+
+    So nobody can certify a key of their own as someone else's: a membership
+    certificate names the ID that its key gives, or it is false. The person's
+    later computers are linked by their earlier ones, and share the ID.
+    """
+    return hashlib.sha256(b"small-sea/teammate-id/1" + first_public_key).digest()[:16]
+
+
 def generate_key_pair(
     protection_level: ProtectionLevel,
     parent_key_id: bytes | None = None,

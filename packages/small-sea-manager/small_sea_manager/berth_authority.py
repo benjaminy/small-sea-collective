@@ -249,7 +249,7 @@ def _anchored_trust(certs, team_id, anchor_public_key):
                         and cert.subject_public_key == anchor_public_key
                         and verify_membership_cert(
                             cert, anchor_public_key, team_id,
-                            subject_teammate, subject_teammate, anchor_public_key,
+                            subject_teammate, anchor_public_key,
                         )
                     )
                     if ok:
@@ -258,7 +258,7 @@ def _anchored_trust(certs, team_id, anchor_public_key):
                     ok = any(
                         verify_membership_cert(
                             cert, key, team_id, cert.issuer_participant_id,
-                            subject_teammate, cert.subject_public_key,
+                            cert.subject_public_key,
                         )
                         for key in sorted(trusted.get(cert.issuer_participant_id, ()))
                     )

@@ -115,7 +115,7 @@ def _linked_device_events(conn, dismissed, *, self_teammate_id_hex: str | None):
 def _invitation_events(conn, dismissed, *, self_teammate_id_hex: str | None, viewer_is_steward: bool):
     proposal_rows = conn.execute(
         text(
-            "SELECT record_id, author_teammate_id, invitee_teammate_id, invitee_label_payload, "
+            "SELECT record_id, author_teammate_id, invitee_label_payload, "
             "mode_plan, created_at, constitution_digest, expires_at "
             "FROM admission_proposal ORDER BY created_at DESC, record_id DESC"
         )
@@ -126,7 +126,6 @@ def _invitation_events(conn, dismissed, *, self_teammate_id_hex: str | None, vie
         for (
             record_id,
             inviter_teammate_id,
-            invitee_teammate_id,
             invitee_label,
             mode_plan_json,
             created_at,
@@ -142,7 +141,8 @@ def _invitation_events(conn, dismissed, *, self_teammate_id_hex: str | None, vie
                 expires_at=expires_at,
             )
             artifact_id_hex = record_id.hex()
-            teammate_id_hex = invitee_teammate_id.hex() if invitee_teammate_id is not None else None
+            acceptance = provisioning._load_acceptance_row(conn, record_id)
+            teammate_id_hex = acceptance[2].hex() if acceptance is not None else None
             role = (
                 provisioning.preset_for_mode_plan(json.loads(mode_plan_json))
                 if mode_plan_json

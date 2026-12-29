@@ -280,7 +280,7 @@ def test_someone_with_a_leaked_invitation_can_open_only_its_copy_of_the_team(tea
         "payload_version", "spine_origin", "proposal_id", "nonce", "team_name", "team_id",
         "inviter_teammate_id", "inviter_display_name", "inviter_cloud", "inviter_bucket",
         "invitation_id", "invitee_label",
-        "invitee_teammate_id", "inviter_device_key_id", "snapshot",
+        "inviter_device_key_id", "snapshot",
         "authority_anchor", "authority_anchor_signature",
     }
     assert set(token["snapshot"]) == {"key", "head", "sha256"}

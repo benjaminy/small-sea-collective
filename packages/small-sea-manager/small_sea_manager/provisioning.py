@@ -172,6 +172,7 @@ from wrasse_trust.keys import (
     ProtectionLevel,
     generate_key_pair,
     key_id_from_public,
+    teammate_id_for,
 )
 from wrasse_trust.transport import (
     EffectiveTransportSelection,
@@ -1207,7 +1208,7 @@ def _load_proposal_row(conn, record_id: bytes):
         text(
             "SELECT record_id, author_teammate_id, author_device_key_id, created_at, "
             "anchor_commit, constitution_digest, constitution_snapshot_json, nonce, team_id, "
-            "invitee_teammate_id, invitee_label_commitment, expires_at, signature, "
+            "invitee_label_commitment, expires_at, signature, "
             "invitee_label_payload, mode_plan "
             "FROM admission_proposal WHERE record_id = :record_id"
         ),
@@ -1292,10 +1293,9 @@ def _proposal_canonical_from_row(row) -> bytes:
         ),
         "nonce": row[7].hex(),
         "team_id": row[8].hex(),
-        "invitee_teammate_id": row[9].hex(),
-        "invitee_label_commitment": row[10].hex() if row[10] is not None else None,
-        "expires_at": row[11],
-        "mode_plan": json.loads(row[14]) if row[14] is not None else None,
+        "invitee_label_commitment": row[9].hex() if row[9] is not None else None,
+        "expires_at": row[10],
+        "mode_plan": json.loads(row[13]) if row[13] is not None else None,
     }
     return canonical_constitution_bytes(signed)
 
@@ -1323,7 +1323,7 @@ def _verify_proposal_row(conn, proposal_row) -> None:
         raise ValueError("Proposal author device is not a recognized team device")
     if device_row[1] != proposal_row[1]:
         raise ValueError("Proposal author device does not belong to the author teammate")
-    if not verify_constitution_record(device_row[0], canonical, proposal_row[12]):
+    if not verify_constitution_record(device_row[0], canonical, proposal_row[11]):
         raise ValueError("Proposal signature is invalid")
 
 
@@ -1348,8 +1348,8 @@ def _verify_acceptance_row(acceptance_row, proposal_row) -> None:
         raise ValueError("Acceptance signature is invalid")
     if acceptance_row[9] != proposal_row[7]:
         raise ValueError("Acceptance nonce does not match proposal")
-    if acceptance_row[2] != proposal_row[9]:
-        raise ValueError("Acceptance author does not match the proposal's invitee")
+    if acceptance_row[2] != teammate_id_for(embedded_key):
+        raise ValueError("Acceptance teammate ID does not match its embedded device key")
 
 
 def _count_valid_endorsements(conn, proposal_row, acceptance_row) -> int:
@@ -1555,7 +1555,7 @@ def _admission_status(conn, *, record_id: bytes, constitution_digest: bytes, exp
 
 def _admission_action_block_reason(conn, proposal_row) -> str | None:
     """Reason a pending action (endorse/finalize/accept) must be refused, or None."""
-    record_id, constitution_digest, expires_at = proposal_row[0], proposal_row[5], proposal_row[11]
+    record_id, constitution_digest, expires_at = proposal_row[0], proposal_row[5], proposal_row[10]
     status = _admission_status(
         conn, record_id=record_id, constitution_digest=constitution_digest, expires_at=expires_at
     )
@@ -1730,9 +1730,9 @@ def _expand_mode_plan_at_finalization(
     than silently granting the steward (most privileged) expansion. Callers
     have already run _verify_proposal_row, so this only backstops it.
     """
-    if not proposal_row[14]:
+    if not proposal_row[13]:
         raise ValueError("Proposal has no mode plan")
-    plan = json.loads(proposal_row[14])
+    plan = json.loads(proposal_row[13])
     _validate_mode_plan(plan)
     core_mode = plan["core_mode"]
     other_mode = plan["other_mode"]
@@ -2229,7 +2229,7 @@ def _store_from_descriptor(remote_descriptor: dict):
 
 # ---- Constants ----
 
-TEAM_SCHEMA_VERSION = 73
+TEAM_SCHEMA_VERSION = 74
 
 
 # ---- Provisioning functions ----
@@ -5785,14 +5785,19 @@ def _generate_initial_team_device_key(
     root_dir,
     participant_hex: str,
     team_id: bytes,
+    key_pair=None,
 ):
-    """Create the local current team-device key for this team."""
+    """Store the local current team-device key for this team, making one unless given it.
+
+    Someone's first key in a team decides their teammate ID, so callers that
+    need the ID first make the pair themselves.
+    """
     now = datetime.now(timezone.utc).isoformat()
     with attached_note_to_self_connection(root_dir, participant_hex) as conn:
         device_row = _current_device_row(conn)
         device_id = device_row[0]
 
-    device_key, device_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    device_key, device_private_key = key_pair or generate_key_pair(ProtectionLevel.DAILY)
     device_key_path = _team_device_key_path(root_dir, participant_hex, team_id, device_id)
     _write_local_secret(device_key_path, device_private_key)
 
@@ -6156,7 +6161,8 @@ def create_team(root_dir, participant_hex, team_name):
         raise ValueError(f"A directory for team '{team_name}' already exists")
 
     team_id = uuid7()
-    teammate_id = uuid7()
+    device_key_pair = generate_key_pair(ProtectionLevel.DAILY)
+    teammate_id = teammate_id_for(device_key_pair[0].public_key)
 
     # --- Update the user's NoteToSelf core.db ---
     # Only a lightweight membership pointer goes here; structural team data
@@ -6171,7 +6177,7 @@ def create_team(root_dir, participant_hex, team_name):
 
     # --- Generate local current device key ---
     team_keys = _generate_initial_team_device_key(
-        root_dir, participant_hex, team_id
+        root_dir, participant_hex, team_id, device_key_pair
     )
     membership_cert = issue_membership_cert(
         subject_key=team_keys["device_key"],
@@ -6179,7 +6185,6 @@ def create_team(root_dir, participant_hex, team_name):
         issuer_private_key=team_keys["device_private_key"],
         team_id=team_id,
         issuer_teammate_id=teammate_id,
-        admitted_teammate_id=teammate_id,
     )
     _initialize_team_sender_key_state(
         device_local_db_path(root_dir, participant_hex),
@@ -6426,7 +6431,7 @@ def activate_app_for_team(root_dir, participant_hex, team_name, app_name):
     return app_id.hex()
 
 
-INVITATION_VERSION = 4
+INVITATION_VERSION = 5
 
 
 def create_invitation(
@@ -6487,7 +6492,6 @@ def create_invitation(
     if origin is None:
         raise ValueError("This device has no adopted Constitution origin for invitations")
 
-    invitee_teammate_id = uuid7()
     nonce = secrets.token_bytes(16)
     now_dt = datetime.now(timezone.utc)
     now = now_dt.isoformat()
@@ -6502,8 +6506,9 @@ def create_invitation(
         digest = _constitution_digest(snapshot)
         expires_at = _proposal_expiry(now_dt, expiry_seconds)
 
-        # The proposal record is signed at creation and so cannot embed the
-        # invitee's device key (it does not exist until acceptance); the
+        # The proposal record is signed at creation, so it can't name the
+        # invitee's device key, or the teammate ID that comes from it: neither
+        # exists until acceptance. The
         # separable label payload is excluded from the signed bytes (only the
         # -- here unpopulated -- label commitment would be signed).
         signed_fields = {
@@ -6517,7 +6522,6 @@ def create_invitation(
             ),
             "nonce": nonce.hex(),
             "team_id": team_id.hex(),
-            "invitee_teammate_id": invitee_teammate_id.hex(),
             "invitee_label_commitment": None,
             "expires_at": expires_at,
             "mode_plan": mode_plan,
@@ -6531,12 +6535,12 @@ def create_invitation(
                 "INSERT INTO admission_proposal ("
                 "record_id, record_type, author_teammate_id, author_device_key_id, created_at, "
                 "anchor_commit, constitution_digest, constitution_snapshot_json, schema_version, "
-                "nonce, team_id, invitee_teammate_id, invitee_label_commitment, expires_at, "
+                "nonce, team_id, invitee_label_commitment, expires_at, "
                 "signature, invitee_label_payload, mode_plan"
                 ") VALUES ("
                 ":record_id, 'admission_proposal', :author_teammate_id, :author_device_key_id, :created_at, "
                 ":anchor_commit, :constitution_digest, :constitution_snapshot_json, 1, "
-                ":nonce, :team_id, :invitee_teammate_id, NULL, :expires_at, "
+                ":nonce, :team_id, NULL, :expires_at, "
                 ":signature, :invitee_label_payload, :mode_plan)"
             ),
             {
@@ -6549,7 +6553,6 @@ def create_invitation(
                 "constitution_snapshot_json": _json_dumps_sorted(snapshot),
                 "nonce": nonce,
                 "team_id": team_id,
-                "invitee_teammate_id": invitee_teammate_id,
                 "expires_at": expires_at,
                 "signature": signature,
                 "invitee_label_payload": invitee_label,
@@ -6579,7 +6582,6 @@ def create_invitation(
         "team_id": team_id.hex(),
         "team_name": team_name,
         "inviter_teammate_id": inviter_teammate_id.hex(),
-        "invitee_teammate_id": invitee_teammate_id.hex(),
         "inviter_display_name": inviter_display_name,
         "invitee_label": invitee_label,
         "inviter_cloud": {
@@ -6616,7 +6618,6 @@ async def accept_invitation(
     token_b64,
     inviter_store,
     acceptor_remote=None,
-    acceptor_teammate_id=None,
 ):
     """Accept a transcript-bound team invitation token (invitee side).
 
@@ -6644,17 +6645,9 @@ async def accept_invitation(
     expected_inviter_key_id = bytes.fromhex(token["inviter_device_key_id"])
     proposal_id = bytes.fromhex(token["proposal_id"])
     nonce = bytes.fromhex(token["nonce"])
-    invitee_teammate_id = bytes.fromhex(token["invitee_teammate_id"])
     if token.get("payload_version") != INVITATION_VERSION:
         raise ValueError("Unsupported invitation payload version")
     signed_anchor = bytes.fromhex(token["authority_anchor"])
-
-    # Use pre-generated teammate ID if provided (required when acceptor_remote must
-    # be constructed before this call, e.g. Dropbox folder-prefix naming).
-    if acceptor_teammate_id is None:
-        acceptor_teammate_id = invitee_teammate_id
-    if acceptor_teammate_id != invitee_teammate_id:
-        raise ValueError("Invitation token teammate binding mismatch")
 
     acceptor_dir = root_dir / "Participants" / acceptor_participant_hex
 
@@ -6709,7 +6702,7 @@ async def accept_invitation(
                 text(
                     "SELECT record_id, author_teammate_id, author_device_key_id, created_at, "
                     "anchor_commit, constitution_digest, constitution_snapshot_json, nonce, team_id, "
-                    "invitee_teammate_id, invitee_label_commitment, expires_at, signature, "
+                    "invitee_label_commitment, expires_at, signature, "
                     "invitee_label_payload, mode_plan FROM admission_proposal WHERE record_id = :id"
                 ),
                 {"id": proposal_id},
@@ -6717,8 +6710,8 @@ async def accept_invitation(
             if proposal_row is None:
                 raise ValueError("The copy of the team does not hold this invitation's proposal")
             _verify_proposal_row(core_conn, proposal_row)
-            if (proposal_row[7], proposal_row[8], proposal_row[9], proposal_row[1]) != (
-                nonce, team_id, invitee_teammate_id, inviter_teammate_id
+            if (proposal_row[7], proposal_row[8], proposal_row[1]) != (
+                nonce, team_id, inviter_teammate_id
             ):
                 raise ValueError("Invitation proposal does not match the token")
             certs = _load_team_certificates(core_conn, team_id)
@@ -6775,6 +6768,8 @@ async def accept_invitation(
     finally:
         core_engine.dispose()
 
+    device_key_pair = generate_key_pair(ProtectionLevel.DAILY)
+    acceptor_teammate_id = teammate_id_for(device_key_pair[0].public_key)
     try:
         with attached_note_to_self_connection(root_dir, acceptor_participant_hex) as conn:
             # A NoteToSelf refresh can import a team with this ID or this name
@@ -6804,7 +6799,7 @@ async def accept_invitation(
 
     # --- Generate local current device key ---
     team_keys = _generate_initial_team_device_key(
-        root_dir, acceptor_participant_hex, team_id
+        root_dir, acceptor_participant_hex, team_id, device_key_pair
     )
     acceptor_device_key_id = key_id_from_public(team_keys["device_key"].public_key)
 
@@ -7113,6 +7108,8 @@ def complete_invitation_acceptance(
     acceptance_canonical = canonical_constitution_bytes(acceptance_signed_fields)
     if key_id_from_public(invitee_device_public_key) != author_device_key_id:
         raise ValueError("Acceptance author_device_key_id does not match its embedded device key")
+    if teammate_id_for(invitee_device_public_key) != invitee_teammate_id:
+        raise ValueError("Acceptance teammate ID does not match its embedded device key")
     if derive_record_id(acceptance_canonical) != acceptance_record_id:
         raise ValueError("Acceptance record_id does not match its contents")
     if not verify_constitution_record(
@@ -7152,14 +7149,12 @@ def complete_invitation_acceptance(
         issuer_private_key=inviter_private_key,
         team_id=team_id,
         issuer_teammate_id=inviter_teammate_id,
-        admitted_teammate_id=invitee_teammate_id,
     )
     if not verify_membership_cert(
         membership_cert,
         issuer_public_key=inviter_public_key,
         team_id=team_id,
         issuer_teammate_id=inviter_teammate_id,
-        admitted_teammate_id=invitee_teammate_id,
         subject_public_key=invitee_device_public_key,
     ):
         raise ValueError("Failed to issue a valid membership cert for the invitee")
@@ -7179,8 +7174,6 @@ def complete_invitation_acceptance(
             raise ValueError("Acceptance nonce does not match proposal")
         elif proposal_row[8] != team_id:
             raise ValueError("Acceptance team_id does not match proposal")
-        elif proposal_row[9] != invitee_teammate_id:
-            raise ValueError("Acceptance teammate_id does not match proposal")
         else:
             # The stored proposal may have been altered by a merge since
             # creation; re-verify it before endorsing/finalizing against it
@@ -7245,7 +7238,7 @@ def complete_invitation_acceptance(
             acceptance_row = _load_acceptance_row(conn, proposal_id)
             endorsement_count = _count_valid_endorsements(conn, proposal_row, acceptance_row)
             if endorsement_count >= snapshot["admission_quorum"]:
-                _upsert_teammate_row(conn, invitee_teammate_id, display_name=proposal_row[13])
+                _upsert_teammate_row(conn, invitee_teammate_id, display_name=proposal_row[12])
                 record_key_certificate(conn, membership_cert, inviter_teammate_id, inviter_private_key)
                 stored_device_key_id = _upsert_team_device_row(
                     conn, invitee_teammate_id, invitee_device_public_key
@@ -7819,7 +7812,7 @@ def finalize_admission(root_dir, participant_hex, team_name, proposal_id_hex):
                 endorsement_count = _count_valid_endorsements(conn, proposal_row, acceptance_row)
                 if endorsement_count < _verified_proposal_snapshot(proposal_row)["admission_quorum"]:
                     raise ValueError("Proposal has not met quorum")
-                invitee_teammate_id = proposal_row[9]
+                invitee_teammate_id = acceptance_row[2]
                 invitee_device_public_key = acceptance_row[10]
                 anchor_commit = _team_head_commit(team_sync_dir)
                 membership_cert = issue_membership_cert(
@@ -7828,9 +7821,8 @@ def finalize_admission(root_dir, participant_hex, team_name, proposal_id_hex):
                     issuer_private_key=inviter_private_key,
                     team_id=proposal_row[8],
                     issuer_teammate_id=self_teammate_id,
-                    admitted_teammate_id=invitee_teammate_id,
                 )
-                _upsert_teammate_row(conn, invitee_teammate_id, display_name=proposal_row[13])
+                _upsert_teammate_row(conn, invitee_teammate_id, display_name=proposal_row[12])
                 record_key_certificate(conn, membership_cert, self_teammate_id, inviter_private_key)
                 _upsert_team_device_row(conn, invitee_teammate_id, invitee_device_public_key)
                 _append_finalization(
@@ -8653,7 +8645,7 @@ def revoke_invitation(root_dir, participant_hex, team_name, invitation_id_hex):
             conn,
             record_id=invitation_id,
             constitution_digest=proposal_row[5],
-            expires_at=proposal_row[11],
+            expires_at=proposal_row[10],
         )
         if status not in {"awaiting_invitee", "awaiting_quorum"}:
             raise ValueError(f"Proposal is not revocable (status: {status})")

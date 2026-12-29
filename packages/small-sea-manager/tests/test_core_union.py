@@ -189,7 +189,7 @@ def test_removal_event_travels_by_core_union(playground_dir):
     from test_sender_key_rotation import _bootstrap_remote_teammate_installation
     from small_sea_manager.constitution_projection import record_key_certificate
     from wrasse_trust.identity import issue_membership_cert
-    from wrasse_trust.keys import ProtectionLevel, generate_key_pair
+    from wrasse_trust.keys import ProtectionLevel, generate_key_pair, teammate_id_for
 
     state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))
     alice_root, alice = state["alice_root"], state["alice_hex"]
@@ -200,11 +200,11 @@ def test_removal_event_travels_by_core_union(playground_dir):
         bob_root, bob, team_id, public, adopted_via="invitation-acceptance",
         evidence_ref="shared baseline", enrollment_completed=True,
     )
-    carol_id = b"C" * 16
     carol, _ = generate_key_pair(ProtectionLevel.DAILY)
+    carol_id = teammate_id_for(carol.public_key)
     cert = issue_membership_cert(
         carol, provisioning._participant_key_from_public(public),
-        private, team_id, alice_id, carol_id,
+        private, team_id, alice_id,
     )
     alice_sync = provisioning._team_sync_dir(alice_root, alice, "ProjectX")
     alice_repo = Repo(alice_sync / ".git", alice_sync)

@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from .keys import ParticipantKey
+from .keys import ParticipantKey, teammate_id_for
 
 
 class CertType(StrEnum):
@@ -223,9 +223,11 @@ def issue_membership_cert(
     issuer_private_key: bytes,
     team_id: bytes,
     issuer_teammate_id: bytes,
-    admitted_teammate_id: bytes,
 ) -> KeyCertificate:
-    """Issue a team-scoped membership cert for one teammate's initial device key."""
+    """Issue a team-scoped membership cert for one teammate's initial device key.
+
+    The key determines the teammate's ID, so the issuer has no say in it.
+    """
     return issue_cert(
         subject_key,
         issuer_key,
@@ -233,7 +235,7 @@ def issue_membership_cert(
         issuer_participant_id=issuer_teammate_id,
         cert_type=CertType.MEMBERSHIP,
         team_id=team_id,
-        claims={"teammate_id": admitted_teammate_id.hex()},
+        claims={"teammate_id": teammate_id_for(subject_key.public_key).hex()},
     )
 
 
@@ -303,10 +305,13 @@ def verify_membership_cert(
     issuer_public_key: bytes,
     team_id: bytes,
     issuer_teammate_id: bytes,
-    admitted_teammate_id: bytes,
     subject_public_key: bytes,
 ) -> bool:
-    """Verify a membership cert against explicit team/teammate/device constraints."""
+    """Verify a membership cert against explicit team/issuer/device constraints.
+
+    It must name the teammate ID that its key gives. Otherwise Carol could
+    certify a key of hers as Alice's.
+    """
     if cert.cert_type != CertType.MEMBERSHIP:
         return False
     if cert.team_id != team_id:
@@ -315,7 +320,7 @@ def verify_membership_cert(
         return False
     if cert.issuer_participant_id != issuer_teammate_id:
         return False
-    if cert.claims.get("teammate_id") != admitted_teammate_id.hex():
+    if cert.claims.get("teammate_id") != teammate_id_for(subject_public_key).hex():
         return False
     return verify_cert(cert, issuer_public_key)
 
@@ -365,7 +370,6 @@ def trusted_device_keys_by_teammate(
                     issuer_public_key=issuer_public_key,
                     team_id=team_id,
                     issuer_teammate_id=cert.issuer_participant_id,
-                    admitted_teammate_id=admitted_teammate_id,
                     subject_public_key=cert.subject_public_key,
                 ):
                     continue

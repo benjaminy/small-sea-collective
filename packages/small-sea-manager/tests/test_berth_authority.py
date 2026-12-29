@@ -29,8 +29,8 @@ from small_sea_manager.berth_authority import (
     ssh_fingerprint,
 )
 from wrasse_trust.constitution import sign_constitution_record
-from wrasse_trust.identity import issue_membership_cert, issue_device_link_cert
-from wrasse_trust.keys import ProtectionLevel, generate_key_pair
+from wrasse_trust.identity import CertType, issue_cert, issue_membership_cert, issue_device_link_cert
+from wrasse_trust.keys import ProtectionLevel, generate_key_pair, teammate_id_for
 
 TEAM = b"T" * 16
 BERTH = b"F" * 16
@@ -63,12 +63,13 @@ class Team:
     def __init__(self):
         self.alice, self.alice_private = _device()
         self.bob, self.bob_private = _device()
-        self.alice_id, self.bob_id = b"A" * 16, b"B" * 16
+        self.alice_id = teammate_id_for(self.alice.public_key)
+        self.bob_id = teammate_id_for(self.bob.public_key)
         self.certs = [
             issue_membership_cert(self.alice, self.alice, self.alice_private, TEAM,
-                                  self.alice_id, self.alice_id),
+                                  self.alice_id),
             issue_membership_cert(self.bob, self.alice, self.alice_private, TEAM,
-                                  self.alice_id, self.bob_id),
+                                  self.alice_id),
         ]
         self.modes = []
         self.delegations = []
@@ -105,9 +106,9 @@ def test_bootstrap_grant_scope():
 
     # A forged genesis: Mallory self-issues a membership and delegates to herself.
     mallory, mallory_private = _device()
-    mallory_id = b"M" * 16
+    mallory_id = teammate_id_for(mallory.public_key)
     team.certs.append(issue_membership_cert(mallory, mallory, mallory_private, TEAM,
-                                            mallory_id, mallory_id))
+                                            mallory_id))
     mallory_key = team.delegate(mallory_id, mallory_private)
     assert _judge(team.view(), mallory_key).result is R.MISSING_AUTHORITY
     # Adopting a different anchor is a different view, not a verification of Alice's.
@@ -180,7 +181,8 @@ def test_view_identifier_tracks_only_relevant_records():
     # Records that do not enter the view leave its identifier alone.
     team.delegate(team.bob_id, team.bob_private)  # Bob holds nothing
     mallory, mallory_private = _device()
-    team.certs.append(issue_membership_cert(mallory, mallory, mallory_private, TEAM, b"M" * 16, b"M" * 16))
+    team.certs.append(issue_membership_cert(mallory, mallory, mallory_private, TEAM,
+                                            teammate_id_for(mallory.public_key)))
     tampered = team.delegations[0]
     team.delegations.append(type(tampered)(**{**tampered.__dict__, "berth_id": OTHER_BERTH,}))
     team.certs.reverse()
@@ -244,9 +246,9 @@ def test_manager_stores_self_delegation_in_team_core(playground_dir, monkeypatch
 def test_self_grants_and_cycles_do_not_escape_ambiguity():
     team = Team()
     carol, carol_private = _device()
-    carol_id = b"C" * 16
+    carol_id = teammate_id_for(carol.public_key)
     team.certs.append(issue_membership_cert(carol, team.alice, team.alice_private, TEAM,
-                                            team.alice_id, carol_id))
+                                            team.alice_id))
     grant = lambda author_id, author, private, to, mode: team.modes.append(
         _mode(author_id, author, private, to, BERTH, mode))
     grant(team.alice_id, team.alice, team.alice_private, team.bob_id, "automatic")
@@ -361,6 +363,19 @@ def test_self_removal_has_no_effect():
     assert team.view(removals=[_removal(team, target=team.alice_id)]) == team.view()
 
 
+def test_a_membership_cannot_name_someone_elses_id():
+    """Bob certifies a key of his own as Alice's, and as Dan's."""
+    team = Team()
+    dan_id, _ = _enroll(team)
+    before = team.view()
+    for victim in (team.alice_id, dan_id):
+        key, _private = _device()
+        team.certs.append(issue_cert(
+            key, team.bob, team.bob_private, issuer_participant_id=team.bob_id,
+            cert_type=CertType.MEMBERSHIP, team_id=TEAM, claims={"teammate_id": victim.hex()}))
+    assert team.view() == before
+
+
 def test_effective_removal_suppresses_target_keys_and_grants():
     team = Team()
     linked, _private = _device()
@@ -382,21 +397,19 @@ def test_removal_withdraws_grants_issued_by_target():
     team = Team()
     team.modes.append(_mode(team.alice_id, team.alice, team.alice_private,
                             team.bob_id, BERTH, "automatic"))
-    for teammate_id in (b"C" * 16, b"D" * 16, b"E" * 16):
-        key, _private = _device()
-        issuer, private, issuer_id = (
-            (team.bob, team.bob_private, team.bob_id) if teammate_id == b"E" * 16
-            else (team.alice, team.alice_private, team.alice_id))
-        team.certs.append(issue_membership_cert(key, issuer, private, TEAM, issuer_id, teammate_id))
+    carol_id, _ = _enroll(team)
+    dan_id, _ = _enroll(team)
+    eve_id, _ = _enroll(team, team.bob_id, team.bob, team.bob_private)
+    for teammate_id in (carol_id, dan_id, eve_id):
         team.modes.append(_mode(team.bob_id, team.bob, team.bob_private,
                                 teammate_id, BERTH, "automatic"))
     team.modes.append(_mode(team.alice_id, team.alice, team.alice_private,
-                            b"D" * 16, BERTH, "automatic"))
-    assert team.view().holds(b"C" * 16, BERTH) is Standing.HELD
+                            dan_id, BERTH, "automatic"))
+    assert team.view().holds(carol_id, BERTH) is Standing.HELD
     view = team.view(removals=[_removal(team)])
-    assert view.holds(b"C" * 16, BERTH) is None
-    assert view.holds(b"D" * 16, BERTH) is Standing.HELD
-    assert b"E" * 16 not in view.trusted_keys
+    assert view.holds(carol_id, BERTH) is None
+    assert view.holds(dan_id, BERTH) is Standing.HELD
+    assert eve_id not in view.trusted_keys
 
 
 def test_late_certificate_cannot_restore_removed_teammate():
@@ -404,8 +417,7 @@ def test_late_certificate_cannot_restore_removed_teammate():
     removal = _removal(team)
     before = team.view(removals=[removal])
     later, _private = _device()
-    team.certs.append(issue_membership_cert(later, team.alice, team.alice_private,
-                                            TEAM, team.alice_id, team.bob_id))
+    team.certs.append(issue_device_link_cert(later, team.bob, team.bob_private, TEAM, team.bob_id))
     assert team.view(removals=[removal]) == before
 
 
@@ -423,13 +435,13 @@ def _grant_both(team, author_id, author, private, target):
         team.modes.append(_mode(author_id, author, private, target, berth, "automatic"))
 
 
-def _enroll(team, teammate_id, issuer_id=None, issuer=None, private=None):
-    key, secret = _device()
+def _enroll(team, issuer_id=None, issuer=None, private=None):
+    key, _private = _device()
     team.certs.append(issue_membership_cert(
         key, issuer or team.alice, private or team.alice_private, TEAM,
-        issuer_id or team.alice_id, teammate_id,
+        issuer_id or team.alice_id,
     ))
-    return key, secret
+    return teammate_id_for(key.public_key), key
 
 
 def test_mutual_removal_is_disputed_and_pauses_both():
@@ -453,8 +465,7 @@ def test_mutual_removal_is_disputed_and_pauses_both():
 
 def test_removal_undermining_its_own_author_is_disputed():
     team = Team()
-    carol_id = b"C" * 16
-    carol, _ = _enroll(team, carol_id)
+    carol_id, carol = _enroll(team)
     _grant_both(team, team.alice_id, team.alice, team.alice_private, team.bob_id)
     _grant_both(team, team.bob_id, team.bob, team.bob_private, carol_id)
     removal = _removal(team, carol_id, carol.public_key, team.bob_id)
@@ -472,9 +483,7 @@ def test_removal_undermining_its_own_author_is_disputed():
 def test_independent_removals_both_take_effect():
     team = Team()
     _grant_both(team, team.alice_id, team.alice, team.alice_private, team.bob_id)
-    carol_id, dan_id = b"C" * 16, b"D" * 16
-    for target in (carol_id, dan_id):
-        _enroll(team, target)
+    (carol_id, _), (dan_id, _) = _enroll(team), _enroll(team)
     removals = [_removal(team, target=carol_id),
                 _removal(team, team.bob_id, team.bob.public_key, dan_id, b"S" * 32)]
     view = team.view(removals=removals)
@@ -502,7 +511,7 @@ def test_anchor_removal_needs_local_resolution():
     assert team.view(removals=[other]).identifier != view.identifier
     # Existing local anchor selection changes which teammate needs resolution.
     team.certs.append(issue_membership_cert(
-        team.bob, team.bob, team.bob_private, TEAM, team.bob_id, team.bob_id))
+        team.bob, team.bob, team.bob_private, TEAM, team.bob_id))
     resolved = team.view(anchor=team.bob.public_key, removals=[removal])
     assert resolved.anchor_removals_pending == ()
     assert resolved.effective_removals == (removal.event_id,)
@@ -527,10 +536,7 @@ def test_berth_may_end_without_integrator():
 def test_dispute_result_is_order_independent():
     from itertools import permutations
     team = Team()
-    carol_id, dan_id, eve_id = b"C" * 16, b"D" * 16, b"E" * 16
-    carol, _ = _enroll(team, carol_id)
-    for target in (dan_id, eve_id):
-        _enroll(team, target)
+    (carol_id, carol), (dan_id, _), (eve_id, _) = (_enroll(team) for _ in range(3))
     for target in (team.bob_id, carol_id):
         _grant_both(team, team.alice_id, team.alice, team.alice_private, target)
     removals = [
@@ -562,16 +568,12 @@ def test_disputed_removals_change_view_identifier():
     assert other.identifier != view.identifier
 
 
-def test_removal_losing_only_its_signer_trust_is_disputed():
+def test_removal_that_costs_its_signer_their_trust_is_disputed():
     team = Team()
-    carol_id = b"C" * 16
-    carol, _ = _enroll(team, carol_id, team.bob_id, team.bob, team.bob_private)
-    # Another Carol key survives independently, so standing alone would pass.
-    other_carol, _ = _enroll(team, carol_id)
+    # Bob vouched for Carol, though Alice gave her standing.
+    carol_id, carol = _enroll(team, team.bob_id, team.bob, team.bob_private)
     _grant_both(team, team.alice_id, team.alice, team.alice_private, carol_id)
     removal = _removal(team, carol_id, carol.public_key, team.bob_id)
-    surviving_signer = _removal(team, carol_id, other_carol.public_key, team.bob_id)
-    assert team.view(removals=[surviving_signer]).effective_removals == (removal.event_id,)
     view = team.view(removals=[removal])
     assert view.effective_removals == ()
     assert view.disputed_removals == (removal.event_id,)
@@ -580,8 +582,7 @@ def test_removal_losing_only_its_signer_trust_is_disputed():
 
 def test_removal_targeting_a_disputed_author_joins_the_dispute():
     team = Team()
-    carol_id = b"C" * 16
-    carol, _ = _enroll(team, carol_id)
+    carol_id, carol = _enroll(team)
     for target in (team.bob_id, carol_id):
         _grant_both(team, team.alice_id, team.alice, team.alice_private, target)
     removals = [
@@ -594,22 +595,3 @@ def test_removal_targeting_a_disputed_author_joins_the_dispute():
     assert view.effective_removals == ()
     assert view.disputed_removals == tuple(r.event_id for r in removals)
     assert view.holds(team.alice_id, OTHER_BERTH) is Standing.AMBIGUOUS
-
-
-def test_removal_rechecks_authors_paused_by_an_earlier_iteration():
-    team = Team()
-    carol_id, dan_id = b"C" * 16, b"D" * 16
-    dependent_key, _ = _enroll(team, carol_id, team.bob_id, team.bob, team.bob_private)
-    independent_key, _ = _enroll(team, carol_id)
-    _enroll(team, dan_id)
-    _grant_both(team, team.alice_id, team.alice, team.alice_private, carol_id)
-    removals = [
-        _removal(team, carol_id, dependent_key.public_key, team.bob_id),
-        _removal(team, carol_id, independent_key.public_key, dan_id, b"S" * 32),
-    ]
-    # Only the first loses its signer in the initial trial; the second works alone.
-    assert team.view(removals=[removals[1]]).effective_removals == (removals[1].event_id,)
-    view = team.view(removals=removals)
-    assert view.effective_removals == ()
-    assert view.disputed_removals == tuple(r.event_id for r in removals)
-    assert dan_id in view.trusted_keys

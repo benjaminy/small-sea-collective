@@ -56,7 +56,9 @@ Each Manager/Hub installation serves exactly one participant. There is no multi-
                                     (used on devices without a hardware secure enclave)
 ```
 
-All IDs are UUIDv7 (time-ordered, random), stored as 16-byte BLOBs.
+All IDs are UUIDv7 (time-ordered, random), stored as 16-byte BLOBs, except teammate IDs.
+A teammate ID is a fingerprint of the first device key that the person used in the team (`teammate_id_for` in `wrasse_trust/keys.py`).
+So nobody can certify a key of their own as someone else's: a membership certificate that names any other ID is ignored.
 
 ---
 
@@ -270,11 +272,13 @@ Routine device linking always creates a fresh device key and never copies an exi
 A device therefore cannot impersonate a lost sibling, even when the same person controls both.
 
 The target Manager allows a participant to prepare a separate per-team recovery key and the supporting recovery data in advance for storage outside routine Small Sea sync.
-Using that material is a loud, separate ceremony that authorizes a fresh device key for the existing teammate UUID and appends a signed recovery event to Core.
+Using that material is a loud, separate ceremony that authorizes a fresh device key for the existing teammate ID and appends a signed recovery event to Core.
+One of the person's own devices must have signed for the recovery key beforehand.
+A teammate can't vouch for it later, because the ID comes from the person's first key.
 The final protocol must bind the current Core state, expose replay or rollback attempts, and retire or rotate used recovery capability where appropriate.
 
 If the participant has neither an enrolled sibling device nor usable prepared recovery material, Manager must not manufacture continuity.
-It guides the person through tier-two recovery: create a new per-team teammate UUID, seek fresh admission, and rebuild the relevant connections.
+It guides the person through tier-two recovery: create a new per-team teammate ID, seek fresh admission, and rebuild the relevant connections.
 The backup format, storage UX, and signed recovery-event schema are not implemented yet.
 
 #### Linked-device team bootstrap into an existing team
@@ -565,7 +569,8 @@ See §Invitation Protocol for the full step-by-step.
 
 #### Create invitation
 
-Initiates an invitation proposal: allocates a fresh UUIDv7 `teammate_id` for the prospective invitee, records the inviter's signed proposal in team DB, commits, and returns a token for out-of-band delivery to the invitee.
+Initiates an invitation proposal: records the inviter's signed proposal in team DB, commits, and returns a token for out-of-band delivery to the invitee.
+The proposal doesn't name the invitee's `teammate_id`, which comes from a key that they make when they accept.
 
 The invitee has none of the team's keys yet, so provisioning also packs the committed Core into one bundle, the **snapshot**, and locks it with a new key that is used for nothing else.
 The Manager asks the Hub to store it (`POST /manager/invitation_snapshot`) when the person creates the invitation.
@@ -578,7 +583,7 @@ Current inputs: `team_name`, optional `invitee_label`, `role` (default: steward)
 
 Token contents: proposal ID, nonce, team name, inviter teammate ID, inviter display
 name, inviter cloud endpoint (protocol + URL only — no credentials), the
-pre-allocated invitee `teammate_id`, the ID of the inviter's device key, the
+ID of the inviter's device key, the
 invitee label, and the snapshot's key, head and SHA-256.
 The inviter's device signs the IDs, the snapshot fields and the authority anchor.
 
@@ -1505,12 +1510,12 @@ Alice (inviter)                    Bob (invitee)         Other Core integrators
 
 **Token contents:** proposal ID, nonce, team name, inviter teammate ID, inviter
 display name, inviter cloud endpoint (protocol + URL only — no credentials),
-pre-allocated invitee `teammate_id`, inviter device key ID, and the key, head and
+inviter device key ID, and the key, head and
 SHA-256 of the copy of Core to start from.
 
 **Acceptance blob contents:** proposal ID, nonce, the invitee's concrete device
-bootstrap-encryption key and signing key, confirmation of the inviter-allocated
-`teammate_id`. No cloud endpoint — transport is not part of the admission
+bootstrap-encryption key and signing key, and the `teammate_id`
+that the signing key gives. No cloud endpoint — transport is not part of the admission
 transcript.
 
 **Security model:** Inviter's bucket is publicly readable (anonymous reads via

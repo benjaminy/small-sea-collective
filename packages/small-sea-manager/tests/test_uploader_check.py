@@ -15,7 +15,7 @@ from small_sea_manager.constitution_projection import record_key_certificate
 from small_sea_note_to_self import upload_keys
 from sqlalchemy import create_engine
 from test_upload_key_delivery import TEAM, team  # noqa: F401  (fixture)
-from wrasse_trust.identity import issue_membership_cert
+from wrasse_trust.identity import CertType, issue_cert
 from wrasse_trust.keys import key_id_from_public
 
 PLACE = b"Alice's plans"
@@ -81,24 +81,25 @@ def test_a_false_row_in_core_does_not_make_a_key_alices(team):
         read(alice, upload(bob, secret=alice.key().secret), alice)
 
 
-@pytest.mark.xfail(strict=True, reason="any teammate can certify a key as someone else's")
 def test_a_false_certificate_does_not_make_a_key_alices(team):
     """Bob signs a certificate saying that a key of his is Alice's, and Alice takes in his Core."""
     alice, bob = team
     private, public = fresh_key()
     bobs_private, bobs_public = provisioning.get_current_team_device_key(*bob.me)
-    certificate = issue_membership_cert(
+    certificate = issue_cert(
         provisioning._participant_key_from_public(public),
         provisioning._participant_key_from_public(bobs_public),
-        bobs_private, bob.team_id, bob.teammate, alice.teammate)
+        bobs_private, bob.teammate, CertType.MEMBERSHIP, team_id=bob.team_id,
+        claims={"teammate_id": alice.teammate.hex()})
     engine = create_engine(f"sqlite:///{bob.sync / 'core.db'}")
     with engine.begin() as conn:
         record_key_certificate(conn, certificate, bob.teammate, bobs_private)
     engine.dispose()
     provisioning._record_uncommitted_core_database(*bob.me)
     alice.hear(bob)
-    with pytest.raises(crypto.PublicationExn):
+    with pytest.raises(crypto.DeviceOwnershipUnavailableExn):
         read(alice, upload(alice, signer=private), alice)
+    assert key_id_from_public(public) not in alice.prepare()  # nor is it sent her keys
 
 
 def test_bob_claiming_alices_computer_stops_reads_but_gains_him_nothing(team):
