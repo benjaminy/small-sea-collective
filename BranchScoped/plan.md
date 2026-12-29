@@ -17,6 +17,14 @@ We already have that one.
 For each example, write down what the app asks the Hub to do and what a person can conclude from the answer.
 If the answer falls short, show where and why.
 
+The three examples ask different things of the same identities:
+
+| Example | What the Hub needs to establish |
+| --- | --- |
+| Kept work | This device produced this work, and here is what I know about its authority. |
+| Rendezvous | I am talking to that device now, and until this time. |
+| The Hedgerow | Someone I can identify says this, and here is how far back I can check. |
+
 This is a big branch.
 Each numbered step ends with something worth merging, so we can stop after any of them.
 
@@ -79,8 +87,29 @@ The Manager decides team membership.
 Each Hub applies its own device's view and checks the evidence for the app.
 Neither app opens Core or handles team keys.
 
-**Done when** a person has answered these about The Hedgerow's cards:
-would they read a post on Jo's word, and would they put their own name on carrying it further?
+Then sketch the calls each app would make to its Hub and the answers it would get, in about a page for each app.
+Revisit both sketches after each working example, so that neither app's needs get settled by the other's code.
+
+**Done when** both sketches exist and a person has answered these.
+
+About The Hedgerow's cards:
+
+- Would you read a post on Jo's word?
+- Would you put your own name on carrying it further?
+- Gardeners has its own Alice.
+  Is she the Alice on the card?
+
+About Rendezvous, with the answer we expect:
+
+- Does accepting an invitation mean sharing back?
+  No, that's a separate choice.
+- Can I see who receives my positions?
+  Yes, always, by person and device.
+- Can I add someone without starting again?
+  Yes.
+- What happens if the connection drops and returns?
+  Sharing resumes by itself until the end time.
+  Once someone stops or the time runs out, it takes a new invitation.
 
 ## 2. Let two Hubs talk
 
@@ -88,22 +117,29 @@ Alice's Hub offers a live session to one teammate.
 One of that teammate's devices accepts, and the two Hubs pass the app's bytes until either side stops or the time runs out.
 That is the whole slice.
 
-1. Alice's Hub makes a fresh key for this session and signs an offer with her team-device key.
-   The offer names the team, the app, both people, the end time and where to connect.
-2. The offer travels the way everything else does today, through storage and a notification.
-   No position ever goes that way.
-3. Bob accepts on his phone.
-   His Hub checks the offer against its own view of the team, makes its own fresh key, and connects.
-4. Alice's Hub checks that the connecting key was signed by one of Bob's devices, for this session.
-   Only then does it send anything.
-5. When the session ends, both Hubs discard its keys.
+These must be true, however we do it:
+
+- Each Hub knows which device of which teammate it is talking to, by its own view of the team, before it sends anything.
+- Both sides agree on the team, the app, the two people and the end time.
+- The invitation travels the way everything else does today, through storage and a notification.
+  No position ever goes that way.
+- Someone who records the traffic, and later takes everything a device kept, can't open it.
+
+First find out how much of this Iroh does for us.
+It names each device by an Ed25519 key, the kind our devices already have for each team.
+So try the version with nothing new in it:
+Bob's Hub connects with its existing team-device key, Alice's Hub looks that key up in its view of the team, and the invitation is an ordinary upload, which the Hub already signs and checks.
+
+Two things could rule that out.
+A relay would see the same device key every time, and one key would sign both our records and the connection.
+If either matters, make a fresh key for each session and sign it with the device's key.
 
 A Hub that learns of a removal checks its open sessions and ends any with that person.
 Nobody can make Bob's Hub forget what it received.
 
-Try Iroh for the connection.
 In a probe on December 29, 2026, two endpoints in one Python process connected over loopback with relays switched off and exchanged datagrams.
-Each saw the other's correct key, and a connection attempt that expected a different key failed.
+Each saw the other's correct key, including when we supplied ordinary Ed25519 keys made outside Iroh.
+A connection attempt that expected a different key failed.
 That was version 2.0.0, released eight days earlier.
 Version 1.0 is six months old, so expect the interface to move, and keep it behind the Hub.
 The endpoint also opened a port on every IPv6 address although we asked for loopback only; find out how to stop that.
@@ -114,9 +150,9 @@ Micro tests use loopback only.
 
 **Done when** two Hubs in separate processes pass bytes for a test app, and refuse:
 
-- an offer or an answer signed by a stranger or by a removed teammate
+- an invitation or a connection from a stranger or a removed teammate
 - a real answer to one session, replayed in another
-- an offer meant for Carol, answered by Bob
+- an invitation meant for Carol, answered by Bob
 
 ## 3. Find each other at a festival
 
@@ -138,7 +174,9 @@ Let Bob choose whether to share back.
   Her Hub should stop sending immediately, even if Bob's phone still shows the last position.
   Repeat with Alice's whole installation asleep through the agreed end time.
   On waking, her Hub must check expiry before sending another position.
-  A late invitation or a reconnect mustn't restart sharing.
+  Neither a late invitation nor a reconnect may restart sharing that has ended.
+- Drop Bob's connection for a minute and bring it back before the end time.
+  Sharing should resume without asking anyone.
 - Cut Bob off until after the end time.
   His app should say that sharing has ended, and stop presenting the old position as live.
 - Remove Bob from the team while Alice is sharing.
@@ -186,9 +224,15 @@ A signature on a reference to a Constitution tells us which view the signer name
   It should be rejected as hers.
 - Have someone else in Book Club claim Dee's School Parents key.
   Without her signature from both sides, it should fail.
-- Have Dee invent a post by Alice.
-  Everything checks out, because nobody downstream can tell.
-  Show the reader the card and ask what they think it proves.
+- Have Dee invent an Alice who doesn't exist, and a post by her.
+  A reader who was never in School Parents can't tell.
+  Show them the card and ask what they think it proves.
+- Have Dee put invented words in the real Alice's mouth.
+  Give them to two Gardeners readers, one of whom also belongs to School Parents, unknown to Jo.
+  That reader's app can ask through its School Parents session, so each session still answers only for its own team.
+  Can it explain why it knows more than the other reader's?
+- Put a different Alice in Gardeners.
+  Nothing connects her to the Alice on the card, and the card shouldn't let anyone think so.
 
 Step 1's answers decide whether an unproven earlier hop pauses onward carrying or only labels it.
 If it pauses, every carry like Jo's will stop for a decision, so count how often that happens.
