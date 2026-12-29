@@ -264,15 +264,19 @@ def _seal(private_key, public_key, team_id, target, bundle, contents_id, content
 
 def receive_delivery(
     root_dir, participant_hex, team_name, payload: bytes, *,
-    expected_teammate_id: bytes, accept_introduction=False,
+    expected_teammate_id: bytes, accept_introduction=False, looking_for: bytes | None = None,
 ) -> bool:
-    """Keep the keys in a delivery. Return False if we have already taken in the same list.
+    """Keep the keys in a delivery. Return False if it told us nothing new.
 
     The sender must be a computer of `expected_teammate_id`, who may have been
-    removed since, and of no other teammate. With `accept_introduction`, a computer that we haven't heard
-    of is accepted if the Constitution events in the delivery show that it is
-    theirs, and those events are stored in Core. Only the Manager passes it,
-    since the Hub doesn't write Constitution events.
+    removed since, and of no other teammate.
+
+    With `accept_introduction`, a sender that we haven't heard of is accepted if
+    the Constitution events in the delivery show that it is theirs, and those
+    events are stored in Core. `looking_for` is the key ID of another computer
+    of theirs, whose upload we met without knowing whose it was. If a sender
+    that we know can show that, its events are stored too. Only the Manager
+    passes these, since the Hub doesn't write Constitution events.
     """
     team_id, self_in_team = p._team_row(root_dir, participant_hex, team_name)
     _private_key, public_key = p.get_current_team_device_key(root_dir, participant_hex, team_name)
@@ -293,12 +297,16 @@ def receive_delivery(
     if owners != {expected_teammate_id} and (owners or not accept_introduction):
         raise DeliveryRefused("The sender is not a computer of the expected teammate")
     sender_id = p.key_id_from_public(sender)
+    # The Hub may have kept this delivery's keys already and left the events to us.
+    introduces = (owners and accept_introduction and looking_for is not None
+                  and not p.has_heard_of_device(root_dir, participant_hex, team_name, looking_for))
     with closing(_local_db(root_dir, participant_hex)) as conn:
-        if owners and conn.execute(
+        have_keys = bool(owners) and conn.execute(
             "SELECT 1 FROM upload_key_receipt WHERE team_id = ? AND sender_device_key_id = ? "
             "AND contents_id = ?", (team_id, sender_id, contents_id)
-        ).fetchone():
-            return False
+        ).fetchone() is not None
+    if have_keys and not introduces:
+        return False
 
     # Everything decrypted is checked before an introduction can change Core.
     keys, events = _open(root_dir, participant_hex, team_id, body)
@@ -306,10 +314,18 @@ def receive_delivery(
         raise DeliveryRefused("The delivery does not hold the keys that it names")
     if not owners:
         p._accept_device_introduction(
-            root_dir, participant_hex, team_name, team_id, expected_teammate_id, sender, events)
+            root_dir, participant_hex, team_name, team_id, expected_teammate_id, sender_id, events)
     elif accept_introduction:
         # An earlier introduction may have been stored but not recorded in Git.
         p._record_uncommitted_core_database(root_dir, participant_hex, team_name)
+    if introduces:
+        try:
+            p._accept_device_introduction(
+                root_dir, participant_hex, team_name, team_id, expected_teammate_id, looking_for, events)
+        except ValueError:
+            introduces = False  # this sender can't say whose it is, but its keys are still good
+    if have_keys:
+        return introduces
 
     with closing(_local_db(root_dir, participant_hex)) as conn, conn:
         if expected_teammate_id == self_in_team:

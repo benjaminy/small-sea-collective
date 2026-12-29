@@ -330,6 +330,50 @@ def test_a_failed_read_can_bring_in_a_laptop_that_bob_has_not_heard_of(team):
         *bob.me, provisioning.get_current_team_device_key(*laptop.me)[1]) == {phone.teammate}
 
 
+@pytest.mark.parametrize("hub_was_first, ask_another_first", [(False, False), (True, False), (True, True)],
+                         ids=["manager-first", "hub-first", "one-that-cannot-say-is-asked-first"])
+def test_a_computer_that_left_nothing_can_be_introduced_by_another(
+    team, monkeypatch, hub_was_first, ask_another_first
+):
+    """Alice's laptop is gone, and Bob never heard of it. Her phone knows it and has its key.
+    A made-up tablet of hers, which hasn't heard of the laptop, may be asked first.
+    """
+    phone, bob = team
+    says_nothing = phone.prepare()[bob.id].payload
+    laptop = phone.link_laptop()
+    phone.hear(laptop)
+    phone.receive(laptop.prepare()[phone.id], laptop)
+    tablets_public = bytes(32)
+    tablet = provisioning.key_id_from_public(tablets_public)
+    left = {tablet: says_nothing, phone.id: phone.prepare()[bob.id].payload}
+    phones_public = provisioning.get_current_team_device_key(*phone.me)[1]
+    monkeypatch.setattr(provisioning, "get_current_recipient_device_keys_by_teammate",
+                        lambda *args: {phone.teammate: [tablets_public] * ask_another_first + [phones_public]})
+    if hub_was_first:
+        assert bob.receive(left[phone.id], phone)
+        assert bob.holds(laptop.key())
+        assert not provisioning.has_heard_of_device(*bob.me, laptop.id)  # the Hub leaves that to the Manager
+
+    def look(deliveries):
+        return collect(bob, phone.teammate, deliveries, laptop.id, laptop.key(), "device_ownership_unavailable")
+
+    assert look(left) == (True, [laptop.id] + [tablet] * ask_another_first + [phone.id])
+    assert bob.holds(laptop.key())
+    assert provisioning.get_uploader_owners(
+        *bob.me, provisioning.get_current_team_device_key(*laptop.me)[1]) == {phone.teammate}
+    assert look({phone.id: left[phone.id]})[0] is False  # nothing more to learn
+
+
+def test_a_known_computer_that_cannot_introduce_another_still_gives_its_keys(team):
+    phone, bob = team
+    left = {phone.id: phone.prepare()[bob.id].payload}
+    stranger = b"\7" * 16
+    looked = [collect(bob, phone.teammate, left, stranger, phone.key(), "device_ownership_unavailable")[0]
+              for _ in range(2)]
+    assert looked == [True, False]
+    assert bob.holds(phone.key()) and not provisioning.has_heard_of_device(*bob.me, stranger)
+
+
 def test_a_failed_read_finds_nothing_in_a_false_delivery(team):
     phone, bob = team
     delivery = phone.prepare()[bob.id].payload

@@ -383,13 +383,14 @@ In a team of two, that is the only way they can hear from each other.
   By the same reasoning, someone whose removal is disputed can't read any folder that was uploaded while they were out, even if the team later sides with them.
   I haven't tested that with Files.
   The Manager has no way yet to settle such a dispute, so whoever builds that should include uploading the folders again.
-- **One of Alice's computers can get stuck if two are linked at the same time.**
-  Say her phone links a tablet while her laptop links a desktop.
-  The desktop uploads Core, and is gone for good before it hears of the tablet, so it leaves no keys for the tablet.
-  The tablet then can't tell whose upload that was, and can't read anything that builds on it.
-  A full upload used to hide this.
-  I reproduced it by withholding what the desktop had left.
-  Her other computers do know the desktop, and their deliveries already carry the records that prove it, but the tablet ignores those records.
+
+**Fixed since: one of Alice's computers could get stuck if two were linked at the same time.**
+Say her phone links a tablet while her laptop links a desktop.
+The desktop uploads Core, and is gone for good before it hears of the tablet, so it leaves no keys for the tablet.
+The tablet couldn't tell whose upload that was, or read anything that builds on it, and a full upload used to hide this.
+Her other computers' deliveries already carried the records that say whose it was, and now the tablet uses them.
+It checks those records from its own anchor, just as it does when a new computer introduces itself.
+If none of her other computers knows the desktop either, the tablet still can't read past that upload.
 
 ### 7. Bring the documents up to date
 

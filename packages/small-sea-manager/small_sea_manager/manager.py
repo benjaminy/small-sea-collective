@@ -2146,8 +2146,9 @@ class TeamManager:
 
         Tries the computer that made the upload, then the teammate's others,
         since any of them may hold the key and the first may be gone. If we
-        haven't heard of the first, its delivery introduces it, and we accept
-        that only if our anchored view then makes it this teammate's.
+        haven't heard of the first, any of these deliveries may introduce it,
+        and we accept that only if our anchored view then makes it this
+        teammate's.
         """
         if exc.key_label is None or exc.reason not in (
             "upload_key_unavailable", "device_ownership_unavailable"
@@ -2161,6 +2162,7 @@ class TeamManager:
             for key in provisioning.get_current_recipient_device_keys_by_teammate(*team).get(teammate, ())
             if key != this_device
         ]
+        writer = bytes.fromhex(exc.writer_device_key_id) if exc.writer_device_key_id else None
         progress = False
         for device_hex in dict.fromkeys(devices):
             try:
@@ -2173,11 +2175,13 @@ class TeamManager:
                 continue
             try:
                 progress |= upload_key_delivery.receive_delivery(
-                    *team, delivery, expected_teammate_id=teammate, accept_introduction=True)
+                    *team, delivery, expected_teammate_id=teammate, accept_introduction=True,
+                    looking_for=writer)
             except ValueError as err:
                 _LOG.warning("Did not accept the upload keys from %s: %s", device_hex[:8], err)
                 continue
-            if upload_key_delivery.holds_key(*team, label):
+            if upload_key_delivery.holds_key(*team, label) and (
+                    writer is None or provisioning.has_heard_of_device(*team, writer)):
                 break
         return progress
 

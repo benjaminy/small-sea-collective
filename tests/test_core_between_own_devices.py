@@ -426,8 +426,13 @@ def test_two_new_devices_that_both_publish_recover_from_a_missing_key(linked, tm
     assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [4] * 4
 
 
-@pytest.mark.parametrize("whole", [False, True], ids=["builds_on_ds_upload", "whole_history"])
-def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tmp_path, monkeypatch, whole):
+@pytest.mark.parametrize("cs_upload, d_left_keys_for_a", [
+    ("builds on D's", True), ("builds on D's", False), ("whole history", True)],
+    ids=["builds_on_ds_upload", "d_left_nothing_for_a", "whole_history"])
+def test_a_device_accepts_another_it_first_meets_inside_combined_core(
+    linked, tmp_path, monkeypatch, cs_upload, d_left_keys_for_a
+):
+    whole = cs_upload == "whole history"
     a, b = linked.manager_a, linked.manager_b
     _exchange(b)
     linked.a.watcher_pass()
@@ -447,8 +452,9 @@ def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tm
     assert _exchange(c) == "published"
 
     # D is off from here on, and A hasn't heard of it. C's upload builds on one
-    # that D made, so the missing key leads A to what D left for it. If C sent
-    # the whole history, A needs no key of D's, but D signed commits in it.
+    # that D made, so the missing key leads A to what D left for it, or, if D
+    # went before it heard of A, to what C left. If C sent the whole history, A
+    # needs no key of D's, but D signed commits in it.
     for device in (linked.a, linked.b, device_c, linked.a):
         device.watcher_pass()
     assert [len(keys) for keys in _trusted_keys(a).values()] == [3]
@@ -460,9 +466,17 @@ def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tm
         return await receive(team, teammate, exc)
 
     monkeypatch.setattr(a, "_collect_missing_keys", recorded)
-    assert _exchange(a) == "up_to_date"
     _private_key, ds_key = provisioning.get_current_team_device_key(device_d.root, linked.alice_hex, TEAM)
-    assert asked == ([] if whole else [provisioning.key_id_from_public(ds_key).hex()])
+    ds_id = provisioning.key_id_from_public(ds_key).hex()
+    from_hub = SmallSeaSession.upload_key_delivery
+
+    async def without_ds(session, teammate, device):
+        return None if device == ds_id else await from_hub(session, teammate, device)
+
+    if not d_left_keys_for_a:
+        monkeypatch.setattr(SmallSeaSession, "upload_key_delivery", without_ds)
+    assert _exchange(a) == "up_to_date"
+    assert asked == ([] if whole else [ds_id])
     assert [len(keys) for keys in _trusted_keys(a).values()] == [4]
     for device in (linked.a, linked.b, device_c):
         device.watcher_pass()

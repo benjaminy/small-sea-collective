@@ -4459,21 +4459,32 @@ def _anchored_trusted_keys(conn, root_dir, participant_hex, team_id) -> dict[byt
     return dict(view.trusted_keys) if view else {}
 
 
-def _anchored_owners(conn, root_dir, participant_hex, team_id, public_key) -> set[bytes]:
-    """The teammates whose devices include this key, in the anchored view."""
+def _anchored_owners(conn, root_dir, participant_hex, team_id, device_key_id) -> set[bytes]:
+    """The teammates whose devices include this one, in the anchored view."""
     return {
         teammate
         for teammate, keys in _anchored_trusted_keys(conn, root_dir, participant_hex, team_id).items()
-        if public_key in keys
+        if device_key_id in map(key_id_from_public, keys)
     }
 
 
 def get_uploader_owners(root_dir, participant_hex, team_name, public_key: bytes) -> set[bytes]:
     """The teammates who ever had a computer with this key, including anyone since removed.
 
-    Traced from this device's adopted anchor. It says whose an upload is, and
-    not whether we still accept their work.
+    It says whose an upload is, and not whether we still accept their work.
     """
+    ever = _device_keys_ever_trusted(root_dir, participant_hex, team_name)
+    return {teammate for teammate, keys in ever.items() if public_key in keys}
+
+
+def has_heard_of_device(root_dir, participant_hex, team_name, device_key_id: bytes) -> bool:
+    """Can we tell whose computer this is, or was?"""
+    ever = _device_keys_ever_trusted(root_dir, participant_hex, team_name)
+    return any(device_key_id == key_id_from_public(key) for keys in ever.values() for key in keys)
+
+
+def _device_keys_ever_trusted(root_dir, participant_hex, team_name) -> dict[bytes, set[bytes]]:
+    """Every teammate's device keys traced from our adopted anchor, whatever was removed since."""
     team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
     engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
     try:
@@ -4482,10 +4493,10 @@ def get_uploader_owners(root_dir, participant_hex, team_name, public_key: bytes)
             _anchor_teammate, trusted, _digests = berth_authority._anchored_trust(
                 _load_team_certificates(conn, team_id), team_id, anchor)
     except berth_authority.MissingAuthorityAnchor:
-        return set()
+        return {}
     finally:
         engine.dispose()
-    return {teammate for teammate, keys in trusted.items() if public_key in keys}
+    return trusted
 
 
 def _record_uncommitted_core_database(root_dir, participant_hex, team_name) -> None:
@@ -4500,13 +4511,13 @@ def _record_uncommitted_core_database(root_dir, participant_hex, team_name) -> N
 
 def _accept_device_introduction(
     root_dir, participant_hex, team_name, team_id, expected_teammate_id,
-    sender_public_key, encoded_events,
+    device_key_id, encoded_events,
 ):
-    """Store a delivery's Constitution events if they make its sender a device of the expected teammate.
+    """Store a delivery's Constitution events if they make this device one of the expected teammate's.
 
     The events are checked and projected exactly as Core integration would.
     Unless the anchored view then names the expected teammate, and only that
-    teammate, as the sender's owner, nothing is stored.
+    teammate, as the device's owner, nothing is stored.
     """
     refused = _sender_not_expected_device()
     try:
@@ -4529,7 +4540,7 @@ def _accept_device_introduction(
                         changed = changed or status != "already_present"
                 except (EventInvalidError, EventConflictError, ProjectionError) as exc:
                     raise refused from exc
-                owners = _anchored_owners(conn, root_dir, participant_hex, team_id, sender_public_key)
+                owners = _anchored_owners(conn, root_dir, participant_hex, team_id, device_key_id)
                 if owners != {expected_teammate_id}:
                     raise refused
                 if not changed:
@@ -4541,7 +4552,7 @@ def _accept_device_introduction(
                     _Repo(team_sync_dir / ".git", team_sync_dir),
                 )
                 repo.stage(["core.db"])
-                repo.commit(f"Accepted introduction of device {key_id_from_public(sender_public_key).hex()}")
+                repo.commit(f"Accepted introduction of device {device_key_id.hex()}")
             finally:
                 conn.rollback()
     finally:

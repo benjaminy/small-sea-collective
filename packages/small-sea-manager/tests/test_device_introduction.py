@@ -67,6 +67,19 @@ def test_an_introduction_does_not_undo_a_removal(playground_dir):
     assert statuses[bob.teammate.hex()] == "removed"
 
 
+def test_a_removed_persons_known_computer_cannot_introduce_another(playground_dir):
+    alice, bob = two_teammates(pathlib.Path(playground_dir))
+    laptop = bob.link_laptop()
+    bob.hear(laptop)
+    bob.receive(laptop.prepare()[bob.id], laptop)
+    delivery = bob.prepare()[alice.id]
+    provisioning.remove_teammate(*alice.me, bob.teammate.hex())
+    head = git(alice, "rev-parse", "HEAD")
+    assert alice.receive(delivery, bob, accept_introduction=True, looking_for=laptop.id)  # the keys are still good
+    assert not provisioning.has_heard_of_device(*alice.me, laptop.id)
+    assert git(alice, "rev-parse", "HEAD") == head
+
+
 def test_an_introduction_without_an_adopted_anchor_is_refused(scene, monkeypatch):
     phone, bob, laptop, delivery = scene
     key = laptop.key()

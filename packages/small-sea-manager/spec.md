@@ -1764,7 +1764,10 @@ Otherwise it stores none of the events, so an introduction cannot undo a removal
 When the events are new, the receiver commits them to its Core; if that Git commit fails, the next receive with `accept_introduction` records the uncommitted `core.db` first.
 `fetch_teammate_core` uses this when a read fails with `upload_key_unavailable` or `device_ownership_unavailable`.
 The Hub's 409 names the device that signed the upload and the key that opens it.
-The Manager fetches that device's delivery through `/manager/upload_key_delivery`, then those of the teammate's other devices until it holds the key, because the first device may be gone.
+The Manager fetches that device's delivery through `/manager/upload_key_delivery`, then those of the teammate's other devices, because the first device may be gone.
+It stops once it holds the key and knows whose the first device is.
+A device that the receiver already knows can introduce the first one in the same way, by the events in its own delivery.
+If those events don't show whose the first device is, the receiver keeps the keys and stores none of the events.
 If any of them brought something new, it reads once more.
 
 A device can also meet an unfamiliar device without missing any key: a sibling or teammate it knows combines the unfamiliar device's commits into Core and publishes the result.
