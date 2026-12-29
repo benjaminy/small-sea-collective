@@ -94,6 +94,8 @@ I had also expected a bigger gap in what the thief could open.
 - What a newcomer should do when two people name different newest commits.
   The model keeps the first report, which [the attacks](ATTACKS.md) show is a mistake.
   [A later experiment](REPORTS.md) tries better rules.
+- When a computer should make a new key.
+  Here a person tells each computer directly, and [a later experiment](REMOVALS.md) lets the news arrive late.
 - What happens when a dropped person comes back.
   In B, they would get the keys for the time they were away.
 - E paired with B's everyday keys instead of Sender Keys.

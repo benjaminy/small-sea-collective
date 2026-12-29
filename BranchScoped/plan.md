@@ -53,6 +53,13 @@ Checking at the upload should also cover one that starts before the Hub's next b
 
 We'll try this in [the small model](../Experiments/keys_for_kept_work/README.md) before step 4 depends on it.
 
+**Tried on December 28, 2026, and it [works in the model](../Experiments/keys_for_kept_work/REMOVALS.md), with two changes:**
+
+- Each key lists the *removals* its computer knew about, not the people.
+- The list travels with the key.
+  Otherwise Alice's phone could remove Bob and send its new key to her laptop, and the laptop, not having heard, would pass that key on to him.
+  A computer keeps back a key that lists a removal it hasn't heard of.
+
 No rule can make a computer act on a removal it hasn't heard about.
 Until the phone hears, it goes on sharing with Bob, just as Carol's tablet does.
 
@@ -170,7 +177,10 @@ Nothing else in the story fails.
 
 The test passes for now, because it [lists these failures](../Experiments/lost_writer/README.md#what-should-happen) and their messages.
 It fails if anything else breaks, or if one of them starts to work.
-Step 4 is finished when that list is empty.
+An empty list is necessary for step 4, but it isn't enough: nobody in the story tries to cheat.
+Step 4 also needs a test in which Carol, who holds Alice's key, fails to pass off an upload as Alice's, and it needs the full test suites to pass.
+
+After a review, the story also checks that nobody's Core was refused, that the right person signed every commit, and that nobody uploaded any part of a folder for Bob's sake.
 
 ### 4. Switch over
 
@@ -181,18 +191,32 @@ We can still build most of it beforehand, so that **every commit passes its test
 2. List the teams on this computer that hold old uploads, and ask before anything makes them unreadable.
 3. Add the new storage, with nothing using it.
 4. Add the new deliveries and the check on the uploader, tested by themselves.
+   This is where Carol tries to pass as Alice.
 5. Switch uploads and reads over in one small commit.
 6. Show that the lost-phone story passes.
 7. Delete the old code in a commit of its own.
 
+**Pieces 1 and 2 are done.**
+The rule is described [above](#2-comparing-lists-of-members-can-miss-a-removal).
+
+I searched this computer for teams, without changing any.
+
+- **One lasting team:** `Scratch/tide-table-demo`, from November 18, with Alice, Bob and a calendar.
+  Its uploads use an older format that the code stopped reading on December 27, so the switch takes nothing more away.
+  Its calendar events are also there as ordinary files.
+- **About 180 copies left behind by tests**, in the system's temporary folder.
+  All of them used local storage.
+- I didn't look at the cloud accounts used for tests, or inside the private folders of other apps.
+
 What has to change:
 
-- **Storage:** one table of keys, found by team and label, and a note of which one this computer uses now.
+- **Storage:** one table of keys, found by team and label, each with the removals known when it was made, and a note of which one this computer uses now.
   Reading never changes it.
 - **Hub:** encrypt and open with the new code, trace the uploader as in finding 1, and check for removals before each upload as in finding 2.
 - **Deliveries:** each one carries the whole list, so a later delivery can safely replace one that hasn't been collected.
   Send again when the list grows, not only when this computer's own key changes.
   Otherwise the laptop could learn the phone's newest key and never pass it on.
+  Each key goes with its list of removals, and a computer keeps back a key that is ahead of its own news.
 - **Finding a missing key:** today the Manager looks only for a delivery from the computer that made the upload.
   It should try each of that person's computers, since the phone may be gone.
 - **Linking a new computer:** give it every key that its sibling holds.
