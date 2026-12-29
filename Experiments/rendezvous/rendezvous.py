@@ -28,9 +28,14 @@ WHY_ENDED = {
     "removed": "{name} is no longer in this team",
     "answered_elsewhere": "you're seeing this on another of your computers",
     "unreachable": "{name} couldn't be reached",
+    "offer_gone": "{name}'s invitation is no longer available",
     "no_such_offer": "the invitation is no longer open",
     "no_computer_to_offer_to": "{name} has no computer that can receive it yet",
 }
+
+
+class AlreadyOpen(Exception):
+    """There is already a session with this person in this direction. Stop it first."""
 
 
 class _Session:
@@ -38,6 +43,7 @@ class _Session:
 
     def __init__(self, name):
         self.name = name
+        self.id = None
         self.state = "starting"
         self.ended_because = None
         self.ends_at = None  # by this computer's clock
@@ -46,6 +52,7 @@ class _Session:
         return self.ends_at - time.time()
 
     def report(self, report: dict):
+        self.id = report.get("id", self.id)
         self.state = report.get("state", self.state)
         self.ended_because = report.get("ended_because")
         if "seconds_left" in report:
@@ -148,15 +155,22 @@ class Rendezvous:
 
     async def share_with(self, teammate_id: str, seconds: float):
         """Invite one teammate to see where I am. They can't invite anyone else."""
-        sharing = self.sharing[teammate_id] = Sharing((await self.teammates())[teammate_id])
+        sharing = self._claim(self.sharing, teammate_id, Sharing((await self.teammates())[teammate_id]))
         request = {"to": teammate_id, "until": time.time() + seconds}
         self._tasks.start_soon(self._hold, sharing, request, self._send_readings)
 
     async def follow(self, invitation: dict):
         """See where they are. This doesn't show them where I am."""
         teammate_id = invitation["with"]
-        following = self.following[teammate_id] = Following((await self.teammates())[teammate_id])
+        following = self._claim(self.following, teammate_id, Following((await self.teammates())[teammate_id]))
         self._tasks.start_soon(self._hold, following, {"accept": invitation["id"]}, None)
+
+    def _claim(self, sessions, teammate_id, session):
+        # Replacing an open session would leave it running with nothing here to stop it.
+        if teammate_id in sessions and not sessions[teammate_id].over():
+            raise AlreadyOpen(sessions[teammate_id].line())
+        sessions[teammate_id] = session
+        return session
 
     def stop(self, session: _Session):
         self._stop[session].cancel()
@@ -197,9 +211,22 @@ class Rendezvous:
                 sent, sent_at = self._here, time.time()
             await anyio.sleep(0.1)
 
+    async def who_can_see_me(self) -> list[str]:
+        """Ask the Hub, which also knows of sessions that another window opened. Then add those that ended here."""
+        names, lines, open_to = await self.teammates(), [], set()
+        ours = {sharing.id for sharing in self.sharing.values()}
+        for entry in (await self._get("/live"))["live"]:
+            if entry["direction"] == "outgoing":
+                sharing = Sharing(names.get(entry["with"], "Someone who has left the team"))
+                sharing.report(entry)
+                lines.append(sharing.line() + ("" if entry["id"] in ours else " You started this in another window."))
+                open_to.add(entry["with"])
+        return lines + [s.line() for i, s in self.sharing.items() if i not in open_to]
+
     async def screen(self) -> str:
         names = await self.teammates()
         lines = [f"{names[i['with']]} wants to share their location with you. They won't see where you are."
                  for i in await self.invitations()]
-        lines += [s.line() for s in [*self.sharing.values(), *self.following.values()]]
+        lines += await self.who_can_see_me()
+        lines += [s.line() for s in self.following.values()]
         return "\n".join(lines) or "Nobody is sharing."

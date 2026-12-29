@@ -13,7 +13,7 @@ import time
 
 import anyio
 import pytest
-from rendezvous import Following, Rendezvous
+from rendezvous import AlreadyOpen, Following, Rendezvous
 from small_sea_manager import provisioning
 
 from live_test_support import APP, TEAM, festival, hubs, learn_core_from, new_computer, until
@@ -157,6 +157,59 @@ def test_three_people_find_each_other(team, tmp_path):
                 assert alices.sharing[carol.teammate_id].state == "connected"
                 assert alices.following[bob.teammate_id].state == "connected"
 
+        anyio.run(story)
+
+
+def test_nobody_can_see_me_without_my_screen_saying_so(team):
+    with hubs(team.alice, team.bob) as running:
+        async def story():
+            async with _apps(*running) as (alices, bobs):
+                alices.moved(*GATE)
+                sharing, following = await _meet(alices, bobs, team.bob)
+                with pytest.raises(AlreadyOpen):
+                    await alices.share_with(team.bob.teammate_id, 60)
+                assert alices.sharing[team.bob.teammate_id] is sharing
+
+                # A second window opens. It shows the first one's session, and can start its own.
+                async with _apps(running[0]) as (window,):
+                    (line,) = await window.who_can_see_me()
+                    assert line.startswith("bob can see where you are") and line.endswith("another window.")
+                    await window.share_with(team.bob.teammate_id, 60)
+                    (second,) = await _until(bobs.invitations, "the second invitation arrived")
+                    with pytest.raises(AlreadyOpen):
+                        await bobs.follow(second)
+                    assert bobs.following[team.alice.teammate_id] is following
+
+                    alices.stop(sharing)
+                    await _until(following.over, "Bob was told")
+                    (line,) = await alices.who_can_see_me()
+                    assert line == "Waiting for bob to answer. You started this in another window."
+
+                async def nobody():
+                    return await alices.who_can_see_me() == ["bob can't see where you are: you stopped."]
+                await _until(nobody, "closing the window ended its session")
+
+                await alices.share_with(team.bob.teammate_id, 60)  # the first is over, so this may start
+        anyio.run(story)
+
+
+def test_two_quick_taps_start_one_session(team):
+    with hubs(team.alice, team.bob) as running:
+        async def story():
+            async with _apps(running[0]) as (alices,):
+                refused = []
+
+                async def tap():
+                    try:
+                        await alices.share_with(team.bob.teammate_id, 60)
+                    except AlreadyOpen:
+                        refused.append(True)
+                async with anyio.create_task_group() as taps:
+                    taps.start_soon(tap)
+                    taps.start_soon(tap)
+                assert refused == [True]
+                await _until(lambda: running[0].live(), "the Hub has the session")
+                assert len(running[0].live()) == 1
         anyio.run(story)
 
 

@@ -552,7 +552,8 @@ A removal that is only disputed doesn't end it.
 
 If the connection is lost, the session is `interrupted`, and the computer that answered keeps dialing until the end time.
 It may come back in without asking anyone.
-If the sender stopped in the meantime, the offer has gone from their storage, and that ends the session on the other side too.
+If the offer goes from the sender's storage in the meantime, that ends the session too, as `offer_gone`.
+The sender probably stopped, but a damaged or missing file looks the same.
 Iroh takes about 30 seconds to notice a lost connection.
 
 ## Encryption Layer

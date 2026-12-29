@@ -154,7 +154,7 @@ class LiveSessions:
         if self.now() >= session.ends_at:
             session.end("time_ran_out")
         elif not session.outgoing and session.state == "interrupted" and not self._still_offered(session):
-            session.end("stopped_there")  # while we couldn't reach them to be told
+            session.end("offer_gone")  # they may have stopped, but we couldn't reach them to be told
         else:
             facts = self.backend.team_facts(session.ss_session)
             if facts != session.team_facts:

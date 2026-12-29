@@ -29,7 +29,7 @@ What the Hub says about a session:
 - `with`: the teammate's ID
 - `direction`: `outgoing` or `incoming`
 - `state`: `offered`, `connecting`, `connected`, `interrupted` or `ended`.
-- `ended_because`: `stopped_here`, `stopped_there`, `time_ran_out`, `removed`, `answered_elsewhere`, `refused`, `unreachable`, or why it couldn't start
+- `ended_because`: `stopped_here`, `stopped_there`, `time_ran_out`, `removed`, `answered_elsewhere`, `refused`, `unreachable`, `offer_gone`, or why it couldn't start
 - `until`, by the sender's clock, and `seconds_left`, which is the one to show
 
 **The Hub decides** whose device it is, whether they're still a teammate, when time is up, and when to reconnect.

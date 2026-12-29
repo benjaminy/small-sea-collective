@@ -46,7 +46,7 @@ def test_stopping_while_the_other_is_away(team, tmp_path):
                 alice.close()
                 until(lambda: alice_hub.live() == [], "Alice's Hub stopped")
             # Alice's offer has gone from her storage, which is how Bob's Hub finds out.
-            assert state(bob, "ended", timeout=25)["ended_because"] == "stopped_there"
+            assert state(bob, "ended", timeout=25)["ended_because"] == "offer_gone"
 
 
 def test_a_sender_that_sleeps_past_the_end_sends_nothing_more(team):

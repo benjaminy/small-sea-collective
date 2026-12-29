@@ -282,7 +282,7 @@ Everything on the list above works, except as noted here.
 
 - **The Hub needed one more state and one more rule.**
   A session can be `interrupted`, and the computer that answered may come back until the end time.
-  If Alice stops while Bob is away, her offer goes from her storage, and that is how his Hub finds out.
+  If Alice stops while Bob is away, her offer goes from her storage, and his Hub stops trying.
 - **Separate sessions were enough for three people.**
   We found no need for a group protocol.
 - **The shared countdown also dates the positions.**
@@ -299,6 +299,7 @@ Everything on the list above works, except as noted here.
 
 Still missing:
 
+- Alice's laptop can't show her that her phone is sharing.
 - Bob can't move a session to his laptop.
   If his phone dies, Alice has to invite him again.
 - Bob's laptop lists an invitation that his phone has already answered.
@@ -326,6 +327,8 @@ The card says whose word each line rests on.
 - Let Jo leave out more than was asked, including Dee's note.
 - Bring two copies with the same post ID and different words.
   Jo's app should show both.
+- Let Alice take credit, and let Dee leave her out anyway while Bob names her.
+  Jo may see the two arrivals together, but carrying Dee's must not add Alice's name from Bob's.
 - Deliver Dee's carry twice.
   Jo should still see two choices, Bob's and Dee's.
   Only Dee's note should travel with Jo's copy.
@@ -354,6 +357,12 @@ Which decisions did the app author have to make twice?
 Which checks would be easy to get wrong if every app had to repeat them?
 Move a responsibility into the framework when we can show what that buys the next app author.
 Leave similar code in both experiments if sharing it would make either app harder to understand.
+
+Set out the three kinds of protection side by side.
+Kept work is meant to be recovered later.
+An invitation is sealed to particular computers, but someone who later takes one can read a saved copy.
+Live positions are meant to be gone afterwards.
+Say plainly that we haven't proved the last one: we searched disks and looked at handshakes, and the rest is TLS 1.3's reputation.
 
 List what we borrowed whole, what we changed, and what we invented, with the reason for each.
 A specialist should be able to start from that list.

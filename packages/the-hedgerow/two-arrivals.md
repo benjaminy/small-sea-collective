@@ -152,6 +152,13 @@ What this turned up:
   The post's ID does that.
   It should be random, because one made from Alice's name or key would let someone test a guess.
   Nothing proves that two copies with one ID match, so if the words differ, the app shows both.
+  The ID has a cost: anyone who sees two copies can tell that they're the same post, even if nobody is named.
+  The same words would usually show that anyway.
+- **Group arrivals for reading, but carry only one.**
+  Say that Alice takes credit, Bob names her, and Dee leaves her out.
+  Jo sees both arrivals together, and that's fine, because Alice agreed to be named.
+  If Jo carries Dee's, it goes on as it arrived.
+  The app adds nothing from Bob's, or it would undo Dee's discretion.
 - **Everyone in School Parents still recognizes the post.**
   A Gardeners reader who is also there knows that Alice wrote it.
   That's fine, because Alice told that team herself.
