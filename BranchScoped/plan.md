@@ -9,12 +9,47 @@ Can an app author build both of these features without having to work out for th
   It should recover the team's files without also recovering Alice's movements.
 
 Build the smallest working example of each that tells us what Small Sea needs to provide.
+Rendezvous needs two Hubs to talk directly, so this branch also builds a thin slice of [Small Sea Live](../packages/small-sea-live/README.md).
 Use the [existing way of sharing kept work](../Documentation/crypto/keys-for-kept-work.md) as a third example.
 We already have that one.
 
 [Different kinds of data need different protections](../Documentation/crypto/README.md#d7-different-kinds-of-data-need-different-cryptographic-protections), even within one app.
 For each example, write down what the app asks the Hub to do and what a person can conclude from the answer.
 If the answer falls short, show where and why.
+
+This is a big branch.
+Each numbered step ends with something worth merging, so we can stop after any of them.
+
+## Invent as little as we can
+
+Before we design a format, a handshake or a rule, find someone who has already shipped one for the same job.
+Use it whole if it fits.
+If it doesn't, write one sentence naming the assumption that breaks here.
+Step 5 collects those sentences; they are the list of things we invented.
+Stop reading about a question once we can choose what to try.
+
+This table is a starting point from a first search on December 29, 2026.
+Except where it says otherwise, we've read a description of the work, not studied it.
+
+| Question | Start from | What it suggests | Where it may not fit |
+| --- | --- | --- | --- |
+| How do two devices connect and encrypt? | [Iroh](https://github.com/n0-computer/iroh-ffi), which dials a device by its public key | Don't write a handshake or a cipher. | One small company makes it, and its usual settings use that company's public relays. |
+| How do two devices find each other? | [Delta Chat's realtime channels](https://webxdc.org/docs/spec/joinRealtimeChannel.html), built on Iroh | Send the address in an ordinary encrypted message. Late arrivals get nothing that was sent earlier. | Everyone in the chat may join. Alice chooses one person. |
+| Bob has two devices. Which one answers? | [Signal's calls](https://signal.org/blog/ice-forking/) | Offer to every device, and talk to the one that accepts. | Signal connects to all of them early to save time. We can wait. |
+| How does a live connection prove whose it is? | [WebRTC's security architecture](https://www.rfc-editor.org/rfc/rfc8827) and [an attack on that kind of proof](https://www.rfc-editor.org/rfc/rfc8844) | Sign the connection's key with an identity key, and name both people and the session in what is signed. | |
+| Which live data should be kept? | Matrix's two location proposals, [kept](https://git.sudo.is/matrix/matrix-doc/src/branch/matthew/location-streaming/proposals/3489-location-streaming.md) and [not kept](https://git.sudo.is/matrix/matrix-doc/src/branch/stefan/ephemeral-location-streaming/proposals/3672-ephemeral-location-streaming.md) | They wrote separate designs for the two. | Both rely on a server. |
+| Do three people need a group protocol? | [WhatsApp's live location](https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf) (that section read) | It encrypts each position once for the whole group, and needed a special fast ratchet to cope with lost updates. | Its groups are large. Two or three separate connections may do for us. |
+| What can a reader learn from a chain of carriers? | Email's [ARC](https://www.rfc-editor.org/rfc/rfc8617) and the [draft that retires it](https://www.ietf.org/archive/id/draft-ietf-dmarc-arc-to-historic-01.html) (analysis read) | Each handler signs what it checked. A valid chain still leaves the reader to decide whether to trust each signer. | See below. |
+| How does a carrier say where a post is going? | The [DKIM2 proposal](https://datatracker.ietf.org/doc/html/draft-ietf-dkim-dkim2-motivation) | Sign the source and the destination, so nobody can redirect the same signature. | A draft, and about mail servers. |
+| How does Dee show that she is in both teams? | [OpenPGP's rule for signing subkeys](https://www.rfc-editor.org/rfc/rfc9580) | Each key signs for the other. With one signature, someone could claim a key that isn't theirs. | It links keys inside one public identity. Ours are in two teams that may not know of each other. |
+
+ARC is the closest thing to a Hedgerow path, and it failed on the open Internet.
+Receivers had to decide which of countless forwarders to trust, and few built a way to.
+It did work between parties who already trusted each other.
+Jo and the Gardeners reader do know each other.
+Whether that is enough is what step 4 finds out.
+
+Put what we learn in the [prior art notes](../Documentation/instructive-protocol-analysis.md), because this file will be deleted.
 
 ## 1. Walk through both stories before changing the framework
 
@@ -24,44 +59,64 @@ Try both stories with paper or a terminal.
 Settle only the choices that change what a device must send, check or keep.
 
 Trace each story through the Hub as it stands.
-For each missing operation, look for an existing implementation or established protocol that does the job.
-Start with the [prior art notes](../Documentation/instructive-protocol-analysis.md) and [Small Sea Live](../packages/small-sea-live/README.md).
-Record the assumption that matters if an approach doesn't fit, such as everyone trusting the same service to say who belongs to a group.
-Stop reading when we can choose what to try.
+We already know of these gaps:
+
+- **Jo can't check Dee's work in School Parents.**
+  Jo was never there, so Jo's Hub has no records of who belonged.
+  The Gardeners reader is in the same position one hop later.
+- **Nothing shows that Dee is the same person in both teams.**
+  Each person's ID and keys are separate for each team.
+  `identity_link` is a name in the code that nothing issues.
+- **The Hub signs only Git commits, for the session's own team and app.**
+  A carry concerns two teams.
+- **Hubs can't talk to each other live.**
+  Small Sea Live is two documents and an empty package.
 
 Use real Small Sea identities and real signatures and encryption in the working examples.
 Run separate devices locally with disposable data.
-A script can move messages between Hubs, delay them or deliver them twice.
 Have each app talk only to its local Hub.
 The Manager decides team membership.
 Each Hub applies its own device's view and checks the evidence for the app.
 Neither app opens Core or handles team keys.
 
-## 2. Carry one post across three teams
+**Done when** a person has answered these about The Hedgerow's cards:
+would they read a post on Jo's word, and would they put their own name on carrying it further?
 
-Alice writes in School Parents.
-Bob and Dee independently carry her post into Book Club with different notes.
-Jo chooses Dee's path and carries it into Gardeners.
-Take School Parents and Book Club offline before a Gardeners reader opens the copy.
+## 2. Let two Hubs talk
 
-Show the reader separately what their Hub can establish about Jo's Gardeners commit, the words each person signed, and each carrier's standing in both teams at the crossing.
-For each claim, name what the reader's device already had reason to trust.
-A signature on a reference to a Constitution tells us which view the signer named.
-How much of that view can the reader check without learning about uninvolved people?
+Alice's Hub offers a live session to one teammate.
+One of that teammate's devices accepts, and the two Hubs pass the app's bytes until either side stops or the time runs out.
+That is the whole slice.
 
-- Deliver Dee's carry twice.
-  Jo should still see two choices, Bob's and Dee's.
-  Only Dee's note should travel with Jo's copy.
-- Substitute Bob's path under Jo's signature.
-  The reader's Hub should reject the altered path even if the enclosing commit checks out.
-- Leave the signatures intact but give the reader no basis for trusting Dee's standing in School Parents.
-  Show exactly what remains uncertain.
-  Pause onward carrying while the reader decides what to do.
-  They may miss the chance to act on the offer.
+1. Alice's Hub makes a fresh key for this session and signs an offer with her team-device key.
+   The offer names the team, the app, both people, the end time and where to connect.
+2. The offer travels the way everything else does today, through storage and a notification.
+   No position ever goes that way.
+3. Bob accepts on his phone.
+   His Hub checks the offer against its own view of the team, makes its own fresh key, and connects.
+4. Alice's Hub checks that the connecting key was signed by one of Bob's devices, for this session.
+   Only then does it send anything.
+5. When the session ends, both Hubs discard its keys.
 
-If we can verify less than the story calls for, show that result to a reader before building more machinery.
-Would they read the post on Jo's word?
-Would they carry it?
+A Hub that learns of a removal checks its open sessions and ends any with that person.
+Nobody can make Bob's Hub forget what it received.
+
+Try Iroh for the connection.
+In a probe on December 29, 2026, two endpoints in one Python process connected over loopback with relays switched off and exchanged datagrams.
+Each saw the other's correct key, and a connection attempt that expected a different key failed.
+That was version 2.0.0, released eight days earlier.
+Version 1.0 is six months old, so expect the interface to move, and keep it behind the Hub.
+The endpoint also opened a port on every IPv6 address although we asked for loopback only; find out how to stop that.
+If Iroh fails us, try [aiortc](https://pypi.org/project/aiortc/), a Python version of WebRTC, before writing anything of our own.
+
+Leave out relays, crossing home routers, falling back to storage, group sessions, scopes, presence and byte streams.
+Micro tests use loopback only.
+
+**Done when** two Hubs in separate processes pass bytes for a test app, and refuse:
+
+- an offer or an answer signed by a stranger or by a removed teammate
+- a real answer to one session, replayed in another
+- an offer meant for Carol, answered by Bob
 
 ## 3. Find each other at a festival
 
@@ -70,7 +125,7 @@ A list of names, coordinates and the age of each observation is enough.
 
 Alice invites Bob by name.
 Bob answers on his phone while his laptop is asleep.
-Show how the two Hubs establish live communication and which device Alice's Hub actually sends to.
+Show which device Alice's Hub actually sends to.
 Let Bob choose whether to share back.
 
 - Carol joins.
@@ -84,15 +139,61 @@ Let Bob choose whether to share back.
   Repeat with Alice's whole installation asleep through the agreed end time.
   On waking, her Hub must check expiry before sending another position.
   A late invitation or a reconnect mustn't restart sharing.
+- Cut Bob off until after the end time.
+  His app should say that sharing has ended, and stop presenting the old position as live.
+- Remove Bob from the team while Alice is sharing.
+  When her Hub learns of it, it should stop.
+  Until then it keeps sending, and we should say so.
 - Bring Bob's laptop online and introduce a new computer through ordinary team recovery.
   Check what each receives and whether anything in kept work lets either reconstruct the trip.
+  Record what remains: probably that Alice invited Bob, and when.
+- Give an attacker everything that crossed between the Hubs, and then everything Bob's phone still has on disk after the session.
+  They shouldn't be able to open a position.
   Record what Bob's phone could still have saved.
 
 Leave Android and iOS Hub packaging, background execution, GPS permissions and battery use open.
 These runs won't tell us whether a phone can sustain the experience.
 Defer maps and real relay services too.
 
-## 4. Decide what earns a place in the framework
+## 4. Carry one post across three teams
+
+Alice writes in School Parents.
+Bob and Dee independently carry her post into Book Club with different notes.
+Jo chooses Dee's path and carries it into Gardeners.
+Take School Parents and Book Club offline before a Gardeners reader opens the copy.
+
+Try the modest version first, in which each person vouches for what their own Hub could check:
+
+- Dee's Hub checks Alice's post against School Parents.
+  Dee signs that she checked it and is carrying it to Book Club, with her keys in both teams.
+- Jo's Hub checks Dee against Book Club, and Jo signs the same kind of statement for Gardeners.
+- The reader's Hub checks Jo against Gardeners.
+
+So the reader has Jo's word about Dee, and Dee's word about Alice.
+A dishonest Dee could have made Alice up, and the card must say so.
+Then ask whether stronger evidence would change what anyone does, and what it would reveal about uninvolved people.
+
+Show the reader separately what their Hub can establish about Jo's Gardeners commit, the words each person signed, and each carrier's standing in both teams at the crossing.
+For each claim, name what the reader's device already had reason to trust.
+A signature on a reference to a Constitution tells us which view the signer named, and no more.
+
+- Deliver Dee's carry twice.
+  Jo should still see two choices, Bob's and Dee's.
+  Only Dee's note should travel with Jo's copy.
+- Substitute Bob's path under Jo's signature.
+  The reader's Hub should reject the altered path even if the enclosing commit checks out.
+- Copy Dee's carry into a team she didn't name.
+  It should be rejected as hers.
+- Have someone else in Book Club claim Dee's School Parents key.
+  Without her signature from both sides, it should fail.
+- Have Dee invent a post by Alice.
+  Everything checks out, because nobody downstream can tell.
+  Show the reader the card and ask what they think it proves.
+
+Step 1's answers decide whether an unproven earlier hop pauses onward carrying or only labels it.
+If it pauses, every carry like Jo's will stop for a decision, so count how often that happens.
+
+## 5. Decide what earns a place in the framework
 
 Leave a repeatable local command for each story and micro tests for the decisions the examples depend on.
 Record what ran, what we simulated and which claims remain unproved.
@@ -102,6 +203,9 @@ Which decisions did the app author have to make twice?
 Which checks would be easy to get wrong if every app had to repeat them?
 Move a responsibility into the framework when we can show what that buys the next app author.
 Leave similar code in both experiments if sharing it would make either app harder to understand.
+
+List what we borrowed whole, what we changed, and what we invented, with the reason for each.
+A specialist should be able to start from that list.
 
 Finish with the smallest changes the examples justify and a recommendation for the next experiment.
 If a missing trust decision blocks one story, bring the concrete choice to a person and continue the other.
