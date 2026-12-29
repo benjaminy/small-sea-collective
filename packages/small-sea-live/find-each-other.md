@@ -61,6 +61,7 @@ Before turning each card over, ask the person what they expect to see.
 - **Bob's laptop wakes at 3:30.**
   It finds the invitation.
   Bob has already answered, so it should say "You're seeing this on another of your computers," and offer to move it here.
+  (Today it says so only after he tries, and can't move it.)
 - **Carol removes Bob from the team at 3:40.**
   Alice's phone keeps sending until it hears, and then stops if Alice's own view agrees.
   Alice should see why it stopped.
@@ -75,7 +76,7 @@ Before turning each card over, ask the person what they expect to see.
 | Alice offers | One offer, through storage | That Bob is a teammate in her own view | The offer, until it ends |
 | Bob accepts | A direct connection | That the offer came from one of Alice's computers, is for him, and hasn't ended | The same |
 | They connect | Nothing yet | Each looks up the other's key in its own view of the team | The connection's keys, in memory only |
-| Alice moves | One position, directly | The end time, before every position | Nothing |
+| Alice moves | One position, directly, and again every two seconds in case it is lost | The end time, before every position | Nothing |
 | A position arrives | Nothing | That it is newer than the last one | The latest position, in memory only |
 | Either stops, or time runs out | "Stopped", if it can | Nothing | Nothing |
 
@@ -83,11 +84,10 @@ Alice's phone enforces Alice's stop and Alice's end time.
 Bob's phone only cooperates: a changed app could keep every position.
 The first screen says so.
 
-Each position carries a number that goes up and its age when it was sent, as her phone measured it.
-Bob's phone adds the time since it arrived.
-Then the age on his screen is right even if their clocks disagree, give or take the delay on the way.
-The end time works the same way.
 When Bob's phone connects, Alice's says how many seconds are left, and each counts down for itself.
+Each position says how many seconds were left when Alice took it.
+Bob's phone subtracts, and gets the position's age even if their clocks disagree or the message waited in a sleeping phone.
+The one with less time left is the newer.
 Both stopped on time in our tests with Bob's clock five minutes slow and five minutes fast, and also when he was cut off.
 Until he connects, his app knows only the end time by Alice's clock, so it shouldn't call an invitation expired.
 

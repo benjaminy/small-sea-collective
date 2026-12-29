@@ -28,12 +28,11 @@ What the Hub says about a session:
 
 - `with`: the teammate's ID
 - `direction`: `outgoing` or `incoming`
-- `state`: `offered`, `connecting`, `connected` or `ended`.
-  Step 3 will need `interrupted`.
-- `ended_because`: `stopped_here`, `stopped_there`, `time_ran_out`, `removed`, `answered_elsewhere`, `refused`, `unreachable`, `connection_lost`, or why it couldn't start
+- `state`: `offered`, `connecting`, `connected`, `interrupted` or `ended`.
+- `ended_because`: `stopped_here`, `stopped_there`, `time_ran_out`, `removed`, `answered_elsewhere`, `refused`, `unreachable`, or why it couldn't start
 - `until`, by the sender's clock, and `seconds_left`, which is the one to show
 
-**The Hub decides** whose device it is, whether they're still a teammate, when time is up, and (from step 3) when to reconnect.
+**The Hub decides** whose device it is, whether they're still a teammate, when time is up, and when to reconnect.
 **The app decides** what a position is, which one is newer, and what to show.
 The app author never sees a key, a device certificate or an address.
 

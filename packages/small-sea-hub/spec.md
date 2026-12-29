@@ -543,12 +543,17 @@ The live session lasts as long as that WebSocket, so an app that crashes ends it
 
 The sender's Hub writes its open offers to `runtime/live-offers/<sender>.json` in the team's Core storage, [sealed to each of the recipient's computers](../small-sea-manager/small_sea_manager/live_offers.py), and rewrites the file when a session ends.
 One of those computers connects with its team-device key.
-The sender's Hub lets it in only if that key belongs to the invited teammate, by its own view of the team, and nobody has answered yet.
+The sender's Hub lets it in only if that key belongs to the invited teammate, by its own view of the team, and none of the teammate's other computers has answered.
 It then says how many seconds are left, so the two needn't agree on what time it is.
 
 Before each message, the sender's Hub checks the clock and whether the team has changed.
 It ends the session if the teammate has been removed.
 A removal that is only disputed doesn't end it.
+
+If the connection is lost, the session is `interrupted`, and the computer that answered keeps dialing until the end time.
+It may come back in without asking anyone.
+If the sender stopped in the meantime, the offer has gone from their storage, and that ends the session on the other side too.
+Iroh takes about 30 seconds to notice a lost connection.
 
 ## Encryption Layer
 

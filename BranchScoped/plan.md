@@ -230,8 +230,6 @@ We removed three of the checks one at a time (whose computer it is, removal, and
 
 Still missing:
 
-- A dropped connection ends the session, and it takes about 30 seconds to notice.
-  Step 3 needs it to resume.
 - Two Hubs on different computers can't connect, because each listens only on loopback.
 - If Alice's Hub crashes, its last offers stay in storage until she next shares something with that team.
 - A disputed removal doesn't end a session.
@@ -275,6 +273,37 @@ Let Bob choose whether to share back.
 Leave Android and iOS Hub packaging, background execution, GPS permissions and battery use open.
 These runs won't tell us whether a phone can sustain the experience.
 Defer maps and real relay services too.
+
+### What we found
+
+We built this on December 29, 2026.
+[The experiment](../Experiments/rendezvous/README.md) has the app, the story and the findings.
+Everything on the list above works, except as noted here.
+
+- **The Hub needed one more state and one more rule.**
+  A session can be `interrupted`, and the computer that answered may come back until the end time.
+  If Alice stops while Bob is away, her offer goes from her storage, and that is how his Hub finds out.
+- **Separate sessions were enough for three people.**
+  We found no need for a group protocol.
+- **The shared countdown also dates the positions.**
+  Each says how much time was left when it was taken, so we dropped the planned sequence number and age.
+- **We didn't break into a recording, but we looked at how it is locked.**
+  A one-off probe recorded three connections in a row between the same two computers.
+  The first made its key with X25519 and ML-KEM-768 together, which is meant to hold up against quantum computers too.
+  The next two offered to resume the first, but only in the mode that also exchanges fresh keys.
+  They offered to send data early too, before that exchange, which would be weaker.
+  Our code sends nothing until the handshake is over.
+  We couldn't see Alice's replies to the last two, because Iroh sent them by a path we weren't recording.
+- **What Bob's phone could still have saved:** every position it received, if someone changed the app or the Hub.
+  Ours keep only the latest, in memory.
+
+Still missing:
+
+- Bob can't move a session to his laptop.
+  If his phone dies, Alice has to invite him again.
+- Bob's laptop lists an invitation that his phone has already answered.
+  Alice's Hub could mark it in her storage, but a looker would then learn when Bob answered.
+- Freezing a process stood in for sleep and lost signal.
 
 ## 4. Carry one post across three teams
 

@@ -5,7 +5,8 @@ teammate's computers connects straight to it. Each Hub looks the other up in
 its own view of the team, by the key that the connection proved.
 
 A session lasts as long as the app holds its WebSocket open, so an app that
-stops or crashes ends it. Offers and messages stay in memory.
+stops or crashes ends it. If the connection is lost, the computer that answered
+keeps dialing until the end time. Offers and messages stay in memory.
 """
 
 import secrets
@@ -21,10 +22,11 @@ from small_sea_manager.provisioning import get_current_team_device_key
 
 CHECK_SECONDS = 5  # an ordinary timer may stop while a computer sleeps, so look at the clock this often
 
-# What the other side's code means here.
+RETRY_SECONDS = 1  # between attempts to reconnect; each attempt also waits for an answer
+
+# What the other side's code means here. A lost connection has none.
 _ENDED_BY_CODE = {link.STOPPED: "stopped_there", link.TIME_RAN_OUT: "time_ran_out",
-                  link.ANSWERED_ELSEWHERE: "answered_elsewhere", link.REFUSED: "refused",
-                  None: "connection_lost"}
+                  link.ANSWERED_ELSEWHERE: "answered_elsewhere", link.REFUSED: "refused"}
 
 
 def _not_shared(some: list[Offer], others: list[Offer]) -> list[Offer]:
@@ -99,7 +101,7 @@ class LiveSessions:
                  "state": session.state, "until": session.offer.until}
         if session.ended_because:
             entry["ended_because"] = session.ended_because
-        elif session.outgoing or session.state == "connected":
+        elif session.outgoing or session.state != "connecting":
             entry["seconds_left"] = max(0, session.ends_at - self.now())
         return entry
 
@@ -148,9 +150,11 @@ class LiveSessions:
         return live_offers.trusted_devices(*self._team(ss_session))
 
     def check(self, session: LiveSession) -> bool:
-        """End the session if its time is up or we've stopped recognizing the other side."""
+        """End the session if its time is up, or its offer has gone, or we've stopped recognizing the other side."""
         if self.now() >= session.ends_at:
             session.end("time_ran_out")
+        elif not session.outgoing and session.state == "interrupted" and not self._still_offered(session):
+            session.end("stopped_there")  # while we couldn't reach them to be told
         else:
             facts = self.backend.team_facts(session.ss_session)
             if facts != session.team_facts:
@@ -159,6 +163,10 @@ class LiveSessions:
                     session.end("removed")
                 session.team_facts = facts
         return session.ended_because is None
+
+    def _still_offered(self, session) -> bool:
+        ss = session.ss_session
+        return session.offer in self.offers.get((ss.participant_id, ss.team_id, session.peer_key), ())
 
     def check_all(self):
         for session in list(self.open):
@@ -170,9 +178,9 @@ class LiveSessions:
             return link.REFUSED
         if caller not in self._devices(session.ss_session).get(session.teammate_id, ()):
             return link.REFUSED
-        if session.peer_key is not None:
+        if session.peer_key not in (None, caller):
             return link.ANSWERED_ELSEWHERE
-        session.peer_key = caller
+        session.peer_key = caller  # the same computer may come back
         return None
 
     # Running a session
@@ -207,10 +215,16 @@ class LiveSessions:
                 lambda: session.ends_at - self.now())
             if connection is None:
                 return
+            if session.connection is not None:
+                link.close(session.connection, link.STOPPED)  # they gave up on it before we did
             session.connection = connection
-            session.set_state("connected")
-            self.wake_berth(session.offer.berth_id)
-            session.end(_ENDED_BY_CODE.get(await link.wait_closed(connection), "stopped_there"))
+            self._now(session, "connected")
+            code = await link.wait_closed(connection)
+            if session.connection is connection:
+                if code is None:
+                    self._now(session, "interrupted")
+                else:
+                    session.end(_ENDED_BY_CODE.get(code, "stopped_there"))
 
         async def announce():
             if session.offer.id in await self._write_offers(session):
@@ -240,23 +254,34 @@ class LiveSessions:
         queue_in, queue_out = anyio.create_memory_object_stream(0)
 
         async def network():
-            try:
-                session.connection, left = await link.dial(
-                    endpoint, sender, offer.addresses, bytes.fromhex(offer.id))
-                session.ends_at = self.now() + left
-                self.finished.add(offer.id)
-                if not self.check(session):
-                    return
-                session.set_state("connected")
-                self.wake_berth(offer.berth_id)
-                while True:
-                    await queue_in.send(await link.receive(session.connection))
-            except link.Closed as closed:
-                session.end("unreachable" if session.state == "connecting" and closed.code is None
-                            else _ENDED_BY_CODE.get(closed.code, "stopped_there"))
+            while True:
+                try:
+                    session.connection, left = await link.dial(
+                        endpoint, sender, offer.addresses, bytes.fromhex(offer.id))
+                    session.ends_at = self.now() + left
+                    self.finished.add(offer.id)
+                    if not self.check(session):
+                        return
+                    self._now(session, "connected")
+                    while True:
+                        await queue_in.send(await link.receive(session.connection))
+                except link.Closed as closed:
+                    if closed.code is not None:
+                        session.end(_ENDED_BY_CODE.get(closed.code, "stopped_there"))
+                        return
+                    if session.state == "connecting":
+                        session.end("unreachable")
+                        return
+                if session.state != "interrupted":
+                    self._now(session, "interrupted")
+                await anyio.sleep(RETRY_SECONDS)
 
         await self._run(session, endpoint, network, lambda s: attach(s, queue_out), None)
         return self.describe(session)
+
+    def _now(self, session, state):
+        session.set_state(state)
+        self.wake_berth(session.offer.berth_id)
 
     async def _open_endpoint(self, ss_session):
         private_key, _public_key = get_current_team_device_key(*self._team(ss_session))
