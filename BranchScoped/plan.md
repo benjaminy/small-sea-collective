@@ -164,6 +164,14 @@ Change the expectations in [the experiment](../Experiments/lost_writer/README.md
 
 "At once" means after Bob's Hub collects the laptop's delivery.
 
+**Done on December 28, 2026.**
+Every new expectation fails on today's code, and for the reason I predicted: Bob has no key from the phone, and the laptop's key starts too late.
+Nothing else in the story fails.
+
+The test passes for now, because it [lists these failures](../Experiments/lost_writer/README.md#what-should-happen) and their messages.
+It fails if anything else breaks, or if one of them starts to work.
+Step 4 is finished when that list is empty.
+
 ### 4. Switch over
 
 The upload format, the stored keys and the deliveries have to change together.

@@ -1,16 +1,47 @@
 # Can Alice's laptop invite Bob after her phone is lost?
 
-Mostly yes.
-Bob can read Core and every folder that the laptop uploaded last.
-He can't open a folder that the phone uploaded last, until the laptop edits that folder and pushes it.
+**Not fully yet, and this test lists what is missing.**
+Today Bob can read Core at once, but no folder until the laptop edits and pushes one.
+[The plan to replace Sender Keys](../../BranchScoped/plan.md) should let him read everything at once.
 
 This is part of the evidence behind [our recommendation](../../Documentation/crypto/keys-for-kept-work.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
-It ran today's code on December 28, 2026.
-Each computer had its own Hub, Manager and Files in one test process, and storage was local MinIO.
+Each computer has its own Hub, Manager and Files in one test process, and storage is local MinIO.
 
-## What Bob could read
+## What should happen
 
-The prediction column was written before the first run, and every prediction held.
+"At once" means after Bob's Hub collects the laptop's delivery, before anyone edits or pushes a folder.
+I wrote these expectations on December 28, 2026, before changing the code, and predicted why each would fail.
+Every one failed for the predicted reason.
+
+| What Bob reads at once | On today's code |
+|---|---|
+| Core | works |
+| The list of folders, last uploaded by the laptop | fails: the laptop's key starts too late |
+| `harvest` and both race folders, last uploaded by the laptop | fails: the laptop's key starts too late |
+| `plans`, last uploaded by the phone | fails: Bob has no key from the phone |
+| The losing upload in each race folder | fails: the laptop's key starts too late |
+
+The rest of the story already works, and must keep working:
+
+- No folder is uploaded again for Bob's sake.
+- After the laptop edits `plans`, Bob can read every folder.
+- The laptop reads Bob's first edit.
+- Carol can read everything before and after, including both losing uploads.
+- Bob and Carol hold a losing commit only where the history names it.
+
+The test passes only while exactly these failures remain, each with its expected message.
+They are listed in `NOT_YET` in [the test](test_lost_writer.py).
+When one starts to work, the test fails until its line is deleted.
+**When the list is empty, the branch has done its job.**
+
+## What happened before, at `9fbf7e6`
+
+An earlier version of this story ran on December 28, 2026, and recorded what the code did then.
+To run that version, check out `9fbf7e6`.
+
+### What Bob could read
+
+I wrote the prediction column before the first run, and every prediction held.
 
 | What Bob reads | Prediction | Result |
 |---|---|---|
@@ -26,7 +57,7 @@ The prediction column was written before the first run, and every prediction hel
 Bob's first edit then reached the laptop.
 Carol, who was there all along, could read everything before and after, including both losing uploads.
 
-## What this tells us
+### What this told us
 
 - **The gap is folders that the lost computer uploaded last and nobody has edited since.**
   Editing the folder closes the gap, but nothing tells Alice to do that.

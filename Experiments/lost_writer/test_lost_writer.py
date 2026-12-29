@@ -1,7 +1,7 @@
-"""Alice's phone is gone for good. Can her laptop invite Bob, and what can he read?
+"""Alice's phone is gone for good. Her laptop invites Bob, and he should read everything at once.
 
 Each computer has its own in-process Hub, Manager and Files. Storage is local MinIO.
-See README.md for the predictions and results.
+See README.md for what should happen, and what used to.
 """
 
 import functools
@@ -27,6 +27,20 @@ from test_support import accept_and_export, minio_server_gen  # noqa: F401  (pyt
 
 PHONES, LAPTOPS, ONE_PARENT, TWO_PARENTS = "plans", "harvest", "race-one-parent", "race-two-parents"
 RACES = (ONE_PARENT, TWO_PARENTS)
+
+# What should work but doesn't yet, and the message that says why. The test fails if anything else
+# goes wrong, and also if one of these starts to work, so delete each line when it does.
+# Both messages are about keys: Bob has none for the phone, and the laptop's starts too late.
+NO_KEY, KEY_STARTS_LATER = "Missing sender key for device key", "No skipped key for iteration"
+NOT_YET = {
+    "Bob reads the list of folders at once": KEY_STARTS_LATER,
+    f"Bob reads {PHONES} at once": NO_KEY,
+    f"Bob reads {LAPTOPS} at once": KEY_STARTS_LATER,
+    f"Bob reads {ONE_PARENT} at once": KEY_STARTS_LATER,
+    f"Bob reads {TWO_PARENTS} at once": KEY_STARTS_LATER,
+    f"Bob can open the losing upload in {ONE_PARENT}": KEY_STARTS_LATER,
+    f"Bob can open the losing upload in {TWO_PARENTS}": KEY_STARTS_LATER,
+}
 
 
 def run(function, *args, **kwargs):
@@ -311,43 +325,38 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     phone.device.root.rename(tmp_path / "lake")
     (tmp_path / "device-a-files").rename(tmp_path / "lake-files")
 
-    # 3. The laptop admits Bob.
+    # 3. The laptop admits Bob, and he reads everything before anyone edits or pushes a folder.
+    before = cloud.etags()
     bob = join("Bob", laptop, tmp_path, monkeypatch, minio_server_gen)
     for _ in range(2):
         laptop.device.watcher_pass()
         bob.device.watcher_pass()
-    report["Bob reads Core"], report["Bob's Core outcome"] = outcome(lambda: bob.read_core_from(alice_id))
-    report["Bob before the laptop pushes a folder"] = {
-        str(n): what_can_they_do(bob, alice_id, n, cloud) for n in (None, PHONES, LAPTOPS)}
-
-    # 4. The laptop pushes its own folder without editing anything.
-    before = cloud.etags()
-    laptop.push(LAPTOPS)
+    report["Bob reads Core"] = outcome(lambda: bob.read_core_from(alice_id))[0]
+    report["Bob at once"] = {str(n): what_can_they_do(bob, alice_id, n, cloud) for n in folders}
+    report["Bob at once"]["None"]["names"] = sorted(bob.niches())
     after = cloud.etags()
-    report["links the push changed"] = sorted(k.split("/", 1)[1] for k in after if after[k] != before.get(k))
-
-    # 5. What can Bob do now?
-    report["Bob"] = {str(n): what_can_they_do(bob, alice_id, n, cloud) for n in folders}
-    report["folders Bob finds in the registry"] = sorted(bob.niches())
+    report["folders uploaded again for Bob"] = sorted(k for k in before if k.count("/") > 1 and after[k] != before[k])
 
     for who, reader in (("Bob", bob), ("Carol", carol)):
         for niche in RACES:
-            link, losing = lost[niche]
+            link, _losing = lost[niche]
 
             async def open_loser(store):
                 await store.download_bundle(link.bundle_id, str(reader.device.root / "loser.bundle"))
 
-            report[f"{who} and the losing upload in {niche}"] = {
-                "opens it": outcome(lambda: reader.teammate_store(alice_id, niche)(open_loser))[0],
-                "has its commit": reader.git_dir(niche).exists() and Repo(reader.git_dir(niche)).has_commit(losing),
-            }
+            report[f"{who} opens the losing upload in {niche}"] = outcome(
+                lambda: reader.teammate_store(alice_id, niche)(open_loser))[0]
 
-    # 6. The laptop edits the phone's folder.
+    # 4. Work goes on. The laptop edits the phone's folder.
     laptop.edit(PHONES, "plans: the laptop carries on\n")
     laptop.push(PHONES)
-    report["Bob, after the laptop edits the phone's folder"] = what_can_they_do(bob, alice_id, PHONES, cloud)
+    report["Bob later"] = {str(n): what_can_they_do(bob, alice_id, n, cloud) for n in folders}
+    report["Bob later"]["None"]["names"] = sorted(bob.niches())
+    for who, reader in (("Bob", bob), ("Carol", carol)):
+        report[f"{who} has the losing commit"] = [
+            niche for niche in RACES if Repo(reader.git_dir(niche)).has_commit(lost[niche][1])]
 
-    # 7. Bob publishes, and the laptop reads it.
+    # 5. Bob publishes, and the laptop reads it.
     (bob_id,) = {t["id"] for t in laptop.manager.list_teammates(TEAM) if t["display_name"] == "Bob"}
     bob.edit(LAPTOPS, "harvest: Bob's first edit\n")
     bob.push(LAPTOPS)
@@ -359,36 +368,50 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     report["laptop reads Bob's folder"] = outcome(lambda: laptop.files(sync.pull_via_hub, LAPTOPS, bob_id))[0]
     report["laptop's copy"] = (laptop.folders[LAPTOPS] / "beds.txt").read_text()
 
-    # 8. Carol still can.
+    # 6. Carol still can.
     carol.device.watcher_pass()
     report["Carol reads Core"] = outcome(lambda: carol.read_core_from(alice_id))[0]
     report["Carol after"] = {str(n): what_can_they_do(carol, alice_id, n, cloud) for n in folders}
 
     print(json.dumps(report, indent=1, default=str))
 
-    # What the README reports.
+    # The story went as planned: the phone wrote last in one folder, and Carol could read them all.
     assert last_writer.pop("niches/plans/latest-link.yaml") == "phone" and set(last_writer.values()) == {"laptop"}
     assert all(works(row) for row in report["Carol before"].values())
-    assert report["Bob reads Core"] == "yes"
-    assert [opens(row) for row in report["Bob before the laptop pushes a folder"].values()] == [False] * 3
-    assert "niches/plans/latest-link.yaml" not in report["links the push changed"]
-    assert len(report["links the push changed"]) == 5
-    assert set(folders[1:]) < set(report["folders Bob finds in the registry"])
-    stuck = report["Bob"].pop(PHONES)
-    assert stuck["fetch"] == "yes" and "PeerSenderKeyUnavailableError" in stuck["open"]
-    assert all(works(row) for row in report["Bob"].values())
+
+    failed = {}
+
+    def check(claim, ok, got):
+        if not ok:
+            failed[claim] = str(got)
+
+    check("Bob reads Core", report["Bob reads Core"] == "yes", report["Bob reads Core"])
+    at_once = {PHONES: "plans: the phone's last word\n", LAPTOPS: "harvest: the laptop's last word\n",
+               **{niche: f"{niche}: agreed wording\n" for niche in RACES}}
+    for when, words in (("at once", at_once), ("later", {**at_once, PHONES: "plans: the laptop carries on\n"})):
+        row = report[f"Bob {when}"]["None"]
+        check(f"Bob reads the list of folders {when}", works(row) and {*words, "notes"} <= set(row["names"]), row)
+        for niche in folders[1:]:
+            row = report[f"Bob {when}"][niche]
+            check(f"Bob reads {niche} {when}", works(row) and row["text"] == words[niche], row)
+    again = report["folders uploaded again for Bob"]
+    check("no folder is uploaded again for Bob's sake", not again, again)
     for niche in RACES:
-        bobs, carols = (report[f"{who} and the losing upload in {niche}"] for who in ("Bob", "Carol"))
-        assert carols["opens it"] == "yes" and "PublicationPendingError" in bobs["opens it"]
-        assert bobs["has its commit"] == carols["has its commit"] == (niche == TWO_PARENTS)
-    assert works(report["Bob, after the laptop edits the phone's folder"])
-    assert {report[k] for k in ("laptop reads Bob's Core", "laptop reads Bob's folder", "Carol reads Core")} == {"yes"}
-    assert report["laptop's copy"] == "harvest: Bob's first edit\n"
-    assert all(works(row) for row in report["Carol after"].values())
+        for who in ("Bob", "Carol"):
+            opened = report[f"{who} opens the losing upload in {niche}"]
+            check(f"{who} can open the losing upload in {niche}", opened == "yes", opened)
+    for who in ("Bob", "Carol"):
+        got = report[f"{who} has the losing commit"]
+        check(f"{who} has the losing commit only where history names it", got == [TWO_PARENTS], got)
+    for claim in ("laptop reads Bob's Core", "laptop reads Bob's folder", "Carol reads Core"):
+        check(claim, report[claim] == "yes", report[claim])
+    check("the laptop has Bob's edit", report["laptop's copy"] == "harvest: Bob's first edit\n", report["laptop's copy"])
+    for name, row in report["Carol after"].items():
+        check(f"Carol reads {name} after", works(row), row)
 
-
-def opens(row):
-    return row["open"] == "yes"
+    assert failed.keys() == NOT_YET.keys(), failed
+    for claim, why in NOT_YET.items():
+        assert why in failed[claim], (claim, failed[claim])
 
 
 def works(row):
