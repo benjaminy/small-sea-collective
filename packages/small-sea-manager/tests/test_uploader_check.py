@@ -15,7 +15,8 @@ from small_sea_manager.constitution_projection import record_key_certificate
 from small_sea_note_to_self import upload_keys
 from sqlalchemy import create_engine
 from test_upload_key_delivery import TEAM, team  # noqa: F401  (fixture)
-from wrasse_trust.identity import CertType, issue_cert
+from wrasse_trust.identity import (
+    CertType, issue_cert, issue_device_link_cert, issue_membership_cert, sign_device_link)
 from wrasse_trust.keys import key_id_from_public
 
 PLACE = b"Alice's plans"
@@ -102,16 +103,48 @@ def test_a_false_certificate_does_not_make_a_key_alices(team):
     assert key_id_from_public(public) not in alice.prepare()  # nor is it sent her keys
 
 
-def test_bob_claiming_alices_computer_stops_reads_but_gains_him_nothing(team):
-    alice, bob = team
-    payload = upload(alice)
-    alices_public = provisioning.get_current_team_device_key(*alice.me)[1]
-    provisioning.issue_device_link_for_teammate(*bob.me, alices_public)
+def _bob_signs(bob, cert):
+    """Bob records a certificate in his own Core, as a changed program could."""
+    private = provisioning.get_current_team_device_key(*bob.me)[0]
+    engine = create_engine(f"sqlite:///{bob.sync / 'core.db'}")
+    with engine.begin() as conn:
+        record_key_certificate(conn, cert, bob.teammate, private)
+    engine.dispose()
     provisioning._record_uncommitted_core_database(*bob.me)
+
+
+@pytest.mark.parametrize("claim", ["his own", "a new teammate"])
+def test_a_teammate_cannot_claim_alices_laptop(team, claim):
+    """Nor does the false claim get in the way of her uploads."""
+    alice, bob = team
+    laptop = alice.link_laptop()
+    alice.hear(laptop)
+    laptops_public = provisioning.get_current_team_device_key(*laptop.me)[1]
+    subject = provisioning._participant_key_from_public(laptops_public)
+    private, public = provisioning.get_current_team_device_key(*bob.me)
+    issuer = provisioning._participant_key_from_public(public)
+    if claim == "his own":
+        cert = issue_device_link_cert(subject, issuer, private, bob.team_id, bob.teammate,
+                                      sign_device_link(private, bob.team_id, bob.teammate))
+    else:
+        cert = issue_membership_cert(subject, issuer, private, bob.team_id, bob.teammate)
+    _bob_signs(bob, cert)
     alice.hear(bob)
-    for claimed in (alice, bob):
-        with pytest.raises(crypto.DeviceOwnershipAmbiguousExn):
-            read(alice, payload, claimed)
+    assert provisioning.get_uploader_owners(*alice.me, laptops_public) == {alice.teammate}
+    assert read(alice, upload(laptop, secret=alice.key().secret), alice) == b"work"
+    with pytest.raises(crypto.UnexpectedPublisherExn):
+        read(alice, upload(laptop, secret=alice.key().secret), bob)
+
+
+def test_an_upload_whose_key_has_two_owners_is_refused():
+    """No false claim should lead here, but the Hub must not pick a winner if one does."""
+    private, public = fresh_key()
+    secret = new_secret()
+    payload = seal(secret, private, team_id=b"team", context=b"place", plaintext=b"work")
+    with pytest.raises(crypto.DeviceOwnershipAmbiguousExn):
+        crypto.open_upload(
+            payload, team_id=b"team", expected_context=b"place", expected_publisher=b"alice",
+            owners_of=lambda _key: {b"alice", b"bob"}, find_secret=lambda _label: secret)
 
 
 def test_a_removed_teammates_uploads_still_open_as_theirs(team):

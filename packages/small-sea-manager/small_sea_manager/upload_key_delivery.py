@@ -1,7 +1,7 @@
 """Send and receive the lasting keys that open a team's uploads.
 
 Each delivery is sealed to one computer, and carries every key that the sender
-may pass on: its own, and those of the same person's other computers. So a
+may pass on to it: its own, and those of the same person's other computers. So a
 later delivery can safely replace one that hasn't been collected. The sender
 makes a new one when that list changes or the recipient publishes a new prekey.
 
@@ -48,18 +48,21 @@ def _contents_id(labels) -> bytes:
 
 
 def _view(root_dir, participant_hex, team_name, team_id):
-    """The current computers of each teammate, and the removals in force.
+    """The current computers of each teammate, the removals in force, and whom every removal names.
 
-    The removals are None if this computer can't tell, for lack of an adopted
-    anchor for the team.
+    The last includes disputed removals. The removals in force are None if this
+    computer can't tell, for lack of an adopted anchor for the team.
     """
     engine = p._sqlite_engine(p._team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.connect() as conn:
             view = p._anchored_view(conn, root_dir, participant_hex, team_id)
+            heard = {r.event_id: r.teammate_id for r in p._load_teammate_removals(conn, team_id)}
     finally:
         engine.dispose()
-    return (dict(view.trusted_keys), frozenset(view.effective_removals)) if view else ({}, None)
+    if not view:
+        return {}, None, heard
+    return dict(view.trusted_keys), frozenset(view.effective_removals), heard
 
 
 def current_key(root_dir, participant_hex, team_name) -> OwnKey:
@@ -69,7 +72,7 @@ def current_key(root_dir, participant_hex, team_name) -> OwnKey:
     it refuses to choose a key.
     """
     team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
-    _computers, removals = _view(root_dir, participant_hex, team_name, team_id)
+    _computers, removals, _heard = _view(root_dir, participant_hex, team_name, team_id)
     if removals is None:
         raise MissingAuthorityAnchor("This computer has not adopted an anchor for the team")
     return _current_key(root_dir, participant_hex, team_id, removals)
@@ -95,23 +98,30 @@ def prepare_deliveries(root_dir, participant_hex, team_name) -> list[Delivery]:
     """
     team_id, self_in_team = p._team_row(root_dir, participant_hex, team_name)
     private_key, public_key = p.get_current_team_device_key(root_dir, participant_hex, team_name)
-    computers, removals = _view(root_dir, participant_hex, team_name, team_id)
+    computers, removals, heard = _view(root_dir, participant_hex, team_name, team_id)
     if public_key not in computers.get(self_in_team, ()):
         return []
     _current_key(root_dir, participant_hex, team_id, removals)
     with closing(_local_db(root_dir, participant_hex)) as conn, conn:
         p._prune_retired_redistribution_signed_prekeys(conn, team_id)
-        keys = upload_keys.keys_to_pass_on(conn, team_id, removals)
+        keys_for = {
+            teammate: upload_keys.keys_to_pass_on(
+                conn, team_id, None if teammate == self_in_team else teammate, heard)
+            for teammate in computers
+        }
         sent = _sent(conn, team_id)
-    contents_id = _contents_id(key.label for key in keys)
 
     deliveries = []
     engine = p._sqlite_engine(p._team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
             events = None
-            for target_key in sorted({k for keys_ in computers.values() for k in keys_} - {public_key}):
+            for target_key, teammate in sorted(
+                    (key, teammate) for teammate, theirs in computers.items() for key in theirs
+                    if key != public_key):
                 target = p.key_id_from_public(target_key)
+                keys = keys_for[teammate]
+                contents_id = _contents_id(key.label for key in keys)
                 try:
                     bundle = p._load_device_prekey_bundle(
                         conn, target, team_id=team_id, trusted_public_key=target_key)
@@ -148,16 +158,16 @@ def _sent(conn, team_id) -> dict[bytes, tuple[bytes, bytes]]:
 
 
 def all_delivered(root_dir, participant_hex, team_name, device_public_keys) -> bool:
-    """Has each of these computers been left everything we may pass on now?"""
+    """Has each of these computers of our own been left everything we may pass on now?"""
     team_id, self_in_team = p._team_row(root_dir, participant_hex, team_name)
-    _computers, removals = _view(root_dir, participant_hex, team_name, team_id)
+    _computers, removals, heard = _view(root_dir, participant_hex, team_name, team_id)
     if removals is None:
         return False
     with closing(_local_db(root_dir, participant_hex)) as conn:
         if upload_keys.needs_new_key(conn, team_id, removals):
             return False
         contents_id = _contents_id(
-            key.label for key in upload_keys.keys_to_pass_on(conn, team_id, removals))
+            key.label for key in upload_keys.keys_to_pass_on(conn, team_id, None, heard))
         sent = _sent(conn, team_id)
     prekeys = p._current_signed_prekey_ids(
         root_dir, participant_hex, team_name, team_id, {self_in_team: device_public_keys})
@@ -173,18 +183,23 @@ def keys_for_new_computer(root_dir, participant_hex, team_name) -> list[dict]:
         return upload_keys.export_all(conn, team_id)
 
 
-def mark_given_at_linking(root_dir, participant_hex, team_name, device_public_key) -> None:
-    """Remember that linking gave a computer our keys, so nothing more is due to it yet."""
+def mark_given_at_linking(root_dir, participant_hex, team_name, device_public_key, packed_keys) -> None:
+    """Remember which keys linking gave a computer, so nothing more is due to it yet.
+
+    `packed_keys` is what `keys_for_new_computer` returned. The Hub may have
+    made a key since, and that one is still due.
+    """
     team_id, self_in_team = p._team_row(root_dir, participant_hex, team_name)
     target = p.key_id_from_public(device_public_key)
     prekey = p._current_signed_prekey_ids(
         root_dir, participant_hex, team_name, team_id, {self_in_team: [device_public_key]}).get(target)
     if prekey is None:
         return
-    _computers, removals = _view(root_dir, participant_hex, team_name, team_id)
+    _computers, _removals, heard = _view(root_dir, participant_hex, team_name, team_id)
+    packed = {label_for(bytes.fromhex(item["secret"])) for item in packed_keys}
     with closing(_local_db(root_dir, participant_hex)) as conn, conn:
-        contents_id = _contents_id(
-            key.label for key in upload_keys.keys_to_pass_on(conn, team_id, removals))
+        contents_id = _contents_id(packed.intersection(
+            key.label for key in upload_keys.keys_to_pass_on(conn, team_id, None, heard)))
         _save_sent(conn, team_id, target, contents_id, prekey)
 
 
@@ -260,7 +275,7 @@ def receive_delivery(
     if len(sender) != 32 or not p._verify_signature(sender, p._json_bytes(body), signature):
         raise DeliveryRefused("The signature on this delivery does not verify")
 
-    computers, _removals = _view(root_dir, participant_hex, team_name, team_id)
+    computers, _removals, _heard = _view(root_dir, participant_hex, team_name, team_id)
     owners = {teammate for teammate, keys in computers.items() if sender in keys}
     if owners != {expected_teammate_id} and (owners or not accept_introduction):
         raise DeliveryRefused("The sender is not a computer of the expected current teammate")

@@ -6,6 +6,7 @@ import pytest
 
 from small_sea_manager import provisioning as p
 from small_sea_manager import upload_key_delivery
+from test_support import link_device
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 
 
@@ -25,7 +26,7 @@ def test_storage_selected_bundle_requires_device_signature(tmp_path, monkeypatch
     team = p.create_team(root, participant, 'Research')
     team_id = bytes.fromhex(team['team_id_hex'])
     target, target_private = generate_key_pair(ProtectionLevel.DAILY)
-    p.issue_device_link_for_teammate(root, participant, 'Research', target.public_key)
+    link_device(root, participant, 'Research', target_private)
     target_id = key_id_from_public(target.public_key)
 
     # An attacker can replace the row, but has no private key for target.

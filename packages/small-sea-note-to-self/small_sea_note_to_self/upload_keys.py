@@ -16,8 +16,11 @@ of each removal's record. That answers two questions:
   ones that its key lists. Usually that means it has heard of another. It can
   also mean that one is now disputed, so the person is sent our keys again and
   has to be shut out afresh if the removal is upheld.
-- May it pass a key on? Not if the key lists a removal that it hasn't heard of,
-  because it might still be sending keys to the person who was removed.
+- Who may it pass a key on to? Not to anyone whose removal the key lists, even
+  if that removal is now disputed: a key can't be taken back. And to no one yet
+  if the key lists a removal that it hasn't heard of, because it can't tell who
+  was removed and might still be sending that person keys. Otherwise, to
+  everyone: a dispute changes nothing for people whom it isn't about.
 
 Experiments/keys_for_kept_work/REMOVALS.md tried these rules in a small model.
 
@@ -27,7 +30,7 @@ caller owns the transaction. Nothing here deletes a key.
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from cuttlefish.uploads import label_for, new_secret
@@ -132,16 +135,20 @@ def save_teammate_secrets(conn: sqlite3.Connection, team_id: bytes, secrets: Ite
 
 
 def keys_to_pass_on(
-    conn: sqlite3.Connection, team_id: bytes, removals_heard: Iterable[bytes]
+    conn: sqlite3.Connection, team_id: bytes, recipient: bytes | None, removals_heard: Mapping[bytes, bytes]
 ) -> list[OwnKey]:
-    """Return this person's keys, except any whose maker had heard more than we have."""
-    heard = frozenset(removals_heard)
+    """Return this person's keys that a teammate may have, or with None, their own other computers.
+
+    `removals_heard` maps every removal that we have heard of, disputed ones
+    included, to the teammate it removes.
+    """
     rows = conn.execute(
         "SELECT secret, removals_known FROM upload_key "
         "WHERE team_id = ? AND removals_known IS NOT NULL ORDER BY label",
         (team_id,),
     ).fetchall()
-    return [key for key in (_own_key(*row) for row in rows) if key.removals_known <= heard]
+    return [key for key in (_own_key(*row) for row in rows)
+            if all(r in removals_heard and removals_heard[r] != recipient for r in key.removals_known)]
 
 
 def _own_key(secret: bytes, removals_known: str) -> OwnKey:

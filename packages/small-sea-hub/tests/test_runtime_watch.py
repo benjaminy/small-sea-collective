@@ -24,7 +24,7 @@ from small_sea_manager.provisioning import (
     _team_row,
 )
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
-from test_support import announce_core_route, publish_main
+from test_support import announce_core_route, link_device, publish_main
 
 
 def _request_and_confirm(client, team="ProjectX", mode="encrypted"):
@@ -48,12 +48,7 @@ def _request_and_confirm(client, team="ProjectX", mode="encrypted"):
 
 def _add_same_teammate_linked_device_bundle(root: Path, participant_hex: str, team_name: str):
     linked_device_key, linked_device_private_key = generate_key_pair(ProtectionLevel.DAILY)
-    provisioning.issue_device_link_for_teammate(
-        root,
-        participant_hex,
-        team_name,
-        linked_device_key.public_key,
-    )
+    link_device(root, participant_hex, team_name, linked_device_private_key)
     device_key_id = key_id_from_public(linked_device_key.public_key)
     team_id, _teammate_id = _team_row(root, participant_hex, team_name)
     identity = provisioning.generate_identity_key_pair()
@@ -144,13 +139,15 @@ def _insert_teammate_linked_device_event(root: Path, observer_hex: str, teammate
         teammate_hex,
         "ProjectX",
     )
-    linked_public_key = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
+    linked_key, linked_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    linked_public_key = linked_key.public_key
     cert = provisioning.issue_device_link_cert(
         subject_key=provisioning._participant_key_from_public(linked_public_key),
         issuer_key=provisioning._participant_key_from_public(teammate_public_key),
         issuer_private_key=teammate_private_key,
         team_id=team_id,
         teammate_id=teammate_teammate_id,
+        device_signature=provisioning.sign_device_link(linked_private_key, team_id, teammate_teammate_id),
     )
     observer_db_path = root / "Participants" / observer_hex / "ProjectX" / "Sync" / "core.db"
     engine = provisioning._sqlite_engine(observer_db_path)
@@ -417,12 +414,7 @@ def test_watcher_does_not_notify_for_self_linked_device_events(playground_dir, m
         "ProjectX",
         self_teammate_id_hex=provisioning.get_self_in_team(root, alice_hex, "ProjectX"),
     )
-    provisioning.issue_device_link_for_teammate(
-        root,
-        alice_hex,
-        "ProjectX",
-        generate_key_pair(ProtectionLevel.DAILY)[0].public_key,
-    )
+    link_device(root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
 
     sends = []
 

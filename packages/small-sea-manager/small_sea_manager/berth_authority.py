@@ -62,6 +62,7 @@ from wrasse_trust.constitution import canonical_constitution_bytes
 from wrasse_trust.identity import (
     CertType,
     KeyCertificate,
+    keys_linked_by_their_devices,
     verify_device_link_cert,
     verify_membership_cert,
 )
@@ -227,6 +228,7 @@ class TransitionalView:
 
 def _anchored_trust(certs, team_id, anchor_public_key):
     """Trusted team-device keys per teammate, starting only at the anchor key."""
+    linked = keys_linked_by_their_devices(certs, team_id)
     trusted: dict[bytes, set[bytes]] = {}
     used: dict[bytes, bytes] = {}
     anchor_teammate = None
@@ -254,7 +256,7 @@ def _anchored_trust(certs, team_id, anchor_public_key):
                     )
                     if ok:
                         anchor_teammate = subject_teammate
-                else:
+                elif cert.subject_public_key not in linked:
                     ok = any(
                         verify_membership_cert(
                             cert, key, team_id, cert.issuer_participant_id,

@@ -29,7 +29,7 @@ from small_sea_manager.berth_authority import (
     ssh_fingerprint,
 )
 from wrasse_trust.constitution import sign_constitution_record
-from wrasse_trust.identity import CertType, issue_cert, issue_membership_cert, issue_device_link_cert
+from wrasse_trust.identity import CertType, issue_cert, issue_membership_cert, issue_device_link_cert, sign_device_link
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, teammate_id_for
 
 TEAM = b"T" * 16
@@ -378,9 +378,10 @@ def test_a_membership_cannot_name_someone_elses_id():
 
 def test_effective_removal_suppresses_target_keys_and_grants():
     team = Team()
-    linked, _private = _device()
+    linked, private = _device()
     team.certs.append(issue_device_link_cert(linked, team.bob, team.bob_private,
-                                             TEAM, team.bob_id))
+                                             TEAM, team.bob_id,
+                                             sign_device_link(private, TEAM, team.bob_id)))
     team.modes.append(_mode(team.alice_id, team.alice, team.alice_private,
                             team.bob_id, BERTH, "automatic"))
     public = team.delegate(team.bob_id, team.bob_private)
@@ -416,8 +417,9 @@ def test_late_certificate_cannot_restore_removed_teammate():
     team = Team()
     removal = _removal(team)
     before = team.view(removals=[removal])
-    later, _private = _device()
-    team.certs.append(issue_device_link_cert(later, team.bob, team.bob_private, TEAM, team.bob_id))
+    later, private = _device()
+    team.certs.append(issue_device_link_cert(
+        later, team.bob, team.bob_private, TEAM, team.bob_id, sign_device_link(private, TEAM, team.bob_id)))
     assert team.view(removals=[removal]) == before
 
 

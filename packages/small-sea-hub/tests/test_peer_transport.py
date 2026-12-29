@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from small_sea_hub.server import app
+from test_support import link_device
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 from wrasse_trust.transport import (
     TeammateBerthStorageAnnouncement,
@@ -284,12 +285,7 @@ def test_peer_download_falls_back_when_announcement_signer_loses_trust(
 
     linked_key, linked_private_key = generate_key_pair(ProtectionLevel.DAILY)
     linked_public_key = linked_key.public_key
-    linked_cert = Provisioning.issue_device_link_for_teammate(
-        root,
-        alice_hex,
-        "ProjectX",
-        linked_public_key,
-    )
+    linked_cert = link_device(root, alice_hex, "ProjectX", linked_private_key)
     announcement = _signed_storage_announcement(
         teammate_id=bytes.fromhex(team_result["teammate_id_hex"]),
         berth_id=bytes.fromhex(team_result["berth_id_hex"]),

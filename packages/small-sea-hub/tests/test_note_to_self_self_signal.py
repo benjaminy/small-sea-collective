@@ -16,6 +16,7 @@ import small_sea_hub.server as Server
 from small_sea_hub.server import app
 from small_sea_note_to_self import upload_keys
 from small_sea_note_to_self.db import device_local_db_path
+from test_support import link_device
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 
 
@@ -187,8 +188,7 @@ def test_new_team_facts_and_new_keys_are_news(playground_dir):
     markers = [_watch(http, token)["marker"]]
     assert _watch(http, token)["marker"] == markers[0]
 
-    linked_public_key = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
-    Provisioning.issue_device_link_for_teammate(root, alice_hex, "ProjectX", linked_public_key)
+    link_device(root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
     markers.append(_watch(http, token)["marker"])
 
     team_id = backend._lookup_session(token).team_id

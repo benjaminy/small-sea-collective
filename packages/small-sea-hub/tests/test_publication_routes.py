@@ -33,7 +33,7 @@ from small_sea_hub.server import app
 from small_sea_manager import provisioning as p
 from small_sea_note_to_self.db import device_local_db_path
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
-from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_upload_key, publish_main
+from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_upload_key, link_device, publish_main
 
 OBJECT_PATH = "chains/latest-link.yaml"
 OTHER_PATH = "chains/other-link.yaml"
@@ -558,8 +558,7 @@ def test_the_readers_marker_changes_when_someone_may_miss_earlier_uploads(routed
     assert put(env, token, OBJECT_PATH, b"something new").status_code == 200
     assert marker(token) == seen[0]
 
-    linked = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
-    p.issue_device_link_for_teammate(env.root, env.alice, "ProjectX", linked)
+    link_device(env.root, env.alice, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
     seen.append(marker(token))
     p.remove_teammate(env.root, env.alice, "ProjectX", env.bob_teammate.hex())
     seen.append(marker(token))

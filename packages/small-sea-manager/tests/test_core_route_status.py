@@ -19,6 +19,7 @@ from small_sea_manager.manager import TeamManager
 from small_sea_manager.web import create_app
 from small_sea_note_to_self.db import note_to_self_sync_db_path
 from small_sea_note_to_self.ids import uuid7
+from test_support import link_device
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 from wrasse_trust.transport import (
     TeammateBerthStorageAnnouncement,
@@ -191,9 +192,7 @@ def test_a_core_route_becomes_inert_after_device_link_removal(playground_dir):
     core_berth_id = bytes.fromhex(team["berth_id_hex"])
 
     linked_key, linked_private_key = generate_key_pair(ProtectionLevel.DAILY)
-    linked_cert = Provisioning.issue_device_link_for_teammate(
-        root, alice_hex, "ProjectX", linked_key.public_key
-    )
+    linked_cert = link_device(root, alice_hex, "ProjectX", linked_private_key)
     with sqlite3.connect(str(db_path)) as conn:
         conn.execute("DELETE FROM teammate_berth_storage_announcement")
         conn.commit()

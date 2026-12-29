@@ -234,6 +234,17 @@ def hand_over_upload_key(from_root, from_hex, to_root, to_hex, team_name):
         upload_keys.save_teammate_secrets(conn, team_id, [key.secret])
 
 
+def link_device(root, participant_hex, team_name, device_private_key):
+    """Link a device to this person as if it had asked to join, and return the certificate."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from small_sea_manager import provisioning
+
+    public_key = Ed25519PrivateKey.from_private_bytes(device_private_key).public_key().public_bytes_raw()
+    signature = provisioning.sign_device_link(
+        device_private_key, *provisioning._team_row(root, participant_hex, team_name))
+    return provisioning.issue_device_link_for_teammate(root, participant_hex, team_name, public_key, signature)
+
+
 def replace_upload_key(root, participant_hex, team_name):
     """Make a device encrypt with a new key from now on, as a removal would."""
     import sqlite3

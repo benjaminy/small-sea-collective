@@ -20,7 +20,7 @@ from cod_sync.repo import Repo
 from cod_sync.verify import SignatureInvalidError, UnknownSignerError
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from wrasse_trust.identity import issue_device_link_cert
+from wrasse_trust.identity import issue_device_link_cert, sign_device_link
 
 import small_sea_manager.provisioning as provisioning
 from small_sea_manager.git_signing import core_signed_repo, signed_repo
@@ -159,6 +159,7 @@ def test_a_stranger_is_refused_even_with_records_that_link_itself(scene, claims_
         cert = issue_device_link_cert(
             subject_key=stranger, issuer_key=stranger, issuer_private_key=private,
             team_id=team_id, teammate_id=teammate,
+            device_signature=sign_device_link(private, team_id, teammate),
         )
         engine = provisioning._sqlite_engine(scene.sync / "core.db")
         with engine.begin() as conn:

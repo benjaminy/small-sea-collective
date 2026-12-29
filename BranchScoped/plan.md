@@ -235,8 +235,17 @@ Their other computers are linked by their own computers, as before.
 An invitation no longer names the newcomer's ID; their signed acceptance supplies it.
 Teams made before this change can't be opened by the new code.
 
-**A related gap remains, which gains Carol nothing:** she can claim Alice's computer as her own.
-The key then has two owners, and reads of Alice's uploads stop with an error until people sort it out.
+**A related hole was worse than this plan said, and is now closed: any teammate could make Alice's uploads unreadable.**
+Carol had only to sign a certificate claiming Alice's computer as her own.
+Its key then had two owners, so the Hub refused everything it had uploaded, old and new.
+Nobody could repair that in the software, even by removing Carol, because the Hub traces uploads through people who have since left.
+
+A computer that is being linked now signs the link too, and every computer ignores a link without that signature.
+Carol can't make it, so there is nothing for people to settle.
+Nor can she certify Alice's laptop as a new teammate: a computer ignores that when the laptop itself has signed that it is Alice's.
+OpenPGP warns of the same attack on signing keys, and answers it with [a signature by the key being claimed](https://www.rfc-editor.org/rfc/rfc9580.html#section-10.1.5).
+
+Teams with a second computer linked before this change have to link it again, in a new team.
 
 The deliveries are in [upload_key_delivery.py](../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py), and the check on the uploader is `open_upload` in the Hub's [crypto.py](../packages/small-sea-hub/small_sea_hub/crypto.py).
 
@@ -247,6 +256,20 @@ The deliveries are in [upload_key_delivery.py](../packages/small-sea-manager/sma
   While Bob's removal is disputed he is sent keys again, so if it is then upheld, the older key won't do.
 - A delivery can introduce a laptop that Bob hasn't heard of, but he can't send to it until its records reach him.
   Today's deliveries have the same limit.
+
+**A review found two more mistakes in the deliveries, both fixed:**
+
+- **A dispute over Bob's removal kept a key from people it had nothing to do with.**
+  Alice's computer held back the key it made when she removed him, even from Carol and from Alice's own laptop.
+  Now it keeps such a key only from the people whose removals the key lists.
+  A key that lists a removal we haven't heard of still goes to no one.
+- **Linking could record a key as given when the laptop never got it.**
+  The phone packed its list, and later recorded whatever it held by then.
+  Now it records what it packed.
+
+**What this leaves open:** if a disputed removal is settled in Bob's favor, he still can't open what Alice uploaded between removing him and the dispute.
+Her computer won't send him that key by itself, since it can't be taken back.
+Nothing in the software lets her choose to.
 
 The storage is in [upload_keys.py](../packages/small-sea-note-to-self/small_sea_note_to_self/upload_keys.py).
 It records one thing the plan hadn't mentioned: whether a key was made by one of this person's own computers.
@@ -272,7 +295,8 @@ What has to change:
 - **Deliveries:** each one carries the whole list, so a later delivery can safely replace one that hasn't been collected.
   Send again when the list grows, not only when this computer's own key changes.
   Otherwise the laptop could learn the phone's newest key and never pass it on.
-  Each key goes with its list of removals, and a computer keeps back a key that is ahead of its own news.
+  Each key goes with its list of removals.
+  A computer keeps it from the people removed, and from everyone if the key is ahead of its own news.
 - **Finding a missing key:** today the Manager looks only for a delivery from the computer that made the upload.
   It should try each of that person's computers, since the phone may be gone.
 - **Linking a new computer:** give it every key that its sibling holds.
@@ -291,13 +315,19 @@ The last commit deletes the chain, the record of where each reader starts, the "
   Alice's computer can open his old uploads, and accepts the commits it had already seen.
   It can open his new ones too, but asks her before accepting anything in them.
 - **A false row in Core** doesn't let Carol sign as Alice.
+- **Carol claims Alice's laptop.**
+  Alice's uploads still open, as hers.
+- **Bob's removal is disputed when Carol joins.**
+  She can open all of Alice's work, including what Alice uploaded after removing him.
+- **The phone makes a new key while it is linking the laptop.**
+  The laptop gets that key too.
 - **A removal arrives during an upload.**
   Whichever happens first, the next upload uses the new key.
 
 ### 6. Stop uploading everything again when someone joins
 
 The Manager and Files upload full history again so that newcomers can read it.
-Once step 5 passes, remove that, along with the Hub's `readers_marker` and the Files records that depend on it.
+Once step 5 passes, including the three cases that the review added, remove that, along with the Hub's `readers_marker` and the Files records that depend on it.
 Run the lost-phone story and the Files and Manager tests again.
 
 **If the story fails without it, put it back and find out why.**

@@ -48,6 +48,10 @@ In the model Bob got nothing, and the laptop could still read the phone's work.
 
 **Who waits:** a newcomer that the laptop invites in the meantime can't open the phone's newest uploads until the laptop hears.
 
+**Later correction, December 29, 2026:** the real code first kept a key back whenever one of its removals wasn't *in force*.
+That also shut out people who had nothing to do with a disputed removal.
+It now keeps a key back from everyone only if a removal is unheard of, and otherwise only from the people removed.
+
 ## The other results
 
 - **A computer that hasn't heard keeps sharing**, as we expected.

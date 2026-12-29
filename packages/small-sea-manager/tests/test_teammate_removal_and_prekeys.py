@@ -362,11 +362,12 @@ def test_removal_arrival_order_independent(playground_dir):
         version=1, team_id=team_id.hex(), author_teammate_id=author.hex(),
         teammate_id=target.hex(),
     ), parents, private)
-    late_key, _ = generate_key_pair(ProtectionLevel.DAILY)
+    late_key, late_private = generate_key_pair(ProtectionLevel.DAILY)
     bob_private, bob_public = get_current_team_device_key(state["bob_root"], state["bob_hex"], "ProjectX")
     late_cert = provisioning.issue_device_link_cert(
         subject_key=late_key, issuer_key=provisioning._participant_key_from_public(bob_public),
         issuer_private_key=bob_private, team_id=team_id, teammate_id=target,
+        device_signature=provisioning.sign_device_link(late_private, team_id, target),
     )
     child = make_event("key_certificate", encode_certificate(late_cert, target), (parent.event_id,), bob_private)
     # A concurrent second removal remains separate evidence.

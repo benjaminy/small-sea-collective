@@ -17,7 +17,7 @@ from small_sea_client.client import SmallSeaHubUnavailable
 import small_sea_manager.manager as manager_module
 from small_sea_manager.manager import TeamManager, _CORE_APP
 from small_sea_manager.web import create_app
-from test_support import announce_core_route, publish_main
+from test_support import announce_core_route, link_device, publish_main
 
 
 def test_team_manager_session_cache_is_keyed_by_team_and_mode(playground_dir):
@@ -304,13 +304,15 @@ def _insert_teammate_linked_device_event(root: pathlib.Path, observer_hex: str, 
         teammate_hex,
         "ProjectX",
     )
-    linked_public_key = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
+    linked_key, linked_private_key = generate_key_pair(ProtectionLevel.DAILY)
+    linked_public_key = linked_key.public_key
     cert = Provisioning.issue_device_link_cert(
         subject_key=Provisioning._participant_key_from_public(linked_public_key),
         issuer_key=Provisioning._participant_key_from_public(teammate_public_key),
         issuer_private_key=teammate_private_key,
         team_id=team_id,
         teammate_id=teammate_teammate_id,
+        device_signature=Provisioning.sign_device_link(linked_private_key, team_id, teammate_teammate_id),
     )
     assert Provisioning.verify_device_link_cert(
         cert,
@@ -341,8 +343,7 @@ def test_admission_event_dismissals_persist_across_manager_instances(playground_
     Provisioning.create_team(root, alice_hex, "ProjectX")
     announce_core_route(root, alice_hex, "ProjectX")
 
-    linked_public_key = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
-    linked_cert = Provisioning.issue_device_link_for_teammate(root, alice_hex, "ProjectX", linked_public_key)
+    linked_cert = link_device(root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
     invitation_token = Provisioning.create_invitation(
         root,
         alice_hex,

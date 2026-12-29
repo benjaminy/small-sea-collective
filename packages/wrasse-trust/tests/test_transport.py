@@ -5,6 +5,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from wrasse_trust.identity import (
     issue_device_link_cert,
+    sign_device_link,
     issue_membership_cert,
     trusted_device_keys_for_teammate,
 )
@@ -186,6 +187,7 @@ def test_select_effective_teammate_berth_storage_binds_signer_key_id_in_signatur
         founder_private_key,
         TEAM_ID,
         TEAMMATE_ID,
+        sign_device_link(linked_private_key, TEAM_ID, TEAMMATE_ID),
     )
     founder_key_id = key_id_from_public(founder_key.public_key)
     linked_key_id = key_id_from_public(linked_key.public_key)

@@ -29,6 +29,7 @@ from test_support import (
     acceptance_record_from_courier,
     async_hub_client,
     hand_over_upload_key,
+    link_device,
     replace_upload_key,
     publish_main,
 )
@@ -665,8 +666,7 @@ def test_a_push_uploads_unchanged_niches_again_after_someone_joins(
     replace_upload_key(root, alice_hex, "ProjectX")
     hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
     # A new computer changes who reads Alice's work, which is what Files goes by.
-    Provisioning.issue_device_link_for_teammate(
-        root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[0].public_key)
+    link_device(root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
     edit("drafts", "not ready")
     # Files already selected both photos and plans when the next edit arrives.
     original_push = files.push_niche

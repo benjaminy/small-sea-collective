@@ -122,7 +122,7 @@ def test_a_teammate_gets_our_key_once(team):
     # Alice's key isn't Bob's to pass on, and he doesn't encrypt with it.
     bobs = bob.key()
     with bob.db() as conn:
-        assert upload_keys.keys_to_pass_on(conn, bob.team_id, []) == [bobs]
+        assert upload_keys.keys_to_pass_on(conn, bob.team_id, None, {}) == [bobs]
     assert bobs != alice.key()
 
 
@@ -179,13 +179,69 @@ def test_linking_gives_a_laptop_every_key_that_the_phone_holds(team):
     assert all(laptop.holds(key) for key in (old, phone.key(), bob.key()))
     # It may pass on Alice's, and never Bob's.
     with laptop.db() as conn:
-        ours = upload_keys.keys_to_pass_on(conn, laptop.team_id, [])
+        ours = upload_keys.keys_to_pass_on(conn, laptop.team_id, None, {})
     assert {key.label for key in ours} == {old.label, phone.key().label}
     assert laptop.id not in phone.prepare()  # it has everything already
     # A change makes a delivery due again.
     with phone.db() as conn, conn:
         upload_keys.start_new_key(conn, phone.team_id, [])
     assert laptop.id in phone.prepare()
+
+
+def test_a_key_made_while_linking_is_still_due(team, monkeypatch):
+    """The Hub may replace the key just after the phone packs its list for the laptop."""
+    phone, _bob = team
+    pack, made = keys.keys_for_new_computer, []
+
+    def pack_then_replace(*me):
+        packed = pack(*me)
+        with phone.db() as conn, conn:
+            made.append(upload_keys.start_new_key(conn, phone.team_id, []))
+        return packed
+
+    monkeypatch.setattr(keys, "keys_for_new_computer", pack_then_replace)
+    laptop = phone.link_laptop()
+    assert not laptop.holds(made[0])
+    assert laptop.receive(phone.prepare()[laptop.id], phone)
+    assert laptop.holds(made[0])
+
+
+def test_a_disputed_removal_costs_no_one_else_their_access(team):
+    """Alice removes Bob, and he removes her before hearing of it, so neither removal has effect."""
+    alice, bob = team
+    before = alice.key()
+    laptop = alice.link_laptop()
+    provisioning.remove_teammate(*alice.me, bob.teammate.hex())
+    without_bob = alice.key()
+    provisioning.remove_teammate(*bob.me, alice.teammate.hex())
+    alice.hear(bob)
+    statuses = {m["id"]: m["status"] for m in provisioning.list_teammates(*alice.me, include_removed=True)}
+    assert set(statuses.values()) == {"disputed"}
+
+    deliveries, now = alice.prepare(), alice.key()
+    laptop.hear(alice)
+    assert laptop.receive(deliveries[laptop.id], alice)
+    assert all(laptop.holds(key) for key in (before, without_bob, now))
+    # The laptop has heard too, so it can stand in for the phone.
+    assert set(laptop.prepare()) == {alice.id, bob.id}
+    # Bob is sent keys again, but not the one that was made to shut him out.
+    for sender in (deliveries, laptop.prepare()):
+        assert bob.receive(sender[bob.id], alice, accept_introduction=True)
+        assert bob.holds(now) and not bob.holds(without_bob)
+
+
+def test_a_removed_persons_own_computers_still_share_their_keys(team):
+    """Bob heard that he was removed, and made a key that says so. Then the removal is disputed."""
+    alice, bob = team
+    laptop = bob.link_laptop()
+    provisioning.remove_teammate(*alice.me, bob.teammate.hex())
+    provisioning.remove_teammate(*bob.me, alice.teammate.hex())
+    with bob.db() as conn, conn:
+        own = upload_keys.start_new_key(conn, bob.team_id, alice.key().removals_known)
+    bob.hear(alice)
+    laptop.hear(bob)
+    assert laptop.receive(bob.prepare()[laptop.id], bob)
+    assert laptop.holds(own)
 
 
 def test_the_hub_is_needed_until_our_laptop_has_been_left_our_keys(team):

@@ -19,6 +19,7 @@ from wrasse_trust.identity import (
     _canonical_cert_bytes,
     build_hierarchy_certs,
     issue_device_link_cert,
+    sign_device_link,
     issue_cert,
     issue_membership_cert,
     issue_revocation,
@@ -505,6 +506,7 @@ def test_issue_device_link_cert_round_trip():
         issuer_private_key=privates[buried.key_id],
         team_id=team_id,
         teammate_id=teammate_id,
+        device_signature=sign_device_link(privates[guarded.key_id], team_id, teammate_id),
     )
 
     assert verify_device_link_cert(
@@ -514,6 +516,40 @@ def test_issue_device_link_cert_round_trip():
         teammate_id=teammate_id,
         subject_public_key=guarded.public_key,
     )
+
+
+def test_a_link_counts_only_if_the_device_signed_the_same_thing():
+    alice, alice_private = generate_key_pair(ProtectionLevel.DAILY)
+    laptop, laptop_private = generate_key_pair(ProtectionLevel.DAILY)
+    team_id, alice_id, bob_id = b"team-id-bytes-01", teammate_id_for(alice.public_key), b"bob"
+
+    def counts(signature):
+        cert = issue_device_link_cert(laptop, alice, alice_private, team_id, alice_id, signature)
+        return verify_device_link_cert(cert, alice.public_key, team_id, alice_id, laptop.public_key)
+
+    assert counts(sign_device_link(laptop_private, team_id, alice_id))
+    assert not counts(sign_device_link(alice_private, team_id, alice_id))
+    assert not counts(sign_device_link(laptop_private, team_id, bob_id))
+    assert not counts(sign_device_link(laptop_private, b"another team", alice_id))
+    assert not counts(b"")
+
+
+def test_a_linked_device_cannot_be_certified_as_a_new_teammate():
+    team_id = b"team-id-bytes-01"
+    alice, alice_private = generate_key_pair(ProtectionLevel.DAILY)
+    carol, carol_private = generate_key_pair(ProtectionLevel.DAILY)
+    laptop, laptop_private = generate_key_pair(ProtectionLevel.DAILY)
+    alice_id, carol_id = teammate_id_for(alice.public_key), teammate_id_for(carol.public_key)
+    certs = [
+        issue_membership_cert(alice, alice, alice_private, team_id, alice_id),
+        issue_membership_cert(carol, alice, alice_private, team_id, alice_id),
+        issue_membership_cert(laptop, carol, carol_private, team_id, carol_id),
+        issue_device_link_cert(laptop, alice, alice_private, team_id, alice_id,
+                               sign_device_link(laptop_private, team_id, alice_id)),
+    ]
+    for order in (certs, certs[::-1]):
+        assert trusted_device_keys_by_teammate(order, team_id) == {
+            alice_id: {alice.public_key, laptop.public_key}, carol_id: {carol.public_key}}
 
 
 def test_trusted_device_keys_for_teammate_allows_transitive_device_links():
@@ -545,6 +581,7 @@ def test_trusted_device_keys_for_teammate_allows_transitive_device_links():
             issuer_private_key=alice_initial_priv,
             team_id=team_id,
             teammate_id=alice_teammate_id,
+            device_signature=sign_device_link(alice_laptop_priv, team_id, alice_teammate_id),
         ),
     ]
 
@@ -562,7 +599,7 @@ def test_trusted_device_keys_for_teammate_accepts_transitive_non_founding_signer
     first_device, first_priv = generate_key_pair(ProtectionLevel.DAILY)
     teammate_id = teammate_id_for(first_device.public_key)
     second_device, second_priv = generate_key_pair(ProtectionLevel.DAILY)
-    third_device, _third_priv = generate_key_pair(ProtectionLevel.DAILY)
+    third_device, third_priv = generate_key_pair(ProtectionLevel.DAILY)
 
     certs = [
         issue_membership_cert(
@@ -578,6 +615,7 @@ def test_trusted_device_keys_for_teammate_accepts_transitive_non_founding_signer
             issuer_private_key=first_priv,
             team_id=team_id,
             teammate_id=teammate_id,
+            device_signature=sign_device_link(second_priv, team_id, teammate_id),
         ),
         issue_device_link_cert(
             subject_key=third_device,
@@ -585,6 +623,7 @@ def test_trusted_device_keys_for_teammate_accepts_transitive_non_founding_signer
             issuer_private_key=second_priv,
             team_id=team_id,
             teammate_id=teammate_id,
+            device_signature=sign_device_link(third_priv, team_id, teammate_id),
         ),
     ]
 
@@ -600,7 +639,7 @@ def test_trusted_device_keys_for_teammate_ignores_unknown_signer():
     founding_device, founding_priv = generate_key_pair(ProtectionLevel.DAILY)
     teammate_id = teammate_id_for(founding_device.public_key)
     stranger_device, stranger_priv = generate_key_pair(ProtectionLevel.DAILY)
-    candidate_device, _candidate_priv = generate_key_pair(ProtectionLevel.DAILY)
+    candidate_device, candidate_priv = generate_key_pair(ProtectionLevel.DAILY)
 
     certs = [
         issue_membership_cert(
@@ -616,6 +655,7 @@ def test_trusted_device_keys_for_teammate_ignores_unknown_signer():
             issuer_private_key=stranger_priv,
             team_id=team_id,
             teammate_id=teammate_id,
+            device_signature=sign_device_link(candidate_priv, team_id, teammate_id),
         ),
     ]
 

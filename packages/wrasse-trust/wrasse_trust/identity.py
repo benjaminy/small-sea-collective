@@ -239,14 +239,59 @@ def issue_membership_cert(
     )
 
 
+def _device_link_statement(team_id: bytes, teammate_id: bytes) -> bytes:
+    return b"small-sea/i-am-this-teammates-device/1\0" + json.dumps(
+        {"team_id": team_id.hex(), "teammate_id": teammate_id.hex()},
+        sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def sign_device_link(device_private_key: bytes, team_id: bytes, teammate_id: bytes) -> bytes:
+    """Sign, as a device that is being linked, that it belongs to this teammate."""
+    return Ed25519PrivateKey.from_private_bytes(device_private_key).sign(
+        _device_link_statement(team_id, teammate_id))
+
+
+def _device_signed_link(cert: KeyCertificate) -> bool:
+    """Did the device that this link is about sign it too?"""
+    try:
+        Ed25519PublicKey.from_public_bytes(cert.subject_public_key).verify(
+            bytes.fromhex(cert.claims["device_signature"]),
+            _device_link_statement(cert.team_id, bytes.fromhex(cert.claims["teammate_id"])),
+        )
+    except (InvalidSignature, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def keys_linked_by_their_devices(certs: list[KeyCertificate], team_id: bytes) -> set[bytes]:
+    """The keys whose own devices say that they belong to a teammate who already had another.
+
+    A membership certificate makes its key the first device of a new teammate.
+    For one of these keys that contradicts what the device itself signed, so
+    readers ignore it. Otherwise Carol could certify Alice's laptop as a new
+    teammate, and its uploads would seem to have two owners.
+    """
+    return {
+        cert.subject_public_key for cert in certs
+        if cert.cert_type == CertType.DEVICE_LINK and cert.team_id == team_id
+        and cert.claims.get("teammate_id") != teammate_id_for(cert.subject_public_key).hex()
+        and _device_signed_link(cert)
+    }
+
+
 def issue_device_link_cert(
     subject_key: ParticipantKey,
     issuer_key: ParticipantKey,
     issuer_private_key: bytes,
     team_id: bytes,
     teammate_id: bytes,
+    device_signature: bytes,
 ) -> KeyCertificate:
-    """Issue a team-scoped device-link cert for an additional teammate device."""
+    """Issue a team-scoped device-link cert for an additional teammate device.
+
+    The device supplies `device_signature`, from `sign_device_link`.
+    """
     return issue_cert(
         subject_key,
         issuer_key,
@@ -254,7 +299,7 @@ def issue_device_link_cert(
         issuer_participant_id=teammate_id,
         cert_type=CertType.DEVICE_LINK,
         team_id=team_id,
-        claims={"teammate_id": teammate_id.hex()},
+        claims={"teammate_id": teammate_id.hex(), "device_signature": device_signature.hex()},
     )
 
 
@@ -286,7 +331,11 @@ def verify_device_link_cert(
     teammate_id: bytes,
     subject_public_key: bytes,
 ) -> bool:
-    """Verify a device-link cert against explicit team/teammate/device constraints."""
+    """Verify a device-link cert against explicit team/teammate/device constraints.
+
+    The linked device must have signed it too. Otherwise Carol could claim
+    Alice's computer as her own.
+    """
     if cert.cert_type != CertType.DEVICE_LINK:
         return False
     if cert.team_id != team_id:
@@ -297,7 +346,7 @@ def verify_device_link_cert(
         return False
     if cert.claims.get("teammate_id") != teammate_id.hex():
         return False
-    return verify_cert(cert, issuer_public_key)
+    return _device_signed_link(cert) and verify_cert(cert, issuer_public_key)
 
 
 def verify_membership_cert(
@@ -333,10 +382,13 @@ def trusted_device_keys_by_teammate(
 
     Trust starts from self-issued genesis memberships and expands through:
     - memberships signed by already-trusted devices of some teammate
-    - device_link certs signed by already-trusted devices of the same teammate
+    - device_link certs signed by an already-trusted device of the same teammate,
+      and by the new device
     """
     trusted: dict[bytes, set[bytes]] = {}
-    memberships = [cert for cert in certs if cert.cert_type == CertType.MEMBERSHIP]
+    linked = keys_linked_by_their_devices(certs, team_id)
+    memberships = [cert for cert in certs
+                   if cert.cert_type == CertType.MEMBERSHIP and cert.subject_public_key not in linked]
     device_links = [cert for cert in certs if cert.cert_type == CertType.DEVICE_LINK]
 
     changed = True

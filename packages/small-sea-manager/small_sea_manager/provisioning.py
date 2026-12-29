@@ -147,6 +147,7 @@ from wrasse_trust.identity import (
     CertType,
     KeyCertificate,
     issue_device_link_cert,
+    sign_device_link,
     issue_membership_cert,
     parse_cert_type,
     trusted_device_keys_by_teammate as resolve_trusted_device_keys_by_teammate,
@@ -2775,7 +2776,7 @@ def make_device_link_invitation(session):
 def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
     """Prepare a same-teammate encrypted team bootstrap request on the joining device."""
     root_dir = pathlib.Path(root_dir)
-    team_id, _teammate_id = _team_row(root_dir, participant_hex, team_name)
+    team_id, teammate_id = _team_row(root_dir, participant_hex, team_name)
     bootstrap_id = uuid7()
 
     with attached_note_to_self_connection(root_dir, participant_hex) as conn:
@@ -2842,6 +2843,9 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
             root_dir, participant_hex, team_id=team_id,
             public_key=team_device_key.public_key, private_key=team_device_private_key,
         ),
+        # This goes into the certificate, so every teammate can check that the
+        # device agreed. Its signature on this request reaches only the sibling.
+        "device_link_signature": sign_device_link(team_device_private_key, team_id, teammate_id).hex(),
     }
     request_bytes = _json_bytes(request_body)
     request_body["note_to_self_signature"] = _sign_bytes(
@@ -2925,6 +2929,7 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         "team_device_public_key": request["team_device_public_key"],
         "x3dh_prekey_bundle": request["x3dh_prekey_bundle"],
         "device_prekey_bundle": request["device_prekey_bundle"],
+        "device_link_signature": request["device_link_signature"],
     }
     request_bytes = _json_bytes(request_body)
     bootstrap_id = bytes.fromhex(request["bootstrap_id"])
@@ -2987,6 +2992,7 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         participant_hex,
         team_name,
         proposed_team_device_public_key,
+        bytes.fromhex(request["device_link_signature"]),
         origin=origin,
         prekey_bundle=request["device_prekey_bundle"],
     )
@@ -3016,9 +3022,10 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         x3dh_result.signed_prekey_public,
     )
 
+    packed_keys = upload_key_delivery.keys_for_new_computer(root_dir, participant_hex, team_name)
     plaintext = _json_bytes(
         {
-            "upload_keys": upload_key_delivery.keys_for_new_computer(root_dir, participant_hex, team_name),
+            "upload_keys": packed_keys,
             "core_bundle": core_bundle_b64,
             "spine_bundle": spine_bundle.hex(),
         }
@@ -3069,7 +3076,7 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         core_head=core_head,
     )
     upload_key_delivery.mark_given_at_linking(
-        root_dir, participant_hex, team_name, proposed_team_device_public_key)
+        root_dir, participant_hex, team_name, proposed_team_device_public_key, packed_keys)
     return {
         "bootstrap_id_hex": bootstrap_id.hex(),
         "bootstrap_bundle": bootstrap_bundle,
@@ -4864,19 +4871,23 @@ def _reproject_berth_roles(conn, touched_pairs) -> None:
             _project_berth_role(conn, teammate_id, berth_id, row[0])
 
 
-def issue_device_link_for_teammate(root_dir, participant_hex, team_name, linked_device_public_key):
-    """Issue and store a device_link cert for an externally generated public key."""
+def issue_device_link_for_teammate(root_dir, participant_hex, team_name, linked_device_public_key,
+                                   device_signature):
+    """Issue and store a device_link cert for an externally generated public key.
+
+    The device that holds the key supplies `device_signature`, from `sign_device_link`.
+    """
     team_id, _ = _team_row(root_dir, participant_hex, team_name)
     origin = _team_spine_origin(root_dir, participant_hex, team_id)
     if origin is None:
         raise ValueError("This device has no adopted Constitution origin for device linking")
     cert, _ = _issue_device_link(root_dir, participant_hex, team_name, linked_device_public_key,
-                                 origin=origin)
+                                 device_signature, origin=origin)
     return cert
 
 
-def _issue_device_link(root_dir, participant_hex, team_name, linked_device_public_key, *, origin,
-                       prekey_bundle=None):
+def _issue_device_link(root_dir, participant_hex, team_name, linked_device_public_key, device_signature,
+                       *, origin, prekey_bundle=None):
     if isinstance(linked_device_public_key, str):
         linked_device_public_key = bytes.fromhex(linked_device_public_key)
 
@@ -4901,6 +4912,7 @@ def _issue_device_link(root_dir, participant_hex, team_name, linked_device_publi
         issuer_private_key=issuer_private_key,
         team_id=team_id,
         teammate_id=teammate_id,
+        device_signature=device_signature,
     )
     if not verify_device_link_cert(
         cert,
@@ -5114,6 +5126,24 @@ def get_workhorse_signing_public_key(
     ).decode("ascii")
 
 
+def _load_teammate_removals(conn, team_id: bytes) -> list:
+    """Every removal recorded for the team, whether or not it has effect."""
+    removals = []
+    for (encoded,) in conn.execute(text(
+        "SELECT encoded FROM constitution_event WHERE event_type = 'teammate_removed'"
+    )):
+        event = decode_event(encoded)
+        check_event(event)
+        if bytes.fromhex(event.payload["team_id"]) == team_id:
+            removals.append(berth_authority.TeammateRemoval(
+                bytes.fromhex(event.payload["author_teammate_id"]),
+                event.signer_public_key,
+                bytes.fromhex(event.payload["teammate_id"]),
+                event.event_id,
+            ))
+    return removals
+
+
 def _load_transitional_view(conn, team_id: bytes, anchor_public_key: bytes, *, ignore_removals=False):
     modes = [
         berth_authority.ModeChangeRecord(*row)
@@ -5144,25 +5174,12 @@ def _load_transitional_view(conn, team_id: bytes, anchor_public_key: bytes, *, i
                 signature=row[5],
             )
         )
-    removals = []
-    for (encoded,) in conn.execute(text(
-        "SELECT encoded FROM constitution_event WHERE event_type = 'teammate_removed'"
-    )):
-        event = decode_event(encoded)
-        check_event(event)
-        if bytes.fromhex(event.payload["team_id"]) == team_id:
-            removals.append(berth_authority.TeammateRemoval(
-                bytes.fromhex(event.payload["author_teammate_id"]),
-                event.signer_public_key,
-                bytes.fromhex(event.payload["teammate_id"]),
-                event.event_id,
-            ))
     return berth_authority.build_view(
         team_id=team_id,
         anchor_public_key=anchor_public_key,
         certs=_load_team_certificates(conn, team_id),
         mode_changes=modes,
-        removals=[] if ignore_removals else removals,
+        removals=[] if ignore_removals else _load_teammate_removals(conn, team_id),
         core_berth_id=_core_berth_id(conn),
         delegations=delegations,
         berth_ids=[row[0] for row in conn.execute(text("SELECT id FROM team_app_berth")).fetchall()],

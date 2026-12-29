@@ -14,9 +14,8 @@ from small_sea_manager.provisioning import (
     create_team,
     get_trusted_device_keys_for_teammate,
     get_trusted_device_keys_for_teammate_in_team_db,
-    issue_device_link_for_teammate,
 )
-from test_support import announce_core_route, fetch_main, publish_main
+from test_support import announce_core_route, fetch_main, link_device, publish_main
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 
 
@@ -51,9 +50,7 @@ def test_issue_device_link_for_teammate_updates_trusted_device_lookup(playground
     _linked_key, linked_priv = generate_key_pair(ProtectionLevel.DAILY)
     linked_public_key = _linked_key.public_key
 
-    cert = issue_device_link_for_teammate(
-        root, alice_hex, "ProjectX", linked_public_key
-    )
+    cert = link_device(root, alice_hex, "ProjectX", linked_priv)
     assert cert.cert_type.value == "device_link"
     assert cert.subject_public_key == linked_public_key
 
@@ -118,7 +115,7 @@ def test_device_link_honored_after_fetch_merge_without_extra_shared_state(playgr
     linked_key, linked_priv = generate_key_pair(ProtectionLevel.DAILY)
     linked_public_key = linked_key.public_key
 
-    issue_device_link_for_teammate(root1, alice_hex, "ProjectX", linked_public_key)
+    link_device(root1, alice_hex, "ProjectX", linked_priv)
     _publish(team_sync_1, cloud_dir)
 
     fetched = _fetch(team_sync_2, cloud_dir)

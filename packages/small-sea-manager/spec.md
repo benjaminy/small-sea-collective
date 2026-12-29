@@ -328,6 +328,9 @@ Current same-teammate flow:
    device-local NoteToSelf state, and emits a signed join-request bundle.
    The request also carries the device's first signed prekey bundle for the team (`device_prekey_bundle`).
    That is separate from the X3DH prekeys, which protect only the response to this request.
+   It also carries the device's signature over the team and its owner's teammate ID (`device_link_signature`).
+   The sibling puts that in the `device_link` cert, and every device ignores a link that its subject didn't sign.
+   Otherwise a teammate could claim someone else's device.
    Evidence: `prepare_linked_device_team_join(...)` and the
    `linked_team_bootstrap_session` table in
    `small-sea-note-to-self/small_sea_note_to_self/sql/device_local_schema.sql`.
@@ -1748,6 +1751,8 @@ The receiver accepts keys only from a device of a current team member.
 The sender chooses recipients from that same anchored view, so a device outside it receives no delivery even if its membership and a valid bundle reached the sender's Core.
 Without an adopted anchor, the sender sends its keys to no one.
 Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a delivery that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
+A key that lists someone's removal never goes to them, even while the removal is disputed, but everyone else may have it.
+If the sender hasn't heard of a removal that a key lists, it sends that key to no one yet.
 The sender delivers again when its list of keys grows or the recipient publishes a new prekey, so a delivery that expires uncollected is replaced once either happens.
 
 Inside its encryption, each delivery carries every Constitution event the sender holds, so it can introduce a device its recipient has not yet learned of, such as one linked while the recipient was offline.

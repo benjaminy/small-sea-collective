@@ -18,7 +18,9 @@ from small_sea_note_to_self.upload_keys import (
 )
 
 TEAM, OTHER_TEAM = b"team", b"other team"
+BOB, CAROL, DAVE = b"bob", b"carol", b"dave"
 BOB_OUT, DAVE_OUT = b"b" * 32, b"d" * 32
+HEARD = {BOB_OUT: BOB, DAVE_OUT: DAVE}
 
 
 @pytest.fixture
@@ -50,7 +52,7 @@ def test_teams_are_separate(conn):
     key = start_new_key(conn, TEAM, [])
     assert key_in_use(conn, OTHER_TEAM) is None
     assert find_secret(conn, OTHER_TEAM, key.label) is None
-    assert keys_to_pass_on(conn, OTHER_TEAM, []) == []
+    assert keys_to_pass_on(conn, OTHER_TEAM, CAROL, {}) == []
     other = start_new_key(conn, OTHER_TEAM, [])
     assert key_in_use(conn, TEAM) == key and key_in_use(conn, OTHER_TEAM) == other
 
@@ -79,24 +81,39 @@ def test_another_computers_key_is_passed_on_but_never_used_for_uploads(conn):
     phones = OwnKey(new_secret(), frozenset())
     save_own_keys(conn, TEAM, [phones])
     assert key_in_use(conn, TEAM) == mine
-    assert set(keys_to_pass_on(conn, TEAM, [])) == {mine, phones}
+    assert set(keys_to_pass_on(conn, TEAM, CAROL, {})) == {mine, phones}
 
 
 def test_a_key_ahead_of_our_news_is_kept_back_but_still_opens_uploads(conn):
     mine = start_new_key(conn, TEAM, [])
     phones = OwnKey(new_secret(), frozenset([BOB_OUT]))
     save_own_keys(conn, TEAM, [phones])
-    assert keys_to_pass_on(conn, TEAM, []) == [mine]
-    assert keys_to_pass_on(conn, TEAM, [DAVE_OUT]) == [mine]
+    assert keys_to_pass_on(conn, TEAM, CAROL, {}) == [mine]
+    assert keys_to_pass_on(conn, TEAM, CAROL, {DAVE_OUT: DAVE}) == [mine]
     assert find_secret(conn, TEAM, phones.label) == phones.secret
-    assert set(keys_to_pass_on(conn, TEAM, [BOB_OUT])) == {mine, phones}
+    assert set(keys_to_pass_on(conn, TEAM, CAROL, {BOB_OUT: BOB})) == {mine, phones}
+
+
+def test_a_key_made_after_a_removal_goes_to_everyone_but_the_person_removed(conn):
+    """Whether the removal is in force or disputed makes no difference."""
+    key = start_new_key(conn, TEAM, [BOB_OUT])
+    assert keys_to_pass_on(conn, TEAM, CAROL, HEARD) == [key]
+    assert keys_to_pass_on(conn, TEAM, None, HEARD) == [key]  # our own laptop
+    assert keys_to_pass_on(conn, TEAM, BOB, HEARD) == []
+
+
+def test_our_own_computers_get_a_key_that_lists_our_own_removal(conn):
+    """Bob's computer heard that he was removed, and uploaded anyway."""
+    key = start_new_key(conn, TEAM, [BOB_OUT])
+    assert keys_to_pass_on(conn, TEAM, None, {BOB_OUT: BOB}) == [key]
+    assert keys_to_pass_on(conn, TEAM, None, {}) == []
 
 
 def test_a_teammates_key_opens_uploads_and_is_not_passed_on(conn):
     secret = new_secret()
     save_teammate_secrets(conn, TEAM, [secret])
     assert find_secret(conn, TEAM, label_for(secret)) == secret
-    assert keys_to_pass_on(conn, TEAM, [BOB_OUT]) == []
+    assert keys_to_pass_on(conn, TEAM, CAROL, {BOB_OUT: BOB}) == []
 
 
 @pytest.mark.parametrize("carol_first", [False, True])
@@ -107,8 +124,8 @@ def test_a_teammate_cannot_change_how_we_treat_our_own_key(conn, carol_first):
              lambda: save_own_keys(conn, TEAM, [phones])]
     for step in steps if carol_first else reversed(steps):
         step()
-    assert keys_to_pass_on(conn, TEAM, []) == []
-    assert keys_to_pass_on(conn, TEAM, [BOB_OUT]) == [phones]
+    assert keys_to_pass_on(conn, TEAM, CAROL, {}) == []
+    assert keys_to_pass_on(conn, TEAM, CAROL, {BOB_OUT: BOB}) == [phones]
 
 
 def test_receiving_the_same_keys_again_changes_nothing(conn):
@@ -125,7 +142,7 @@ def test_a_keys_removals_stay_as_its_maker_wrote_them(conn):
     phones = OwnKey(new_secret(), frozenset([BOB_OUT]))
     save_own_keys(conn, TEAM, [phones])
     save_own_keys(conn, TEAM, [OwnKey(phones.secret, frozenset())])
-    assert keys_to_pass_on(conn, TEAM, []) == []
+    assert keys_to_pass_on(conn, TEAM, CAROL, {}) == []
 
 
 def test_the_caller_can_take_everything_back(conn):
