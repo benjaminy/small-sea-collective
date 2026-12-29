@@ -365,17 +365,38 @@ Whether her computers should share her decisions about Bob's work is [a separate
 
 ### 6. Stop uploading everything again when someone joins
 
-The Manager and Files upload full history again so that newcomers can read it.
-Once step 5 passes, including the three cases that the review added, remove that, along with the Hub's `readers_marker` and the Files records that depend on it.
-Run the lost-phone story and the Files and Manager tests again.
+**Done, with one exception that the plan didn't foresee.**
+Files and the Manager used to upload full history again so that newcomers could read it.
+Now they send only what is new, and both whole-computer stories still pass.
+The Hub's `readers_marker` is gone, with the Files records that depended on it.
 
-**If the story fails without it, put it back and find out why.**
+**The exception: when a removal stops having effect, the Manager still uploads all of Core once.**
+Suppose Alice removes Bob, uploads, and then hears that he had removed her too.
+Both removals are now disputed, and she sends him keys again, but never the one she used while he was out.
+Every later upload builds on that one, so without a full upload he can never read her Core again.
+In a team of two, that is the only way they can hear from each other.
+[A micro test](../packages/small-sea-manager/tests/test_core_peer_fetch_encrypted.py) covers it.
+
+**What this leaves open:**
+
+- **Files doesn't do the same for folders.**
+  By the same reasoning, someone whose removal is disputed can't read any folder that was uploaded while they were out, even if the team later sides with them.
+  I haven't tested that with Files.
+  The Manager has no way yet to settle such a dispute, so whoever builds that should include uploading the folders again.
+- **One of Alice's computers can get stuck if two are linked at the same time.**
+  Say her phone links a tablet while her laptop links a desktop.
+  The desktop uploads Core, and is gone for good before it hears of the tablet, so it leaves no keys for the tablet.
+  The tablet then can't tell whose upload that was, and can't read anything that builds on it.
+  A full upload used to hide this.
+  I reproduced it by withholding what the desktop had left.
+  Her other computers do know the desktop, and their deliveries already carry the records that prove it, but the tablet ignores those records.
 
 ### 7. Bring the documents up to date
 
 Correct the recommendation with what we learned, and mark which parts now exist.
 Mark the [Sender Keys account](../Documentation/crypto/sender-keys.md) as history.
 Update the Hub and Manager specs, the Cuttlefish README, and issue 264.
+The two retrospectives, on [forges](../Documentation/forge-retrospective.md) and [sync](../Documentation/sync-retrospective.md), still say that the Manager and Files upload full history when someone joins.
 
 Say near the top of the recommendation, not in a footnote:
 **this branch builds only the list of keys, so a newcomer can still be shown old work as if it were current.**

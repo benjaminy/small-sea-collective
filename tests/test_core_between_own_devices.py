@@ -250,14 +250,14 @@ def test_different_decisions_on_both_devices_are_kept_apart(linked):
 
 def test_a_decision_made_during_an_automatic_push_is_not_sent_with_it(linked, monkeypatch):
     a = linked.manager_a  # A hasn't published since it linked B.
-    real_marker = a._changed_readers_marker
+    real_check = a._full_core_due
 
     def decide_meanwhile(team):
         a.create_invitation(TEAM, invitee_label="Bob")
         a._signing_team_repo(TEAM).commit_paths(["core.db"], "Invite Bob")
-        return real_marker(team)
+        return real_check(team)
 
-    monkeypatch.setattr(a, "_changed_readers_marker", decide_meanwhile)
+    monkeypatch.setattr(a, "_full_core_due", decide_meanwhile)
     puts = len(linked.spy.puts)
     with pytest.raises(LocalHeadChangedError):
         _exchange(a)
@@ -426,7 +426,8 @@ def test_two_new_devices_that_both_publish_recover_from_a_missing_key(linked, tm
     assert [len(keys) for m in managers for keys in _trusted_keys(m).values()] == [4] * 4
 
 
-def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tmp_path, monkeypatch):
+@pytest.mark.parametrize("whole", [False, True], ids=["builds_on_ds_upload", "whole_history"])
+def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tmp_path, monkeypatch, whole):
     a, b = linked.manager_a, linked.manager_b
     _exchange(b)
     linked.a.watcher_pass()
@@ -441,10 +442,13 @@ def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tm
     assert _exchange(d) == "published"
     for device in (linked.a, linked.b, device_c, device_d):
         device.watcher_pass()
+    if whole:  # as after a disputed removal
+        monkeypatch.setattr(c, "_full_core_due", lambda team: "a removal")
     assert _exchange(c) == "published"
 
-    # D is off from here on. Once C's key arrives, A can read what C published,
-    # so no missing key leads A to D, but the history has commits D signed.
+    # D is off from here on, and A hasn't heard of it. C's upload builds on one
+    # that D made, so the missing key leads A to what D left for it. If C sent
+    # the whole history, A needs no key of D's, but D signed commits in it.
     for device in (linked.a, linked.b, device_c, linked.a):
         device.watcher_pass()
     assert [len(keys) for keys in _trusted_keys(a).values()] == [3]
@@ -457,7 +461,8 @@ def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tm
 
     monkeypatch.setattr(a, "_collect_missing_keys", recorded)
     assert _exchange(a) == "up_to_date"
-    assert asked == []
+    _private_key, ds_key = provisioning.get_current_team_device_key(device_d.root, linked.alice_hex, TEAM)
+    assert asked == ([] if whole else [provisioning.key_id_from_public(ds_key).hex()])
     assert [len(keys) for keys in _trusted_keys(a).values()] == [4]
     for device in (linked.a, linked.b, device_c):
         device.watcher_pass()

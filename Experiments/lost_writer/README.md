@@ -25,6 +25,7 @@ The rest of the story worked before, and still does:
 
 - Nobody uploads any part of a folder for Bob's sake.
 - After the laptop edits `plans`, Bob can read every folder.
+  That upload carries only the edit, not the whole history.
 - The laptop reads Bob's first edit.
 - Carol can read everything before and after, including both losing uploads.
 - Bob and Carol hold a losing commit only where the history names it.

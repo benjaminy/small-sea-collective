@@ -27,6 +27,7 @@ from cod_sync.store import CasConflictError
 from cod_sync.repo import Repo
 from fastapi.testclient import TestClient
 from small_sea_hub.server import app as hub_app
+from small_sea_manager import upload_key_delivery
 from small_sea_manager.manager import TeamManager
 from small_sea_manager.web import create_app
 from test_support import async_hub_client, fetch_main
@@ -257,7 +258,7 @@ def test_marker_names_the_head_cod_sync_published_when_main_moves_during_setup(
     assert env.manager.get_team_sync_status(_TEAM) == "synced"
 
 
-def test_a_new_reader_gets_full_history_once_it_is_really_stored(env, monkeypatch):
+def test_full_history_is_sent_until_it_is_really_stored(env, monkeypatch):
     """A failed upload, or one that another writer beat, leaves the full history still to send."""
     def stored_link():
         async def read():
@@ -277,10 +278,7 @@ def test_a_new_reader_gets_full_history_once_it_is_really_stored(env, monkeypatc
     assert push_a_change() == "published"
     assert stored_link().previous is not None
 
-    recipients = Provisioning.get_current_recipient_device_keys_by_teammate
-    monkeypatch.setattr(
-        Provisioning, "get_current_recipient_device_keys_by_teammate",
-        lambda *args: {**recipients(*args), b"bob": [b"bob's device key".ljust(32)]})
+    monkeypatch.setattr(upload_key_delivery, "removals_without_effect", lambda *args: "a disputed removal")
 
     publish = AsyncCodSync.publish
     asked = []

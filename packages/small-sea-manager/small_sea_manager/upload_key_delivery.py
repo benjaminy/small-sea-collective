@@ -153,6 +153,18 @@ def prepare_deliveries(root_dir, participant_hex, team_name) -> list[Delivery]:
     return deliveries
 
 
+def removals_without_effect(root_dir, participant_hex, team_name) -> str:
+    """List the removals that we have heard of and don't act on, such as disputed ones.
+
+    Someone on this list may miss a key that we used while their removal was in
+    force. We never give them that key, so they can't open an upload that
+    builds on one made with it.
+    """
+    team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    _computers, removals, heard = _view(root_dir, participant_hex, team_name, team_id)
+    return "\n".join(sorted(r.hex() for r in heard if r not in (removals or ())))
+
+
 def _sent(conn, team_id) -> dict[bytes, tuple[bytes, bytes]]:
     return {row[0]: row[1:] for row in conn.execute(
         "SELECT target_device_key_id, contents_id, signed_prekey_id FROM upload_key_delivery "

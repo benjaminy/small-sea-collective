@@ -4358,18 +4358,6 @@ def _core_berth_role(conn, teammate_id: bytes) -> str | None:
     return row[0] if row is not None else None
 
 
-def readers_marker(root_dir, participant_hex, team_name) -> str:
-    """An opaque value that changes whenever someone may be unable to open what we have published.
-
-    It follows the list of devices that we send our keys to. Replacing our key
-    doesn't change it, because each delivery carries every key we have used.
-    """
-    recipients = get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name)
-    return hashlib.sha256(_json_bytes(
-        sorted(key.hex() for keys in recipients.values() for key in keys)
-    )).hexdigest()
-
-
 def last_stored_core_file(root_dir, participant_hex, team_name) -> pathlib.Path:
     """Where the Manager keeps the last head of the team's Core that it knows is in storage."""
     # Beside the Sync git repo, not inside it, to avoid polluting it.

@@ -391,6 +391,8 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
             check(f"Bob reads {niche} {when}", works(row) and row["text"] == words[niche], row)
     again = report["folder uploads while Bob joined and read"]
     check("nobody uploads any part of a folder for Bob's sake", not again, again)
+    whole = report["Bob later"][PHONES]["whole history in one upload"]
+    check("the laptop's next edit goes up by itself, not with the whole history", whole is False, whole)
     for niche in RACES:
         for who in ("Bob", "Carol"):
             opened = report[f"{who} opens the losing upload in {niche}"]

@@ -80,7 +80,6 @@ class FolderWatch:
         self.registry_repo = Repo(files._registry_git_dir(files_root, self.context))
         self.unsettled = None  # (fingerprint, when first seen)
         self.last_state = None
-        self.refreshed_for = None  # the readers marker we last uploaded everything again for
         self.news = True  # whether the store may hold something this watcher hasn't dealt with
         self.keep_open = []  # what the Hub says our other computers still need from this one
         self.warning = None  # the advice the user was last given about that
@@ -323,8 +322,6 @@ class FolderWatch:
             if relations & {"ahead", "split"}:
                 if not await self.send():
                     return True
-            elif not await self.refresh():
-                return True
         except sync.DirtyCheckoutError:
             self.say("An update arrived while this folder was being edited. "
                      "Saving the edit first; the update waits.")
@@ -378,7 +375,7 @@ class FolderWatch:
         """Upload local commits. Return False if that failed; the user has been told why."""
         commit = self.niche_repo.head()
         try:
-            await self.call(sync.push_via_hub, only_this_niche=True)
+            await self.call(sync.push_via_hub)
         except sync.NothingToPushError:
             return True
         except sync.PushConflictError:
@@ -388,28 +385,6 @@ class FolderWatch:
             return False
         self.say_uploaded(f"Uploaded. ({commit[:12]})")
         self.record("uploaded", commit)
-        return True
-
-    async def refresh(self):
-        """Upload unchanged work again if someone may be unable to open it. Return False if that failed.
-
-        Tries once for each change of readers: if another device's upload is
-        the stored one, it is not ours to replace.
-        """
-        try:
-            marker = await self.call(sync.unreadable_marker)
-            if marker is None or marker == self.refreshed_for:
-                return True
-            await self.call(sync.push_via_hub, only_this_niche=True)
-            self.say_uploaded("Uploaded everything again, because who can read this team's files has changed.")
-        except sync.NothingToPushError:
-            pass
-        except sync.PushConflictError:
-            raise
-        except self.RETRY_LATER as exc:
-            self.report_failure("upload", exc)
-            return False
-        self.refreshed_for = marker
         return True
 
     def say_uploaded(self, message):

@@ -1920,14 +1920,18 @@ class TeamManager:
             return None
         return status_file.read_text().strip() or None
 
-    def _readers_marker_file(self, team_name: str) -> pathlib.Path:
-        return self._push_status_file(team_name).with_name(".ss_core_readers_marker")
+    def _full_core_file(self, team_name: str) -> pathlib.Path:
+        return self._push_status_file(team_name).with_name(".ss_core_removals_without_effect")
 
-    def _changed_readers_marker(self, team_name: str) -> Optional[str]:
-        """Return the current marker if our next Core publication needs full history."""
-        marker = provisioning.readers_marker(self.root_dir, self.participant_hex, team_name)
-        path = self._readers_marker_file(team_name)
-        return None if path.exists() and path.read_text() == marker else marker
+    def _full_core_due(self, team_name: str) -> Optional[str]:
+        """Return what to save once our next Core publication, which needs full history, is stored.
+
+        It needs that if someone we had shut out may read our Core again: they
+        lack a key that earlier uploads used. Otherwise returns None.
+        """
+        current = upload_key_delivery.removals_without_effect(self.root_dir, self.participant_hex, team_name)
+        path = self._full_core_file(team_name)
+        return None if current == (path.read_text() if path.exists() else "") else current
 
     def get_team_sync_status(self, team_name: str) -> str:
         """Return 'synced', 'needs_push', or 'never_pushed'.
@@ -1967,9 +1971,9 @@ class TeamManager:
         stage+commit, which would also publish whatever else already sits in
         the index. Unifying the two idioms is follow-up work.
 
-        Sends the full history if a device has joined or left since we
-        last did, and otherwise only what is new. Uploads any
-        invitation snapshots that are still waiting, too.
+        Sends only what is new, or the full history if a removal has stopped
+        having effect since we last did. Uploads any invitation snapshots that
+        are still waiting, too.
 
         Returns Cod Sync's disposition, 'published' or 'already_present'; the
         latter also covers this installation's marker already confirming the
@@ -2003,19 +2007,19 @@ class TeamManager:
         if intended_head is not None and self._last_published_head(team_name) == intended_head:
             return "already_present"
 
-        marker = self._changed_readers_marker(team_name)
+        full_due = self._full_core_due(team_name)
         verifier = core_history_verifier(self.root_dir, self.participant_hex, team_name)
         async with self._hub_http() as http:
             session = await self._hub_session(http, team_name)
             await session.ensure_cloud_ready()
             store = AsyncSmallSeaStore(session.token, http)
             result = await _AsyncCodSync(repo, store, verifier=verifier).publish(
-                full_history=marker is not None, expected_head=expected_head
+                full_history=full_due is not None, expected_head=expected_head
             )
-        # Another writer's increment may be the one stored. Then the new readers
-        # still can't read our Core, and the next publication tries again.
-        if marker is not None and result.observed_link_uid == result.attempted_link_uid:
-            self._readers_marker_file(team_name).write_text(marker)
+        # Another writer's increment may be the one stored. Then they still
+        # can't read our Core, and the next publication tries again.
+        if full_due is not None and result.observed_link_uid == result.attempted_link_uid:
+            self._full_core_file(team_name).write_text(full_due)
         # Both ordinary dispositions mean the cloud holds the head Cod Sync
         # attempted — under already_present it may hold a descendant of it — so
         # the marker is written for both. That head is the one Cod Sync read

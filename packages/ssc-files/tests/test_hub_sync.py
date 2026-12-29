@@ -13,7 +13,6 @@ from cod_sync.protocol import (
     PublicationOutcomeUnresolvedError,
     PublicationRetryableError,
 )
-from cod_sync.store import PublicationPendingError
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 from ssc_files import sync, files
@@ -23,13 +22,11 @@ from small_sea_client import client as hub_client
 from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
 from small_sea_hub.server import app
 from small_sea_manager.manager import TeamManager, _CORE_APP
-from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 from test_support import (
     accept_and_export,
     acceptance_record_from_courier,
     async_hub_client,
     hand_over_upload_key,
-    link_device,
     replace_upload_key,
     publish_main,
 )
@@ -631,74 +628,6 @@ def test_files_stay_readable_after_the_upload_key_is_replaced(
     files.add_checkout(*fetch[:2], bob_context, "docs", str(bob_checkout))
     anyio.run(functools.partial(sync.merge_via_hub, *fetch, _http_client=env["http"]))
     assert (bob_checkout / "notes.txt").read_text() == "v2\n"
-
-
-def test_a_push_uploads_unchanged_niches_again_after_someone_joins(
-    playground_dir, minio_server_gen, monkeypatch
-):
-    """Pushing one niche makes Alice's others readable again, except one with changes she hasn't pushed."""
-    env = _setup_two_teammate_team(playground_dir, minio_server_gen)
-    root, http, alice_hex, bob_hex = env["root"], env["http"], env["alice_hex"], env["bob_hex"]
-    alice_files_root, bob_files_root = str(root / "files-alice"), str(root / "files-bob")
-    files.init_files(alice_files_root, alice_hex)
-    files.init_files(bob_files_root, bob_hex)
-    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
-    login = anyio.run(functools.partial(sync.login_team, alice_files_root, "ProjectX", alice_hex, _http_client=http, pin_reader=lambda _: ""))
-    context = files.materialization_context_from_session_info(login.session_info)
-    signer = local_files_signer(context)
-
-    def edit(niche, text):
-        (root / niche / "notes.txt").write_text(text)
-        files.publish(alice_files_root, alice_hex, context, niche, str(root / niche), message=text, signer=signer)
-
-    def push(niche):
-        anyio.run(functools.partial(sync.push_via_hub, alice_files_root, alice_hex, "ProjectX", niche, _http_client=http))
-
-    replace_upload_key(root, alice_hex, "ProjectX")  # Bob never gets this one.
-    for niche in ("docs", "drafts", "photos", "plans"):
-        files.create_niche(alice_files_root, alice_hex, context, niche, signer=signer)
-        files.add_checkout(alice_files_root, alice_hex, context, niche, str(root / niche))
-        edit(niche, "v1")
-        push(niche)
-    with pytest.raises(sync.NothingToPushError):
-        push("docs")
-
-    replace_upload_key(root, alice_hex, "ProjectX")
-    hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
-    # A new computer changes who reads Alice's work, which is what Files goes by.
-    link_device(root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
-    edit("drafts", "not ready")
-    # Files already selected both photos and plans when the next edit arrives.
-    original_push = files.push_niche
-
-    async def edit_during_refresh(*args, **kwargs):
-        if args[3] == "photos":
-            edit("plans", "private draft")
-        return await original_push(*args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(files, "push_niche", edit_during_refresh)
-        push("docs")  # Nothing in docs has changed, but Bob can't open it.
-    with pytest.raises(sync.NothingToPushError):
-        push("docs")
-
-    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
-    anyio.run(functools.partial(sync.login_team, bob_files_root, "ProjectX", bob_hex, _http_client=http, pin_reader=lambda _: ""))
-
-    def fetch(niche):
-        return anyio.run(functools.partial(sync.fetch_via_hub, bob_files_root, bob_hex, "ProjectX", niche, env["alice_teammate_id_hex"], _http_client=http))
-
-    assert fetch("docs").niche_sha
-    assert fetch("photos").niche_sha
-    for niche in ("drafts", "plans"):
-        with pytest.raises(sync.FetchFailedError) as caught:
-            fetch(niche)
-        assert isinstance(caught.value.__cause__, PublicationPendingError)
-
-    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
-    push("drafts")
-    monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
-    assert fetch("drafts").niche_sha
 
 
 def test_hub_pull_conflict_reports_paths(playground_dir, minio_server_gen, monkeypatch):

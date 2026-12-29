@@ -75,12 +75,6 @@ def garden(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "make_registry_remote", lambda _session: store("registry"))
     monkeypatch.setattr(sync, "make_niche_remote", lambda name, _session: store(name))
     monkeypatch.setattr(SmallSeaSession, "ensure_cloud_ready", functools.partialmethod(functools.partial(answer, None)))
-    marker = ["first"]
-
-    async def readers_marker(_session):
-        return marker[0]
-
-    monkeypatch.setattr(SmallSeaSession, "readers_marker", readers_marker)
 
     a, b = Device(tmp_path / "a"), Device(tmp_path / "b")
     a.create("plans", a.folder)
@@ -93,7 +87,7 @@ def garden(tmp_path, monkeypatch):
     b.watch().poll()
     assert (b.folder / "beds.txt").exists() and a.head() == b.head()
     a.lines.clear(), b.lines.clear()
-    return SimpleNamespace(a=a, b=b, cloud=cloud, online=online, marker=marker)
+    return SimpleNamespace(a=a, b=b, cloud=cloud, online=online)
 
 
 def test_edits_and_deletions_travel_both_ways_and_then_stop(garden):
@@ -301,7 +295,7 @@ def test_overlapping_edits_pause_until_a_person_merges(garden):
     assert (a.folder / "beds.txt").read_text().startswith("tomatoes by both")
 
 
-def test_a_manual_folder_is_neither_saved_nor_uploaded_again(garden, tmp_path):
+def test_a_manual_folder_is_neither_saved_nor_uploaded(garden, tmp_path):
     a = garden.a
     budget = tmp_path / "a" / "budget"
     a.create("budget", budget)
@@ -315,14 +309,9 @@ def test_a_manual_folder_is_neither_saved_nor_uploaded_again(garden, tmp_path):
         return a.head("budget"), (budget / "2026.txt").read_text(), stored
 
     before = state()
-    garden.marker[0] = "second"  # Everything uploaded so far now needs a fresh upload.
     (a.folder / "beds.txt").write_text("peas\n")
     a.poll()
     assert a.said("Uploaded.") and state() == before
-
-    # The manual folder's own next push still refreshes it.
-    anyio.run(sync.push_via_hub, a.root, ALICE, TEAM.team_name, "budget")
-    assert state() != before
 
 
 def _uploads(garden, name):
@@ -400,33 +389,10 @@ def test_a_merge_that_a_person_has_changed_is_left_to_them(garden):
     assert b.watcher.merge_in_progress()
 
 
-def test_unchanged_work_is_uploaded_again_once_when_the_readers_change(garden):
-    a, b = garden.a, garden.b
-    (b.folder / "beds.txt").write_text("peas\n")
-    b.poll(), a.poll()
-    heads, before = (a.head(), b.head()), (_uploads(garden, "plans"), _uploads(garden, "registry"))
-    garden.marker[0] = "second"
-    a.poll()  # The current version is B's upload, so A leaves the folder alone.
-    assert _uploads(garden, "plans") == before[0]
-    b.poll()
-    assert b.said("Uploaded everything again")
-    after = _uploads(garden, "plans"), _uploads(garden, "registry")
-    assert after[0] != before[0]
-    b.lines.clear()
-    for _ in range(3):
-        a.poll(), b.poll()
-    assert after == (_uploads(garden, "plans"), _uploads(garden, "registry"))
-    assert heads == (a.head(), b.head()) and b.lines == []
-
-
-@pytest.mark.parametrize("owed", ["a new folder name", "a fresh upload"])
-def test_a_restart_finishes_an_upload_that_stopped_before_the_registry(garden, monkeypatch, owed):
+def test_a_restart_finishes_an_upload_that_stopped_before_the_registry(garden, monkeypatch):
     a, b = garden.a, garden.b
     before = _uploads(garden, "registry")
-    if owed == "a new folder name":
-        files.create_niche(a.root, ALICE, TEAM, "budget", signer=SIGNER)
-    else:
-        garden.marker[0] = "second"
+    files.create_niche(a.root, ALICE, TEAM, "budget", signer=SIGNER)
     (a.folder / "beds.txt").write_text("peas\n")
 
     async def fails(*args, **kwargs):
@@ -441,8 +407,7 @@ def test_a_restart_finishes_an_upload_that_stopped_before_the_registry(garden, m
     assert _uploads(garden, "registry") != before
     b.poll()
     assert (b.folder / "beds.txt").read_text() == "peas\n"
-    names = [niche["name"] for niche in files.list_niches(b.root, ALICE, TEAM)]
-    assert ("budget" in names) == (owed == "a new folder name")
+    assert "budget" in [niche["name"] for niche in files.list_niches(b.root, ALICE, TEAM)]
 
 
 def test_editor_scratch_files_stay_here_and_do_not_block_updates(garden):

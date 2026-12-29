@@ -494,3 +494,38 @@ def test_the_hub_watcher_delivers_the_invitees_key_to_the_inviter(teams):
     watch("Bob")
     anyio.run(_watcher_pass, hub_app)
     assert _alice_holds_bobs_key(teams)
+
+
+def test_a_disputed_removal_lets_both_people_read_each_other_again(teams):
+    """Alice shuts Bob out, and then hears that he had removed her too.
+
+    He never gets the key that she used meanwhile, so her next Core can't build
+    on what she uploaded with it.
+    """
+    root, alice, bob = teams["root"], teams["alice"], teams["bob"]
+    assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
+    bob_id, alice_id = _bob_in_alices_team(teams), teams["alice_teammate_id"]
+    anyio.run(bob.push_team, _ALICE_TEAM)
+    for _ in range(2):
+        _hub_pass("Alice", "Bob", team_name=_ALICE_TEAM)
+    anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
+    alice.integrate_core_sources(_ALICE_TEAM)
+    anyio.run(alice.push_team, _ALICE_TEAM)
+    anyio.run(bob.fetch_teammate_core, _ALICE_TEAM, alice_id)
+
+    alice.remove_teammate(_ALICE_TEAM, bob_id)
+    bob.remove_teammate(_ALICE_TEAM, alice_id)
+    _publish_something_new(teams, "alice", _ALICE_TEAM)
+    anyio.run(bob.push_team, _ALICE_TEAM)
+    _hub_pass("Alice", "Bob", team_name=_ALICE_TEAM)
+    with pytest.raises(CorePublicationPendingError) as shut_out:
+        anyio.run(bob.fetch_teammate_core, _ALICE_TEAM, alice_id)
+    assert shut_out.value.reason == "upload_key_unavailable"
+
+    anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
+    alice.integrate_core_sources(_ALICE_TEAM)
+    assert {t["status"] for t in Provisioning.list_teammates(root, teams["alice_hex"], _ALICE_TEAM)} == {"disputed"}
+    anyio.run(alice.push_team, _ALICE_TEAM)
+    head = _team_repo(root, teams["alice_hex"], _ALICE_TEAM).head()
+    _hub_pass("Alice", "Bob", team_name=_ALICE_TEAM)
+    assert anyio.run(bob.fetch_teammate_core, _ALICE_TEAM, alice_id).observed_head_sha == head

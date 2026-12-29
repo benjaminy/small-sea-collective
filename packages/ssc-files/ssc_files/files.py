@@ -449,8 +449,6 @@ CREATE TABLE IF NOT EXISTS last_upload (
     berth_id       TEXT NOT NULL,
     niche_name     TEXT NOT NULL,
     head           TEXT NOT NULL,
-    link_uid       TEXT,
-    readers_marker TEXT,    -- the Hub's marker when we last uploaded full history
     PRIMARY KEY (berth_id, niche_name)
 );
 """
@@ -476,9 +474,6 @@ def _connect_checkouts(files_root, participant_hex):
         conn.row_factory = sqlite3.Row
 
     conn.executescript(_CHECKOUTS_SCHEMA)
-    # Keep existing checkout registrations. Older uploads have no proof of link ownership.
-    if not any(row["name"] == "link_uid" for row in conn.execute("PRAGMA table_info(last_upload)")):
-        conn.execute("ALTER TABLE last_upload ADD COLUMN link_uid TEXT")
 
     if not conn.execute("SELECT 1 FROM schema_version LIMIT 1").fetchone():
         conn.execute(
@@ -626,50 +621,29 @@ def clear_peer_signal_watermark(files_root, participant_hex, context, teammate_i
 
 
 def last_upload(files_root, participant_hex, context, niche_name):
-    """Return the head, link ID and readers_marker of this device's last upload of a niche, or None.
+    """Return a row with the head of this device's last upload of a niche, or None.
 
     Pass niche_name None for the registry.
     """
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     row = conn.execute(
-        "SELECT head, link_uid, readers_marker FROM last_upload WHERE berth_id = ? AND niche_name = ?",
+        "SELECT head FROM last_upload WHERE berth_id = ? AND niche_name = ?",
         (context.berth_id, niche_name or ""),
     ).fetchone()
     conn.close()
     return row
 
 
-def record_upload(files_root, participant_hex, context, niche_name, head, link_uid, readers_marker):
+def record_upload(files_root, participant_hex, context, niche_name, head):
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     conn.execute(
-        "INSERT OR REPLACE INTO last_upload (berth_id, niche_name, head, link_uid, readers_marker) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (context.berth_id, niche_name or "", head, link_uid, readers_marker),
+        "INSERT OR REPLACE INTO last_upload (berth_id, niche_name, head) VALUES (?, ?, ?)",
+        (context.berth_id, niche_name or "", head),
     )
     conn.commit()
     conn.close()
-
-
-def niches_to_upload_again(files_root, participant_hex, context, readers_marker):
-    """Return the local publications whose contents someone may be unable to open.
-
-    Leaves out a niche that has changed since, because its user hasn't asked to
-    push those changes. Pushing it uploads it in full.
-    """
-    context = _validate_context(participant_hex, context)
-    conn = _connect_checkouts(files_root, participant_hex)
-    rows = conn.execute(
-        "SELECT niche_name, head, link_uid, readers_marker FROM last_upload "
-        "WHERE berth_id = ? AND niche_name != '' AND link_uid IS NOT NULL AND readers_marker IS NOT ? ORDER BY niche_name",
-        (context.berth_id, readers_marker),
-    ).fetchall()
-    conn.close()
-    return [
-        row for row in rows
-        if Repo(_niche_git_dir(files_root, context, row["niche_name"])).head() == row["head"]
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -880,10 +854,9 @@ def _ensure_registry(files_root, participant_hex, context):
 # Cod Sync push/pull primitives
 # ---------------------------------------------------------------------------
 
-async def _cod_push(git_dir, remote, signer, full_history=False, refresh_link_uid=None, expected_head=None):
+async def _cod_push(git_dir, remote, signer):
     """Publish git_dir to remote via Cod Sync bundle transfer."""
-    return await _AsyncCodSync(_AsyncRepo(git_dir), remote, verifier=signer).publish(
-        full_history=full_history, refresh_link_uid=refresh_link_uid, expected_head=expected_head)
+    return await _AsyncCodSync(_AsyncRepo(git_dir), remote, verifier=signer).publish()
 
 
 async def _cod_pull(git_dir, checkout, remote, signer, recheck=None):
@@ -1245,14 +1218,13 @@ def log(files_root, participant_hex, context, niche_name, limit=20):
     return entries
 
 
-async def push_registry(files_root, participant_hex, context, remote, *, signer,
-                        full_history=False, refresh_link_uid=None):
+async def push_registry(files_root, participant_hex, context, remote, *, signer):
     """Push the niche registry to cloud storage via Cod Sync."""
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
     _ensure_registry(files_root, participant_hex, context)
     git_dir = _registry_git_dir(files_root, context)
-    return await _cod_push(git_dir, remote, signer, full_history, refresh_link_uid)
+    return await _cod_push(git_dir, remote, signer)
 
 
 async def pull_registry(files_root, participant_hex, context, remote, *, signer):
@@ -1326,13 +1298,12 @@ async def merge_self_registry(files_root, participant_hex, context, *, signer, r
         git_dir, checkout, signer, "registry", refuse_conflicts=refuse_conflicts)
 
 
-async def push_niche(files_root, participant_hex, context, niche_name, remote, *, signer,
-                     full_history=False, refresh_link_uid=None, expected_head=None):
+async def push_niche(files_root, participant_hex, context, niche_name, remote, *, signer):
     """Push a niche to cloud storage via Cod Sync."""
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
     git_dir = _niche_git_dir(files_root, context, niche_name)
-    return await _cod_push(git_dir, remote, signer, full_history, refresh_link_uid, expected_head)
+    return await _cod_push(git_dir, remote, signer)
 
 
 def _require_clean_checkout(files_root, participant_hex, context, niche_name):

@@ -53,15 +53,6 @@ That field may be exposed in a future API or wrapped by an app-home helper, but 
 `GET /session/peers` lists the other teammates, including removed ones, so an app can still name the author of old work.
 Each has a `status` of `active`, `removed` or `disputed`, which the Manager decides.
 
-`GET /session/readers_marker` returns an opaque `readers_marker` that changes whenever the list of devices that this device sends its keys to changes.
-That happens when a teammate or device joins or leaves.
-An app reads the marker before it uploads, and keeps it once a complete upload succeeds.
-When the marker changes, the app decides which histories to send again and when.
-The marker cannot tell whether a particular device collected a key or read an update.
-If the marker changes during an upload, the app will detect the difference on its next check.
-The marker is null in a NoteToSelf session and in one that doesn't encrypt.
-[Files](../ssc-files/spec.md#when-someone-may-be-unable-to-open-earlier-uploads) checks the marker on every push.
-
 `POST /session/verify` judges every commit reachable from a head, and names the teammate who signed each authorized one.
 The Hub checks each valid signature once and remembers, until it restarts, which key signed the commit and the scope it names.
 It judges the authority of that key afresh on every request, so a change in the team takes effect at once.

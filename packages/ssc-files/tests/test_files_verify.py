@@ -185,8 +185,6 @@ def test_sync_transfers_surface_refusals(monkeypatch, operation):
     monkeypatch.setattr(sync, "resolve_team_context", lambda *_: PEER_TEAM)
     monkeypatch.setattr(sync, "commit_signer", _signer)
     monkeypatch.setattr(sync.SmallSeaSession, "ensure_cloud_ready", nothing)
-    monkeypatch.setattr(sync.SmallSeaSession, "readers_marker", nothing)
-    monkeypatch.setattr(files, "last_upload", lambda *_: None)
     for step in ("fetch_registry", "fetch_self_registry", "push_niche"):
         monkeypatch.setattr(files, step, refuse)
     peer = [PARTICIPANT] if operation == "fetch_via_hub" else []
@@ -281,7 +279,7 @@ def test_first_pull_keeps_a_commit_made_during_authorization(playground_dir):
     assert (checkout / "local.txt").read_text() == "local\n"
 
 
-def _token_recording_hub(seen, marker=None):
+def _token_recording_hub(seen):
     import base64
     import httpx
 
@@ -293,8 +291,6 @@ def _token_recording_hub(seen, marker=None):
             return httpx.Response(200, json={"authority_view": base64.urlsafe_b64encode(b"view").decode()})
         if request.url.path == "/session/signing_key":
             return httpx.Response(200, json={"public_key": "ssh-ed25519 AAAA test"})
-        if request.url.path == "/session/readers_marker":
-            return httpx.Response(200, json={"readers_marker": marker})
         if request.url.path == "/session/verify":
             return httpx.Response(200, json={"commits": [], "view_identifier": "dGVzdA"})
         return httpx.Response(200, json={})
@@ -345,37 +341,8 @@ def test_push_uses_the_signers_session_and_recognizes_its_own_settled_write(tmp_
     anyio.run(functools.partial(
         sync.push_via_hub, str(tmp_path), PARTICIPANT, "VerifyTeam", "docs", _http_client=http))
 
-    assert files.last_upload(str(tmp_path), PARTICIPANT, TEAM, "docs")["link_uid"] == "link"
-    assert seen == [("/cloud/setup", "Bearer first-token"), ("/session/readers_marker", "Bearer first-token")]
-
-
-def test_refresh_leaves_another_devices_publication_alone(playground_dir, monkeypatch):
-    root, source, _, _, cloud, _ = _setup(playground_dir)
-    registry = root / "registry"
-    registry.mkdir()
-    store = LocalFolderStore(str(cloud))
-    signer = replace(local_files_signer(TEAM), session_token="token")
-
-    async def sign(*args, **kwargs):
-        return signer
-
-    monkeypatch.setattr(sync, "resolve_team_context", lambda *_: TEAM)
-    monkeypatch.setattr(sync, "commit_signer", sign)
-    monkeypatch.setattr(sync, "make_niche_remote", lambda *_: store)
-    monkeypatch.setattr(sync, "make_registry_remote", lambda *_: LocalFolderStore(str(registry)))
-
-    def push(marker):
-        anyio.run(functools.partial(sync.push_via_hub, str(source), PARTICIPANT, "VerifyTeam", "docs",
-                                    _http_client=_token_recording_hub([], marker)))
-
-    # Another device uploaded the current main. This one previously uploaded an older version.
-    files.record_upload(str(source), PARTICIPANT, TEAM, "docs", "old-head", "old-link", "before")
-    before = anyio.run(store.get_latest_link)
-    push("after")  # The registry still needs to go up.
-    assert anyio.run(store.get_latest_link) == before
-    assert files.last_upload(str(source), PARTICIPANT, TEAM, "docs")["link_uid"] == "old-link"
-    with pytest.raises(sync.NothingToPushError):
-        push("after")
+    assert files.last_upload(str(tmp_path), PARTICIPANT, TEAM, "docs")["head"] == _Pushed.attempted_head
+    assert seen == [("/cloud/setup", "Bearer first-token")]
 
 
 def test_review_shows_what_a_merge_added(tmp_path):

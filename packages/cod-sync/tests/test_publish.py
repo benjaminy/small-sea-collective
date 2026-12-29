@@ -184,30 +184,14 @@ async def test_full_history_replaces_the_head_and_needs_nothing_older(alice, scr
     assert counting.bundle_reads == [increment.bundle_id, link.bundle_id]
 
 
-async def test_full_history_uploads_an_unchanged_head_again_only_if_asked(alice, scratch_dir):
+async def test_full_history_leaves_an_unchanged_head_alone(alice):
     repo, store = alice
     await make_cod_sync(repo, store).publish()
-    head = commit_file(repo, "notes.txt", "more\n")
+    commit_file(repo, "notes.txt", "more\n")
     await make_cod_sync(repo, store).publish()
-    current = make_repo(pathlib.Path(scratch_dir) / "current", "bob")
-    await make_cod_sync(current, store).fetch()
-
     stored = await store.get_latest_link()
     assert (await make_cod_sync(repo, store).publish(full_history=True)).disposition == "already_present"
     assert await store.get_latest_link() == stored
-
-    previous = await latest(store)
-    result = await make_cod_sync(repo, store).publish(full_history=True, refresh_link_uid=previous.link_id)
-    assert result.disposition == "published"
-    link = await latest(store)
-    assert (link.link_id, link.head, link.previous) == (result.attempted_link_uid, head, None)
-    # A second device that remembers the older link must leave this one alone.
-    stale = await make_cod_sync(repo, store).publish(full_history=True, refresh_link_uid=previous.link_id)
-    assert stale.disposition == "already_present"
-    assert await latest(store) == link
-    # A reader who was already up to date can still fetch, and so can a new one.
-    for reader in (current, make_repo(pathlib.Path(scratch_dir) / "new", "carol")):
-        assert (await make_cod_sync(reader, store).fetch()).observed_head == head
 
 
 async def test_full_history_adds_nothing_when_the_store_is_ahead(alice):
@@ -218,8 +202,7 @@ async def test_full_history_adds_nothing_when_the_store_is_ahead(alice):
     before = await store.get_latest_link()
 
     repo._run(["update-ref", "refs/heads/main", first])
-    previous = await latest(store)
-    result = await make_cod_sync(repo, store).publish(full_history=True, refresh_link_uid=previous.link_id)
+    result = await make_cod_sync(repo, store).publish(full_history=True)
     assert result.disposition == "already_present"
     assert await store.get_latest_link() == before
 

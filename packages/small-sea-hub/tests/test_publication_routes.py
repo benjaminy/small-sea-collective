@@ -33,8 +33,7 @@ from small_sea_hub.server import app
 from small_sea_manager import provisioning as p
 from small_sea_manager import upload_key_delivery
 from small_sea_note_to_self.db import device_local_db_path
-from wrasse_trust.keys import ProtectionLevel, generate_key_pair
-from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_upload_key, link_device, publish_main
+from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_upload_key, publish_main
 
 OBJECT_PATH = "chains/latest-link.yaml"
 OTHER_PATH = "chains/other-link.yaml"
@@ -562,28 +561,3 @@ def test_a_newcomers_cod_sync_fetch_reads_a_link_published_before_it_joined(rout
     bob_store = PeerSmallSeaStore(bob_token, env.alice_teammate.hex(), async_hub_client(env.http))
     fetch_main(bob_repo, bob_store)
     assert bob_repo.has_commit(repo.head())
-
-
-def test_the_readers_marker_changes_when_someone_may_miss_earlier_uploads(routed):
-    """An ordinary app can tell when to upload everything again without seeing keys or devices."""
-    env = routed
-
-    def marker(token):
-        resp = get(env, token, "/session/readers_marker")
-        assert resp.status_code == 200, resp.text
-        return resp.json()["readers_marker"]
-
-    token = open_session(env, "Alice", app_name="OtherApp")
-    seen = [marker(token)]
-    assert put(env, token, OBJECT_PATH, b"something new").status_code == 200
-    assert marker(token) == seen[0]
-
-    link_device(env.root, env.alice, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[1])
-    seen.append(marker(token))
-    p.remove_teammate(env.root, env.alice, "ProjectX", env.bob_teammate.hex())
-    seen.append(marker(token))
-    assert len(set(seen)) == 3
-    assert marker(token) == seen[-1]
-
-    assert marker(open_session(env, "Alice", app_name="OtherApp", mode="passthrough")) is None
-    assert marker(open_session(env, "Alice", team_name="NoteToSelf")) is None
