@@ -9,6 +9,7 @@ import contextlib
 import functools
 import itertools
 import json
+import re
 import subprocess
 from dataclasses import replace
 from types import SimpleNamespace
@@ -16,8 +17,10 @@ from types import SimpleNamespace
 import anyio
 import httpx
 import pytest
+from cod_sync.async_repo import Repo
 from hedgerow import (
-    Arrival, Card, Said, Team, carry, same_person, show, versions, without_name, without_note, write)
+    Arrival, Card, Said, Source, Team, carry, recall, remember, same_person, show, versions, without_name,
+    without_note, write)
 from small_sea_client.client import SmallSeaSession
 
 from live_test_support import Hub, form_team, learn_core_from, new_person, until
@@ -28,6 +31,11 @@ SCHOOL, BOOKS, GARDENERS = "School Parents", "Book Club", "Gardeners"
 TREES = "Free apple trees at the school gate on Saturday.\nBring a bag!"
 PLANT, FAMILIES = "We could plant these outside the library.", "Does the school mean families only?"
 JOS = "Does anyone here know the organiser?"
+
+
+def _names(name, text):
+    """Whether this name appears as a word. "dee" also turns up inside random hex IDs."""
+    return re.search(rf"\b{re.escape(name)}\b", text) is not None
 
 
 # Without a Hub: what goes on a card
@@ -45,8 +53,8 @@ def test_every_combination_of_credit(alice, dee):
     print("\n" + show(card, "jo"))
     text = card.to_json() + show(card, "jo")
     for credit, person, team in ((alice, "alice", SCHOOL), (dee, "dee", BOOKS)):
-        assert (person in text) == credit
-        assert (team in text) == credit
+        assert _names(person, text) == credit
+        assert _names(team, text) == credit
     assert "jo brought this here" in show(card, "jo")
 
 
@@ -54,9 +62,9 @@ def test_jo_may_leave_out_more_than_was_asked():
     post = _arrived(write(TREES, credit=True), "alice", SCHOOL)
     hers = _arrived(carry(post, FAMILIES, "Question", credit=True), "dee", BOOKS)
     card = carry(hers, JOS, "Question")
-    assert "alice" not in without_name(card, 0).to_json() and "dee" in without_name(card, 0).to_json()
+    assert not _names("alice", without_name(card, 0).to_json()) and _names("dee", without_name(card, 0).to_json())
     shorter = without_note(card, 1)
-    assert FAMILIES not in shorter.to_json() and "dee" not in shorter.to_json()
+    assert FAMILIES not in shorter.to_json() and not _names("dee", shorter.to_json())
     assert [s.words for s in shorter.said] == [TREES, JOS]
     for step in (0, 2):  # the post, and Jo's own note
         with pytest.raises(ValueError):
@@ -70,6 +78,42 @@ def test_carrying_one_arrival_adds_nothing_from_another():
     dees = _arrived(without_name(carry(post, FAMILIES, "Question"), 0), "dee", BOOKS)
     assert bobs.card.post == dees.card.post and "alice" in show(bobs.card, "bob")
     assert "alice" not in carry(dees, JOS, "Question").to_json()
+
+
+def test_jo_can_tell_apart_two_carries_that_look_the_same(tmp_path):
+    """Jo drops the earlier note from both, so nothing published says which arrival is which."""
+    async def story():
+        post = _arrived(write(TREES), "alice", SCHOOL)
+        outgoing = {}
+        for name, note in (("bob", PLANT), ("dee", FAMILIES)):
+            card = carry(post, note, "Question")
+            folder = tmp_path / "book-club" / name  # Jo's own copy of what this teammate published
+            folder.mkdir(parents=True)
+            repo = await Repo.init(folder / ".git")
+            (folder / "card.json").write_text(card.to_json())
+            subprocess.run(["git", "-C", folder, "add", "."], check=True)
+            subprocess.run(["git", "-C", folder, "-c", "user.name=x", "-c", "user.email=x", "commit", "-qm", "x"],
+                           check=True)
+            head = subprocess.run(["git", "-C", folder, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            arrival = Arrival(card, name, BOOKS, Source("book-club", name, head, "card.json"))
+            outgoing[name] = without_note(carry(arrival, JOS, "Question"), 1)
+            remember(tmp_path, outgoing[name], arrival)
+            # A teammate may change their files later. The reminder still means what Jo saw.
+            (folder / "card.json").write_text(write("Something else").to_json())
+            subprocess.run(["git", "-C", folder, "-c", "user.name=x", "-c", "user.email=x", "commit", "-qam", "y"],
+                           check=True)
+
+        assert replace(outgoing["bob"], id="") == replace(outgoing["dee"], id="")
+        for name, note in (("bob", PLANT), ("dee", FAMILIES)):
+            found = await recall(tmp_path, outgoing[name])
+            assert (found.by, found.team, found.card.said[-1].words) == (name, BOOKS, note)
+
+        (tmp_path / "reminders" / f"{outgoing['dee'].id}.json").unlink()
+        assert await recall(tmp_path, outgoing["dee"]) is None  # even though Dee's card is still here
+        assert (await recall(tmp_path, outgoing["bob"])).by == "bob"
+
+    anyio.run(story)
 
 
 def test_copies_with_one_id_may_differ_and_both_are_shown():
@@ -197,7 +241,7 @@ def test_a_post_crosses_three_teams(places):
                 assert same_person(school, books)
                 arrival = (await _arrivals(school, post.post, 1))["alice"]
                 card = carry(arrival, note, stance, credit)
-                await books.publish(card)
+                await books.publish(card, arrival)
                 if name == "dee":  # again, in another file, as after a confused retry
                     (books.mine.work_tree / "again.json").write_text(card.to_json())
                     await books.publish(write("Shall we read something short next?"))
@@ -209,13 +253,15 @@ def test_a_post_crosses_three_teams(places):
             assert set(arrivals) == {"bob", "dee"}
             assert versions(list(arrivals.values())) == [TREES]
             card = carry(arrivals["dee"], JOS, "Question")
-            await gardeners.publish(card)
+            await gardeners.publish(card, arrivals["dee"])
 
             # Nothing that Jo's app published in Gardeners identifies the people who asked to be left out.
             published = _everything_in(gardeners.mine.work_tree)
             assert FAMILIES.encode() in published and PLANT.encode() not in published
-            secret = ["alice", "dee", "bob", SCHOOL, BOOKS, books.info["team_id"], books.info["berth_id"],
-                      arrivals["dee"].card.id, *await books.teammates()]
+            for name in ("alice", "dee", "bob"):
+                assert not _names(name, published.decode("latin-1")), name
+            secret = [SCHOOL, BOOKS, books.info["team_id"], books.info["berth_id"],
+                      arrivals["dee"].card.id, arrivals["dee"].source.commit, "reminders", *await books.teammates()]
             for name in ("alice", "bob", "dee"):
                 hub = places.hubs[name]
                 secret.append(hub.person.hex)
@@ -246,6 +292,13 @@ def test_a_post_crosses_three_teams(places):
             print(f"\nKim reads {GARDENERS}.\n\n{text}")
             assert arrival.by == "jo"
             assert "Someone, in another team · Question" in text and "dee" not in text
+
+        # A week later Kim asks Jo, whose app has restarted. The earlier teams are still offline.
+        asked = await recall(places.folder / "app-jo", arrival.card)
+        print(f"\nJo looks up where that came from.\n\n{asked.team}\n{show(asked.card, asked.by)}")
+        assert (asked.by, asked.team, asked.card) == ("dee", BOOKS, arrivals["dee"].card)
+        asked = await recall(places.folder / "app-dee", asked.card)
+        assert (asked.by, asked.team, asked.card) == ("alice", SCHOOL, post)
 
         # Lee is in School Parents too, and recognizes the post by its ID. Alice told that team herself.
         async with _in(places, "lee", SCHOOL, GARDENERS) as (school, gardeners):

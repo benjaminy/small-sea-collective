@@ -42,6 +42,9 @@ Try three variations.
   Leave Kim to decide whether to risk the rental fee or miss the truck.
   Nobody automatically contacts Bob, identifies Alice or treats silence as a denial.
 
+**Ready to run, and not run yet:** [Ask Jo](../Experiments/hedgerow/ask-jo.md) has the parts, the three variations and what to write down.
+It also asks the questions for step 8.
+
 ## 7. Can Jo remember which arrival it was?
 
 Bob and Dee brought the same post into Book Club.
@@ -67,6 +70,11 @@ Try losing the local record.
 Check the published copies for any new identifying details, including a reference back to the other team.
 A private reminder helps Jo find Dee.
 It proves nothing to Kim.
+
+**What we found:** Jo couldn't always tell, and now can.
+Jo's computer keeps a private reminder of each arrival carried, down to the signed commit.
+If the reminder is lost, the app says that it doesn't know.
+The [README](../Experiments/hedgerow/README.md#can-kim-follow-a-question-back) has the details and the costs.
 
 ## 8. When would evidence change the answer?
 

@@ -8,6 +8,9 @@ A card holds the words of everyone so far. Everyone in a team knows who brought
 a card there, from the signature. An earlier person is named only if they took
 credit, always together with the team where they said it. The reader has only
 the word of whoever brought the card for all of that.
+
+This computer also remembers which arrival each carried card came from. That
+stays outside every repository, so no reader gets it.
 """
 
 import json
@@ -68,11 +71,21 @@ class Card:
 
 
 @dataclass(frozen=True)
+class Source:
+    """Exactly where this computer read an arrival, in its own copy of a teammate's repository."""
+    team_id: str
+    teammate_id: str
+    commit: str
+    path: str
+
+
+@dataclass(frozen=True)
 class Arrival:
     """A card in a team, and which teammate brought it, by this Hub's word."""
     card: Card
     by: str
     team: str
+    source: Source | None = None
 
 
 @dataclass
@@ -108,6 +121,36 @@ def without_note(card: Card, step: int) -> Card:
     if not 0 < step < len(card.said) - 1:
         raise ValueError("Only an earlier carrier's note can be left out")
     return replace(card, said=[s for i, s in enumerate(card.said) if i != step])
+
+
+def remember(home: pathlib.Path, card: Card, arrival: Arrival):
+    """Note on this computer alone which arrival a carried card came from."""
+    folder = home / "reminders"
+    folder.mkdir(parents=True, exist_ok=True)
+    note = {"by": arrival.by, "team": arrival.team, "source": asdict(arrival.source)}
+    (folder / f"{card.id}.json").write_text(json.dumps(note, indent=1))
+
+
+async def recall(home: pathlib.Path, card: Card) -> Arrival | None:
+    """The arrival that this carried card came from, or None if this computer has no reminder.
+
+    It needs no Hub, and works after the teammate has left. The names are the
+    ones we knew them by then. Without a reminder it doesn't guess: arrivals
+    that differ can lead to the same outgoing words.
+    """
+    try:
+        note = json.loads((home / "reminders" / f"{card.id}.json").read_text())
+    except FileNotFoundError:
+        return None
+    source = Source(**note["source"])
+    repo = Repo(home / source.team_id / source.teammate_id / ".git")
+    return Arrival(await _card_at(repo, source.commit, source.path), note["by"], note["team"], source)
+
+
+async def _card_at(repo, commit, path) -> Card:
+    with tempfile.NamedTemporaryFile() as copy:
+        await repo.blob_at(commit, path, copy.name)
+        return Card.from_json(pathlib.Path(copy.name).read_text())
 
 
 def show(card: Card, by: str, teammates=()) -> str:
@@ -151,8 +194,10 @@ class Team:
             await Repo.init(folder / ".git", env=env)
         return Repo(folder / ".git", folder, env=env)
 
-    async def publish(self, card: Card):
-        """Sign a card and put it where this team can get it."""
+    async def publish(self, card: Card, carried: Arrival | None = None):
+        """Sign a card and put it where this team can get it. `carried` is the arrival it was made from."""
+        if carried:  # first, because a crash after publishing would lose the link for good
+            remember(self.home, card, carried)
         (self.mine.work_tree / f"{card.id}.json").write_text(card.to_json())
         await self.mine.stage()
         await self.mine.commit(await self.signer.message("Card"))
@@ -187,16 +232,16 @@ class Team:
                 feed.refused.append(f"{name}: somebody else signed part of this")
                 continue
             for entry in await repo.tree_entries(head):
-                with tempfile.NamedTemporaryFile() as copy:
-                    await repo.blob_at(head, entry.path.decode(), copy.name)
-                    try:
-                        card = Card.from_json(pathlib.Path(copy.name).read_text())
-                    except ValueError:
-                        feed.refused.append(f"{name}: something that isn't a card")
-                        continue
+                path = entry.path.decode()
+                try:
+                    card = await _card_at(repo, head, path)
+                except ValueError:
+                    feed.refused.append(f"{name}: something that isn't a card")
+                    continue
                 if (teammate_id, card.id) not in seen:
                     seen.add((teammate_id, card.id))
-                    feed.posts.setdefault(card.post, []).append(Arrival(card, name, self.name))
+                    feed.posts.setdefault(card.post, []).append(
+                        Arrival(card, name, self.name, Source(self.info["team_id"], teammate_id, head, path)))
         return feed
 
 

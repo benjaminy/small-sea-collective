@@ -52,6 +52,40 @@ We knew this, and the test records it.
 The app first borrowed it from Files, and Tide Table turned out to have its own copy.
 It now lives in [`small_sea_client/signing.py`](../../packages/small-sea-client/small_sea_client/signing.py).
 
+## Can Kim follow a question back?
+
+Kim's card says "To find out more, ask Jo."
+So Jo has to know whom to ask next.
+
+**Without a reminder, Jo's app can't always tell.**
+If Jo drops the earlier note, carrying Bob's arrival and carrying Dee's give the same card, apart from a new random ID.
+
+**Now Jo's computer keeps a private reminder.**
+For each card that Jo carries, it notes which teammate brought it, in which team, and the exact signed commit that Jo read.
+The app writes this before it publishes, because a crash afterwards would lose the link.
+Jo's app restarted while School Parents and Book Club were offline, and still found Dee's card.
+Dee's found Alice's.
+
+**The reminder stays home.**
+It lives outside every repository.
+We searched what Jo published for the Book Club card's ID and commit, and found neither.
+
+**If the reminder is lost, the app says so.**
+It doesn't pick an arrival by its words, its name or the post's ID.
+
+What this costs, and what it doesn't settle:
+
+- Someone who takes Jo's computer could already read both teams' cards.
+  Now they also learn which one Jo carried, even if Jo dropped the note to protect Dee.
+- The reminder uses the name that Jo knew Dee by at the time.
+- It proves nothing to Kim.
+  Kim still has Jo's word.
+- Jo's other computers don't get it.
+
+Whether people will ask, and answer, is something only people can show.
+[Ask Jo](ask-jo.md) is a script for trying it.
+Nobody has run it yet.
+
 ## What we haven't tried
 
 Nobody outside the project has seen these cards.
