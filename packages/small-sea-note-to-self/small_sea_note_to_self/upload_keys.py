@@ -14,8 +14,10 @@ passes on a teammate's key.
 Each of our own keys carries the removals that its maker knew about, by the ID
 of each removal's record. That answers two questions:
 
-- Does this computer need a new key? Yes, if it has heard of a removal that its
-  key doesn't list.
+- Does this computer need a new key? Yes, if the removals in force aren't the
+  ones that its key lists. Usually that means it has heard of another. It can
+  also mean that one is now disputed, so the person is sent our keys again and
+  has to be shut out afresh if the removal is upheld.
 - May it pass a key on? Not if the key lists a removal that it hasn't heard of,
   because it might still be sending keys to the person who was removed.
 
@@ -67,9 +69,9 @@ def key_in_use(conn: sqlite3.Connection, team_id: bytes) -> OwnKey | None:
 
 
 def needs_new_key(conn: sqlite3.Connection, team_id: bytes, removals_heard: Iterable[bytes]) -> bool:
-    """Has this computer no key yet, or heard of a removal since it made the one in use?"""
+    """Has this computer no key yet, or have the removals in force changed since it made one?"""
     current = key_in_use(conn, team_id)
-    return current is None or not frozenset(removals_heard) <= current.removals_known
+    return current is None or frozenset(removals_heard) != current.removals_known
 
 
 def find_secret(conn: sqlite3.Connection, team_id: bytes, label: bytes) -> bytes | None:

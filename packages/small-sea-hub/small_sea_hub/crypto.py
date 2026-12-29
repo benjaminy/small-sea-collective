@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cuttlefish import envelope
+from cuttlefish import envelope, uploads
 from cuttlefish.group import (_advance_chain_key, _derive_message_key, ContextMismatch,
                               GroupMessage, InvalidIteration, MessageKeyUnavailable,
                               SenderHeaderMismatch, group_decrypt, group_encrypt)
@@ -16,6 +16,7 @@ from small_sea_note_to_self.sender_keys import (
     save_team_sender_key,
     update_peer_sender_key,
 )
+from wrasse_trust.keys import key_id_from_public
 
 
 class PublicationExn(Exception):
@@ -51,6 +52,20 @@ class SenderKeyUnavailableExn(PublicationPendingExn):
         super().__init__(detail)
         self.sender_device_key_id = sender_device_key_id
         self.sender_chain_id = sender_chain_id
+
+
+class UploadKeyUnavailableExn(PublicationPendingExn):
+    """This device doesn't hold the key that an upload names.
+
+    The expected teammate signed the upload, so any of their computers may
+    have a delivery for us that holds the key.
+    """
+
+    error_code = "upload_key_unavailable"
+
+    def __init__(self, detail, *, key_label: bytes):
+        super().__init__(detail)
+        self.key_label = key_label
 
 
 class PublishedBeforeSenderKeyExn(PublicationPendingExn):
@@ -390,3 +405,36 @@ def decrypt_group_payload(
         user_db_path, ss_session.team_id, message.sender_device_key_id,
         message.sender_chain_id, read,
     )
+
+
+def open_upload(
+    payload: bytes,
+    *,
+    team_id: bytes,
+    expected_context: bytes,
+    expected_publisher: bytes,
+    owners_of,
+    find_secret,
+) -> bytes:
+    """Open one upload that `expected_publisher` made for this place, or refuse it.
+
+    Nothing uses this yet. It will replace decrypt_group_payload.
+
+    `owners_of(public_key)` returns the teammates who ever had a computer with
+    that key, traced from the team's first member. `find_secret(label)` returns
+    a key that this device holds, or None. The owner is checked before looking
+    for the key, because holding a key says nothing about who wrote something:
+    the whole team holds Alice's.
+    """
+    try:
+        upload = uploads.check_signature(payload, team_id=team_id, context=expected_context)
+        writer = key_id_from_public(upload.writer_public_key)
+        _require_expected_publisher(
+            writer, expected_publisher, {writer: owners_of(upload.writer_public_key)})
+        secret = find_secret(upload.key_label)
+        if secret is None:
+            raise UploadKeyUnavailableExn(
+                f"Missing upload key {upload.key_label.hex()}", key_label=upload.key_label)
+        return upload.open(secret)
+    except uploads.UploadRefused as exn:
+        raise PublicationNotAuthenticExn(exn.reason, str(exn)) from exn

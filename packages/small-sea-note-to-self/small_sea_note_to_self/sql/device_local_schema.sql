@@ -78,6 +78,23 @@ CREATE TABLE IF NOT EXISTS upload_key_in_use (
     label BLOB NOT NULL
 );
 
+-- The list of our upload keys that we last left in storage for each computer.
+CREATE TABLE IF NOT EXISTS upload_key_delivery (
+    team_id BLOB NOT NULL,
+    target_device_key_id BLOB NOT NULL,
+    contents_id BLOB NOT NULL,
+    signed_prekey_id BLOB NOT NULL,
+    PRIMARY KEY (team_id, target_device_key_id)
+);
+
+-- The list that we last took in from each computer.
+CREATE TABLE IF NOT EXISTS upload_key_receipt (
+    team_id BLOB NOT NULL,
+    sender_device_key_id BLOB NOT NULL,
+    contents_id BLOB NOT NULL,
+    PRIMARY KEY (team_id, sender_device_key_id)
+);
+
 CREATE TABLE IF NOT EXISTS linked_team_bootstrap_session (
     bootstrap_id BLOB PRIMARY KEY,
     team_id BLOB NOT NULL,

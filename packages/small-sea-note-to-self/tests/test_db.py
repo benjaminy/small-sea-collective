@@ -35,7 +35,7 @@ def _stamp_future_version(db_path, version):
 
 def _mark_as_version(conn, version):
     """Make a device-local database pass for an older one: take out what later schemas added."""
-    for table in ("upload_key", "upload_key_in_use"):
+    for table in ("upload_key", "upload_key_in_use", "upload_key_delivery", "upload_key_receipt"):
         conn.execute(f"DROP TABLE {table}")
     if version < 24:
         for column in ("core_head", "sender_chain_id"):

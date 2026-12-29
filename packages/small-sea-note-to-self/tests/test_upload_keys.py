@@ -64,6 +64,16 @@ def test_a_removal_calls_for_one_new_key(conn):
     assert not needs_new_key(conn, TEAM, [DAVE_OUT, BOB_OUT])
 
 
+def test_a_removal_that_is_disputed_and_then_upheld_calls_for_new_keys(conn):
+    """While it is disputed, Bob is sent our keys again, so the first key can't be used after."""
+    before = start_new_key(conn, TEAM, [BOB_OUT])
+    assert needs_new_key(conn, TEAM, [])
+    during = start_new_key(conn, TEAM, [])
+    assert needs_new_key(conn, TEAM, [BOB_OUT])
+    after = start_new_key(conn, TEAM, [BOB_OUT])
+    assert len({before, during, after}) == 3
+
+
 def test_another_computers_key_is_passed_on_but_never_used_for_uploads(conn):
     mine = start_new_key(conn, TEAM, [])
     phones = OwnKey(new_secret(), frozenset())

@@ -196,7 +196,42 @@ We can still build most of it beforehand, so that **every commit passes its test
 6. Show that the lost-phone story passes.
 7. Delete the old code in a commit of its own.
 
-**Pieces 1 to 3 are done.**
+**Pieces 1 to 4 are done, except that piece 4 found a hole to close before piece 5.**
+
+**The hole: any teammate can certify a key as someone else's.**
+Carol makes a fresh key, and signs a membership certificate saying that it belongs to Alice.
+Alice's computer takes in Carol's records, and from then on treats the key as one of Alice's.
+So tracing a key to the team's first member doesn't stop Carol from signing as Alice.
+This isn't new, and it reaches further than uploads: a delegation signed with that key was accepted, and the key was listed among the computers to send Alice's keys to.
+[test_uploader_check.py](../packages/small-sea-manager/tests/test_uploader_check.py) has it as an expected failure.
+
+The certificates alone can't always show which claim is false.
+If Carol certifies a second key for Dave, whom Alice invited, both certificates come from a current teammate.
+Two ways to close it:
+
+- **Make a person's ID in the team a fingerprint of their first key.**
+  Then a certificate can't name a key that doesn't match the ID, and there is no conflict to settle.
+  Their other computers are linked by their own computers, as now.
+  An invitation picks the newcomer's ID today, before their key exists, so the newcomer's acceptance would have to supply it instead.
+- **Trust the first certificate that this computer heard.**
+  This is a smaller change, but two computers can hear them in a different order and disagree, and a newcomer hears both at once.
+
+The first looks better.
+
+**A related gap that gains Carol nothing:** she can claim Alice's computer as her own.
+The key then has two owners, and reads of Alice's uploads stop with an error until people sort it out.
+
+The new deliveries are in [upload_key_delivery.py](../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py), and the check on the uploader is `open_upload` in the Hub's [crypto.py](../packages/small-sea-hub/small_sea_hub/crypto.py).
+Nothing uses either yet.
+
+- Carol, holding Alice's key, fails to pass off an upload as Alice's when she signs it herself, with a stranger's key, or with a key that a false row in Core calls Alice's.
+- Tracing a key took about 2 ms in a team with 2 computers, 8 ms with 10, and 63 ms with 30.
+  That is fine for now, but a computer reading many uploads should remember the answer until Core changes.
+- The rule for making a new key is slightly stricter than in the small model.
+  A computer makes one whenever the removals in force *differ* from its key's list, not only when there is a new one.
+  While Bob's removal is disputed he is sent keys again, so if it is then upheld, the older key won't do.
+- A delivery can introduce a laptop that Bob hasn't heard of, but he can't send to it until its records reach him.
+  Today's deliveries have the same limit.
 
 The new storage is in [upload_keys.py](../packages/small-sea-note-to-self/small_sea_note_to_self/upload_keys.py), and nothing uses it yet.
 It records one thing the plan hadn't mentioned: whether a key was made by one of this person's own computers.

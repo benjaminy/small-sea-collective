@@ -5176,6 +5176,26 @@ def _anchored_owners(conn, root_dir, participant_hex, team_id, public_key) -> se
     }
 
 
+def get_uploader_owners(root_dir, participant_hex, team_name, public_key: bytes) -> set[bytes]:
+    """The teammates who ever had a computer with this key, including anyone since removed.
+
+    Traced from this device's adopted anchor. It says whose an upload is, and
+    not whether we still accept their work.
+    """
+    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
+    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
+    try:
+        with engine.connect() as conn:
+            anchor = _adopted_anchor_or_pause(root_dir, participant_hex, team_id)
+            _anchor_teammate, trusted, _digests = berth_authority._anchored_trust(
+                _load_team_certificates(conn, team_id), team_id, anchor)
+    except berth_authority.MissingAuthorityAnchor:
+        return set()
+    finally:
+        engine.dispose()
+    return {teammate for teammate, keys in trusted.items() if public_key in keys}
+
+
 def _record_uncommitted_core_database(root_dir, participant_hex, team_name) -> None:
     team_sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
     repo = core_signed_repo(
