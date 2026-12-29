@@ -347,6 +347,24 @@ If the first version shows that this matters, the Hub needs [two new calls](hub-
 
 Leave out proof for strangers, and proof that Dee is one person in both teams.
 
+### What we found
+
+We built this on December 29, 2026.
+[The experiment](../Experiments/hedgerow/README.md) has the app, the story and the findings.
+Everything on the list above works, except that nobody outside the project has seen the cards.
+
+- **The Hub needed nothing new.**
+  An ordinary signed commit carries each card, and the reader's Hub says who signed it.
+- **Nobody who asked to be left out could be found in what Jo published.**
+  The post's random ID, the number of steps and the time of Jo's commit still travel.
+- **Nothing here called for the original signatures.**
+  They would catch Dee putting false words under Alice's name, and only for a reader who shares a team with Alice.
+- **One check is easy to miss.**
+  The Hub accepts a commit that any teammate signed, so the app must also check that it was the teammate whose storage it read.
+  Step 5 should ask whether the Hub or a shared library can do that.
+- **A second app needs the signing code that lives in Files.**
+  That is the first thing we've found that plainly belongs somewhere shared.
+
 ## 5. Decide what earns a place in the framework
 
 Leave a repeatable local command for each story and micro tests for the decisions the examples depend on.

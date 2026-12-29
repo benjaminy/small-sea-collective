@@ -41,9 +41,52 @@ uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]),
 """
 
 
-def _team_db_repo(person):
-    folder = person.root / "Participants" / person.hex / TEAM / "Sync"
-    return Repo(folder / ".git", folder)
+def new_person(folder, name, minio, app=APP):
+    """One person, with an installation, storage and this app."""
+    root = folder / name
+    root.mkdir()
+    participant = provisioning.create_new_participant(root, name)
+    provisioning.add_cloud_storage(
+        root, participant, protocol="s3", url=minio["endpoint"],
+        access_key=minio["access_key"], secret_key=minio["secret_key"])
+    provisioning.register_app_for_participant(root, participant, app)
+    return SimpleNamespace(name=name, root=root, hex=participant, minio=minio)
+
+
+def form_team(folder, team, app, creator, *others):
+    """The first person creates a team and lets the others in, one after another."""
+    courier = folder / f"courier-{team}"  # how Core gets to the newcomers in this test
+    courier.mkdir()
+
+    def publish_core():
+        sync = creator.root / "Participants" / creator.hex / team / "Sync"
+        publish_main(Repo(sync / ".git", sync), LocalFolderStore(str(courier)))
+
+    provisioning.create_team(creator.root, creator.hex, team)
+    assert announce_core_route(creator.root, creator.hex, team) is not None
+    provisioning.activate_app_for_team(creator.root, creator.hex, team, app)
+    allocation = provisioning.derive_team_join_state(creator.root, creator.hex, team)["allocation"]
+    for person in others:
+        publish_core()
+        token = provisioning.create_invitation(
+            creator.root, creator.hex, team,
+            {k: allocation[k] for k in ("protocol", "url", "location")}, invitee_label=person.name)
+        publish_core()
+        acceptance = anyio.run(functools.partial(
+            provisioning.accept_invitation, person.root, person.hex, token,
+            inviter_store=LocalFolderStore(str(courier))))
+        announce_core_route(person.root, person.hex, team)
+        state = provisioning.derive_team_join_state(person.root, person.hex, team)
+        admitted = provisioning.complete_invitation_acceptance(
+            creator.root, creator.hex, team, provisioning.build_acceptance_courier_token(
+                acceptance,
+                provisioning.serialize_berth_storage_announcement(
+                    provisioning.selected_own_berth_storage_announcement(
+                        person.root, person.hex, team, state)),
+                provisioning.acceptance_prekey_bundle(person.root, person.hex, team)))
+        provisioning.import_admission_package(
+            person.root, person.hex, team,
+            provisioning.decode_admission_package_token(admitted["admission_package"]))
 
 
 @contextlib.contextmanager
@@ -51,46 +94,8 @@ def festival(minio):
     """Alice has let Bob and Carol in. Their Hubs aren't running."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        courier = tmp / "courier"  # how Core gets to the newcomers in this test
-        courier.mkdir()
-        people = {}
-        for name in ("alice", "bob", "carol"):
-            root = tmp / name
-            root.mkdir()
-            person = provisioning.create_new_participant(root, name)
-            provisioning.add_cloud_storage(
-                root, person, protocol="s3", url=minio["endpoint"],
-                access_key=minio["access_key"], secret_key=minio["secret_key"])
-            provisioning.register_app_for_participant(root, person, APP)
-            people[name] = SimpleNamespace(name=name, root=root, hex=person, minio=minio)
-        alice = people["alice"]
-        provisioning.create_team(alice.root, alice.hex, TEAM)
-        route = announce_core_route(alice.root, alice.hex, TEAM)
-        assert route is not None
-        provisioning.activate_app_for_team(alice.root, alice.hex, TEAM, APP)
-        allocation = provisioning.derive_team_join_state(alice.root, alice.hex, TEAM)["allocation"]
-        for name in ("bob", "carol"):
-            person = people[name]
-            publish_main(_team_db_repo(alice), LocalFolderStore(str(courier)))
-            token = provisioning.create_invitation(
-                alice.root, alice.hex, TEAM,
-                {k: allocation[k] for k in ("protocol", "url", "location")}, invitee_label=name)
-            publish_main(_team_db_repo(alice), LocalFolderStore(str(courier)))
-            acceptance = anyio.run(functools.partial(
-                provisioning.accept_invitation, person.root, person.hex, token,
-                inviter_store=LocalFolderStore(str(courier))))
-            announce_core_route(person.root, person.hex, TEAM)
-            state = provisioning.derive_team_join_state(person.root, person.hex, TEAM)
-            admitted = provisioning.complete_invitation_acceptance(
-                alice.root, alice.hex, TEAM, provisioning.build_acceptance_courier_token(
-                    acceptance,
-                    provisioning.serialize_berth_storage_announcement(
-                        provisioning.selected_own_berth_storage_announcement(
-                            person.root, person.hex, TEAM, state)),
-                    provisioning.acceptance_prekey_bundle(person.root, person.hex, TEAM)))
-            provisioning.import_admission_package(
-                person.root, person.hex, TEAM,
-                provisioning.decode_admission_package_token(admitted["admission_package"]))
+        people = {name: new_person(tmp, name, minio) for name in ("alice", "bob", "carol")}
+        form_team(tmp, TEAM, APP, *people.values())
         for person in people.values():
             _team_id, me = provisioning._team_row(person.root, person.hex, TEAM)
             person.teammate_id = me.hex()
@@ -119,9 +124,9 @@ class Hub:
         with contextlib.suppress(httpx.HTTPError):
             return self.http.get("/").status_code == 200
 
-    def _session(self, app):
+    def _session(self, app, team=TEAM):
         response = self.http.post("/sessions/request", json={
-            "participant": self.person.name, "app": app, "team": TEAM, "client": "test"})
+            "participant": self.person.name, "app": app, "team": team, "client": "test"})
         response.raise_for_status()
         return {"Authorization": f"Bearer {response.json()['token']}"}
 
@@ -193,18 +198,19 @@ def hubs(*people, bob_clock=0):
             hub.stop()
 
 
-def learn_core_from(hub, person):
+def learn_core_from(hub, person, team=TEAM):
     """Take in what this teammate has published about the team."""
     manager = hub.manager()
+    teammate_id = provisioning._team_row(person.root, person.hex, team)[1].hex()
 
     def fetched():
         try:
-            return anyio.run(manager.fetch_teammate_core, TEAM, person.teammate_id)
+            return anyio.run(manager.fetch_teammate_core, team, teammate_id)
         except CorePublicationPendingError:
             return None  # the key it was uploaded with is still on its way
 
     until(fetched, f"{hub.person.name} can read what {person.name} published")
-    manager.integrate_core_sources(TEAM)
+    manager.integrate_core_sources(team)
 
 
 def new_computer(running, hub, root):

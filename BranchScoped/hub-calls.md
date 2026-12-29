@@ -1,8 +1,7 @@
 # What each app would ask its Hub
 
 The Rendezvous calls exist, and were corrected on December 29, 2026, after two Hubs first talked.
-The Hedgerow's are still guesses.
-Come back to both after each works as an app.
+The Hedgerow's work with [Jo's word alone](../Experiments/hedgerow/README.md); the two calls for original signatures are still guesses.
 Every call carries the app's session token, which already fixes the person, team and app.
 
 ## Rendezvous
@@ -48,6 +47,8 @@ With only Jo's word, nothing here is new:
 | `GET /session/info` on both sessions (exists) | The same participant, in two teams |
 | Fetch and publish through each session (exists) | Commits |
 | `POST /session/verify` on the Gardeners session (exists) | Jo signed this commit |
+
+The app must also check that Jo is the teammate whose storage it read, because the Hub accepts a commit that any teammate signed.
 
 We've [put off](plan.md#4-carry-one-post-across-three-teams) letting the original signatures travel.
 If they ever do, two calls are missing:
