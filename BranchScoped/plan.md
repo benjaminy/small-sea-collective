@@ -131,6 +131,25 @@ It should also remove the conflict in [issue 320](https://github.com/benjaminy/s
 Turn [our earlier attacks](../Experiments/keys_for_kept_work/ATTACKS.md) on the encryption into micro tests:
 altered bytes, an upload moved to another path or team, a false key in the list, and a teammate signing as someone else.
 
+**Predictions**, written before running anything:
+
+- Every one of those attacks is refused, except that a false key in the list does nothing at all.
+- The one I'm least sure of is altered bytes.
+  The small fields are stored as text, and the same value can often be spelled two ways, such as `a` and `A` in hex.
+  Unless the code refuses the second spelling, an altered upload will open with the right contents.
+
+**Done on December 28, 2026**, in [uploads.py](../packages/cuttlefish/cuttlefish/uploads.py) and [its micro tests](../packages/cuttlefish/tests/test_uploads.py).
+
+- Every attack is refused, and a false key in the list does nothing.
+- The worry about spelling was right.
+  Without a rule against it, an upload changed from `a` to `A` opens with the right contents.
+  The code now accepts only one spelling, so any changed byte is refused.
+- The label is 32 bytes, long enough that nobody can find two keys that share one.
+  Otherwise Alice could show Bob and Carol different contents in the same upload.
+- Reading and writing take about as long as today, and an upload is 26 bytes larger.
+- I removed each safeguard in turn, and a micro test failed every time.
+  At first none noticed the loss of the markers that separate the signed fields, so I added one that does.
+
 ### 3. Change the lost-phone story to say what should happen
 
 Change the expectations in [the experiment](../Experiments/lost_writer/README.md) before changing the code, and check that it fails for the right reasons.

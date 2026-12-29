@@ -24,6 +24,8 @@ web-of-trust model. Those live in `wrasse-trust`.
 - `cuttlefish.x3dh` — asynchronous pairwise key agreement
 - `cuttlefish.ratchet` — Double Ratchet session state and message encryption
 - `cuttlefish.group` — Sender Keys group encryption
+- `cuttlefish.uploads` — encryption and signing for work that people keep.
+  Nothing uses it yet; it will replace `cuttlefish.group`.
 
 ## Design Notes
 
