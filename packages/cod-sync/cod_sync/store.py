@@ -467,9 +467,6 @@ class _HubStore:
             pending.writer_device_key_id = body.get("writer_device_key_id")
             pending.key_label = body.get("key_label")
             return pending
-        if resp.status_code == 409 and error_code == "published_before_sender_key":
-            # This device's key for the peer starts after these bytes were published.
-            return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
         if resp.status_code == 409 and error_code == "epoch_key_unavailable":
             # This device lacks the NoteToSelf key, so it can neither write nor read (#270).
             return PublicationPendingError(error_code, f"{cloud_path}: {detail}")

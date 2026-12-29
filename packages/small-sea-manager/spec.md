@@ -74,7 +74,7 @@ NoteToSelf is now split into:
 - device-local DB: `NoteToSelf/Local/device_local.db`
 
 The shared DB is safe to sync across a participant's devices. The local DB
-holds credentials, private-key refs, and sender-key runtime state that should
+holds credentials, private-key refs, and the keys for uploads that should
 never leave the current device.
 
 ### Shared NoteToSelf DB (`NoteToSelf/Sync/core.db`)
@@ -102,9 +102,8 @@ Stores this participant's personal Small Sea metadata. The Hub reads it to know 
 | `cloud_storage_credential` | Per-device cloud auth material (S3 secrets, OAuth refresh/access tokens, etc.) |
 | `notification_service_credential` | Per-device notification credentials |
 | `team_device_key_secret` | Local private-key refs for this device's team keys |
-| `team_sender_key` | Local sender-chain runtime state |
-| `peer_sender_key` | Local receiver-chain runtime state |
-| `upload_key`, `upload_key_in_use` | Lasting keys for uploads, and which one this device encrypts with; nothing uses them yet |
+| `upload_key`, `upload_key_in_use` | Lasting keys for uploads, and which one this device encrypts with |
+| `upload_key_delivery`, `upload_key_receipt` | Which keys were sent to each device, and which deliveries arrived |
 
 Schema versions are tracked independently via SQLite `PRAGMA user_version`.
 
@@ -310,30 +309,17 @@ Protocol/product boundary:
   `small_sea_manager/provisioning.py`.
 - **Scope of the current slice** — The current flow bootstraps the new device
   into one team using a sibling device of the same teammate.
-  The sibling hands off every retained receiver chain, with each chain's retained message keys.
-  This includes old chains and the sibling's own receiver chains, so linking preserves the history those records can decrypt.
-  Distribution arrival order does not establish which chain is current.
+  The sibling hands over every upload key it holds, so the new device can open whatever the sibling can.
   Each team is bootstrapped independently; this is not a blanket "join every known team" operation.
   Evidence of bootstrap flow structure:
   `prepare_linked_device_team_join(...)`,
   `create_linked_device_bootstrap(...)`,
-  `finalize_linked_device_bootstrap(...)`, and
-  `redistribute_sender_key(...)` in
+  and `finalize_linked_device_bootstrap(...)` in
   `small_sea_manager/provisioning.py`.
-- **Payload 3 transport status** — The old bespoke payload-3 follow-up is
-  retired. After bootstrap finalization, the joining device publishes its own
-  sender key through the normal `redistribute_sender_key(...)` path, and other
-  devices receive it through `receive_sender_key_distribution(...)`.
-  When the link completes, the joining Manager records its sender chain position for the device that authorized the link.
-  If the Hub prepares the first distribution after a push, the Manager includes the message keys it retained from that position on the same chain.
-  This can expose any upload for which the Hub retained a key on that team chain since linking, even if the upload never became a published head.
-  The Manager still checks the recipient's current authority when preparing the distribution.
-  Other devices get no earlier starting position from this link.
-  A rotation before distribution can still strand work on the old chain.
-  Evidence: `finalize_linked_device_bootstrap(...)`,
-  `redistribute_sender_key(...)`, and
-  `receive_sender_key_distribution(...)` in
-  `small_sea_manager/provisioning.py`.
+- **The new device's own key** — Each device encrypts its uploads with a key of its own.
+  After the new device's first upload, its Hub delivers that key to the team's other devices like any other.
+  Evidence: `prepare_deliveries(...)` and `receive_delivery(...)` in
+  `small_sea_manager/upload_key_delivery.py`.
 
 Current same-teammate flow:
 
@@ -352,10 +338,10 @@ Current same-teammate flow:
    bootstrap breadcrumb.
    Its own person's keys are marked as such, since the new device may pass on
    those and never a teammate's.
-   Payload version 6 signs the team origin and carries a Constitution bundle inside the encrypted response.
+   Payload version 7 signs the team origin and carries a Constitution bundle inside the encrypted response.
    The sibling publishes the new device's prekey bundle in the same Core commit as the link, after checking that the new device signed it.
    If the sibling already has a newer bundle for that device, it keeps the newer one.
-   So any device that learns of the link can send the new device its sender key.
+   So any device that learns of the link can send the new device its keys.
    Without that, a new device that finds Core encrypted with a key it lacks could neither read it nor publish the bundle that would bring it the key.
    The founder's device signs the sibling's `add_device` event before exporting the Core baseline.
    The joining Manager checks both device keys against the verified founder membership and pins the origin locally.
@@ -365,44 +351,15 @@ Current same-teammate flow:
    Evidence: `create_linked_device_bootstrap(...)` in
    `small_sea_manager/provisioning.py`.
 3. The joining device calls `finalize_linked_device_bootstrap(...)`, verifies
-   the cert and authorizing device signature, stores the sibling device's sender
-   state plus the handed-off peer sender-key snapshot locally, persists its own
-   team-device key, initializes its own sender state, stores its Team-X
+   the cert and authorizing device signature, stores the upload keys locally,
+   persists its own team-device key, stores its Team-X
    prekey bundle if its Core copy lacks it, stores the `device_link` cert in the local team DB, and
    returns success.
    Evidence: `finalize_linked_device_bootstrap(...)` in
    `small_sea_manager/provisioning.py`.
-4. The joining device later calls `redistribute_sender_key(...)` to publish its
-   own sender key to the trusted devices it should reach. In micro tests, the
-   authorizing sibling receives that distribution through
-   `receive_sender_key_distribution(...)`.
-   Evidence: `redistribute_sender_key(...)`,
-   `receive_sender_key_distribution(...)`, and
-   `test_linked_device_bootstrap_round_trip_same_teammate` in
-   `small_sea_manager/provisioning.py`.
-
-Historical boundary and visibility:
-
-- **The new device can decrypt what the sibling's receiver records can decrypt.**
-  For each chain the sibling holds, old or current, that is every message from the chain's stored position forward, plus any message whose key the record retains.
-  A message the sibling's record has advanced past without retaining its key stays unreadable on the new device.
-  Evidence: `test_linked_device_bootstrap_peer_sender_keys_transferred` asserts
-  that a pre-bootstrap Bob message remains unreadable while a post-bootstrap Bob
-  message is readable after the sibling hands off Bob's receiver state.
-- **Retained message keys travel with their chain.**
-  The bootstrap envelope carries each receiver record whole: chain ID, chain position, and retained `skipped_message_keys`.
-  If the sibling had stored skipped keys because peer messages arrived out of order before bootstrap, the new device inherits those keys and can decrypt the same pending messages the sibling could decrypt at bootstrap time.
-  Evidence: `test_linked_device_bootstrap_transfers_skipped_peer_sender_keys`
-  exercises an out-of-order Bob-message case where Alice caches a skipped key,
-  bootstraps a sibling device, and the new device decrypts the earlier Bob
-  message from the transferred skipped-key state.
-  Its rotated case checks that two chains from one device keep separate retained keys.
-- That test is **repo-local protocol evidence**, not a full cryptographic
-  assurance. It depends on current Cuttlefish group-encryption behavior in a
-  pre-alpha repo where crypto internals are still evolving.
-  Evidence: `group_encrypt(...)` / `group_decrypt(...)` in
-  `packages/cuttlefish/cuttlefish/group.py`, plus the linked-device bootstrap
-  tests above.
+4. The joining device's Hub makes its own key before its first upload, and
+   delivers it to the other devices.
+   Evidence: `test_linked_device_bootstrap_round_trip_same_teammate`.
 
 Retry/idempotency status in the current slice:
 
@@ -422,11 +379,6 @@ Retry/idempotency status in the current slice:
   another cert commit for the same logical create step.
   Evidence: `create_linked_device_bootstrap(...)` and
   `test_linked_device_bootstrap_create_replay_returns_stored_bundle_without_extra_commit`.
-- `complete_linked_device_bootstrap(...)` is retired from the live flow and now
-  raises a clear `NotImplementedError` directing callers to finalize and then
-  use `redistribute_sender_key(...)`.
-  Evidence: `complete_linked_device_bootstrap(...)` in
-  `small_sea_manager/provisioning.py`.
 - Crash-mid-create is still a current limitation. If the authorizing device
   crashes after cert issuance but before the pending breadcrumb with stored
   bootstrap bundle is written, the team DB can contain the issued `device_link`
@@ -804,7 +756,7 @@ valid replay are surfaced denial-of-service risks; the stronger association and
 a repair path are follow-up work.
 
 The courier also carries the invitee device's signed prekey bundle, as optional and as separate from the acceptance as the route is.
-Teammates who take the inviter's Core get the bundle from it, so their devices can send the invitee their sender keys before they have read the invitee's own Core.
+Teammates who take the inviter's Core get the bundle from it, so their devices can send the invitee their keys before they have read the invitee's own Core.
 The inviter stores it only if the admitted device signed it for this team, and only if completing the acceptance also finalizes the admission.
 If the admission still needs endorsements, `prekey_delivery` is `not_stored`, and teammates wait for the bundle in the invitee's own Core.
 A courier that strips the bundle causes the same wait.
@@ -844,18 +796,18 @@ A device that followed the rejected event asks its owner to choose, while a devi
 Which corrections the admission policy lets a Manager adopt automatically remains open.
 
 When explaining a correction, the Manager should distinguish the proposed membership changes from actions a device already took.
-Today the inviter sends sender-key material in the invitation, before the invitee returns an acceptance or any finalization occurs.
-Withdrawing the invitation cannot recall that material.
+An invitation carries a locked copy of Core and the key to that copy, but none of the inviter's upload keys.
+Withdrawing the invitation cannot recall that copy.
 A device can report its own recorded actions and any signed evidence it received from others.
 
 The invitee's Core storage route is not set up by admission itself.
 During the normal first-contact ceremony, Manager attempts to prepare the route and courier a signed `teammate_berth_storage_announcement` beside the acceptance (issue #183).
 Route delivery is optional and never blocks admission: when preparation and import succeed, the inviter holds the announcement when admission finalizes; otherwise finalization may leave the teammate's Core route `missing`.
-After the inviter publishes the completed transcript, the new teammate publishes their own sender key via `redistribute_sender_key(...)`.
+After the inviter publishes the completed transcript, the new teammate's Hub delivers their upload key to the team's other devices.
 When the new teammate imports the admission package, their device also publishes its signed prekey bundle in their Core.
 It does so even if Core integration delivered the admission events first; importing the package again changes nothing once both the events and the bundle are present.
 It is the same prekey that the acceptance courier carried.
-Without either, no teammate's device can send them a sender key, and they could read nothing published after their invitation.
+Without either, no teammate's device can send them its keys, and they could read nothing published after their invitation.
 The general post-admission storage-configuration flow (B7) — a teammate adding storage later, or changing providers — is not implemented.
 Whether a peer accepts those publications or distributes future key material depends on that peer's admission and encryption policy.
 
@@ -1394,8 +1346,8 @@ This outgoing state is tracked independently of the incoming state above; neithe
 
 **Push (user-initiated):** Commits outstanding Manager-owned `core.db` state, opens a Hub session for the relevant berth (e.g. `{Team}/SmallSeaCollectiveCore`), then triggers a Cod Sync push via the Hub.
 The Hub handles the actual cloud I/O.
-The first publication after a device joins the team carries the full Core history, because that device can't open what was encrypted before it joined.
-So does the first one after this device's sender key is replaced, because a teammate may never have collected the old key.
+The first publication after a device joins or leaves the team carries the full Core history.
+That is no longer needed, since each device sends newcomers every key it has used, and a later change will remove it.
 The Manager uses the same [readers marker](../small-sea-hub/spec.md) calculation as the Hub.
 It saves the marker alongside the local push status only when it confirms its own full publication reached storage.
 Later publications carry only what is new until the marker changes again.
@@ -1506,7 +1458,7 @@ Alice (inviter)                    Bob (invitee)         Other Core integrators
   |                                     |                      |
   |              [If Bob's Core route was couriered with his   |
   |               acceptance, Alice already holds it; with or  |
-  |               without it, Bob publishes his sender key]    |
+  |               without it, Bob delivers his upload key]     |
 ```
 
 **Token contents:** proposal ID, nonce, team name, inviter teammate ID, inviter
@@ -1785,23 +1737,22 @@ A local bundle that does not verify is replaced by any valid one.
 There is one row per device, so an invalid or older copy must not displace a usable bundle; checking at use time would catch a bad signature only after the good row was gone.
 
 A bundle carries no one-time prekeys.
-Sender-key distributions use X3DH with the signed prekey alone, so any number of senders, including devices linked while the recipient was offline, can build distributions from one published bundle, and the recipient accepts all of them in any order.
-Each distribution names the signed prekey it used, and its sender's team-device signature covers that name.
-When a device rotates its signed prekey, it keeps the previous private key for 30 days (`REDISTRIBUTION_SIGNED_PREKEY_GRACE`), so distributions built from the older bundle still decrypt; after that it refuses them.
-The device deletes expired keys whenever it receives a distribution, rotates, or runs runtime reconciliation; a device that does none of these keeps them until it next does.
-The cost is weaker forward secrecy: a distribution can be decrypted by whoever later obtains both the recipient's X3DH identity private key and the signed prekey it used, until the device deletes that signed prekey.
+Deliveries of upload keys use X3DH with the signed prekey alone, so any number of senders, including devices linked while the recipient was offline, can build deliveries from one published bundle, and the recipient accepts all of them in any order.
+Each delivery names the signed prekey it used, and its sender's team-device signature covers that name.
+When a device rotates its signed prekey, it keeps the previous private key for 30 days (`REDISTRIBUTION_SIGNED_PREKEY_GRACE`), so deliveries built from the older bundle still decrypt; after that it refuses them.
+The device deletes expired keys whenever it receives a delivery, prepares one, or rotates; a device that does none of these keeps them until it next does.
+The cost is weaker forward secrecy: a delivery can be decrypted by whoever later obtains both the recipient's X3DH identity private key and the signed prekey it used, until the device deletes that signed prekey.
 A device compromise exposes both, so the deletion still matters.
-A replayed distribution installs nothing, because a chain already held keeps its position.
-The receiver installs a chain only from a device of a current team member.
-The sender chooses recipients from that same anchored view, so a device outside it receives no distribution even if its membership and a valid bundle reached the sender's Core.
-Without an adopted anchor, the sender sends its key to no one.
-Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a distribution that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
-If a distribution expires unreceived, the sender does not try again: its delivery record, made at upload, still matches the chain and target, and nothing yet clears it.
-Recovering would mean building a new distribution from the recipient's newer bundle, starting at the chain position the recipient originally needed.
+A replayed delivery adds nothing, because the receiver already holds its keys.
+The receiver accepts keys only from a device of a current team member.
+The sender chooses recipients from that same anchored view, so a device outside it receives no delivery even if its membership and a valid bundle reached the sender's Core.
+Without an adopted anchor, the sender sends its keys to no one.
+Certificate history keeps a removed teammate's devices, and the retired signed prekey can still decrypt a delivery that teammate sent before the removal, so the receiver checks effective removals as well as certificates.
+The sender delivers again when its list of keys grows or the recipient publishes a new prekey, so a delivery that expires uncollected is replaced once either happens.
 
-Inside its encryption, each distribution carries every Constitution event the sender holds, so it can introduce a device its recipient has not yet learned of, such as one linked while the recipient was offline.
+Inside its encryption, each delivery carries every Constitution event the sender holds, so it can introduce a device its recipient has not yet learned of, such as one linked while the recipient was offline.
 The receiver uses those events only when called with `accept_introduction`, which only the Manager passes; the Hub does not write Constitution events.
-It then checks and projects them as Core integration would, and accepts the distribution only if, in the authority view rooted at the receiver's adopted anchor with removals applied, the sender is a device of the expected teammate and of no other.
+It then checks and projects them as Core integration would, and accepts the delivery only if, in the authority view rooted at the receiver's adopted anchor with removals applied, the sender is a device of the expected teammate and of no other.
 Every receive applies that same check, introduction or not.
 Otherwise it stores none of the events, so an introduction cannot undo a removal the receiver already holds.
 When the events are new, the receiver commits them to its Core; if that Git commit fails, the next receive with `accept_introduction` records the uncommitted `core.db` first.

@@ -23,6 +23,7 @@ from dataclasses import replace
 import pytest
 import small_sea_hub.backend as SmallSea
 import small_sea_manager.provisioning as provisioning
+from small_sea_manager import upload_key_delivery
 from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
 from fastapi.testclient import TestClient
@@ -1278,7 +1279,7 @@ def _stored_bundles(root, participant_hex) -> dict:
         return dict(conn.execute("SELECT device_key_id, prekey_bundle_json FROM device_prekey_bundle"))
 
 
-def test_couriered_prekey_lets_the_inviter_send_the_invitee_a_sender_key(playground_dir):
+def test_couriered_prekey_lets_the_inviter_send_the_invitee_its_keys(playground_dir):
     root = pathlib.Path(playground_dir)
     alice_hex, bob_hex, alice_cloud = _setup(root)
     courier = _prepared_bob(root, alice_cloud, alice_hex, bob_hex, _invite(root, alice_hex, alice_cloud))
@@ -1286,9 +1287,8 @@ def test_couriered_prekey_lets_the_inviter_send_the_invitee_a_sender_key(playgro
 
     result = provisioning.complete_invitation_acceptance(root, alice_hex, TEAM, courier)
     assert (result["admission"], result["prekey_delivery"]) == ("finalized", "imported")
-    distribution = provisioning.redistribute_sender_key(root, alice_hex, TEAM, [bob_device])
-    assert distribution["skipped_device_key_ids_hex"] == []
-    [artifact] = distribution["artifacts"]
+    [delivery] = upload_key_delivery.prepare_deliveries(root, alice_hex, TEAM)
+    assert delivery.target_device_key_id == bob_device
 
     # Importing the package publishes the same prekey, and Bob can open what was sent to the early one.
     package = provisioning.decode_admission_package_token(result["admission_package"])
@@ -1296,8 +1296,8 @@ def test_couriered_prekey_lets_the_inviter_send_the_invitee_a_sender_key(playgro
     early, own = (json.loads(_stored_bundles(root, who)[bob_device])["payload"]["prekey_bundle"]
                   for who in (alice_hex, bob_hex))
     assert early == own
-    provisioning.receive_sender_key_distribution(
-        root, bob_hex, TEAM, artifact["distribution_payload"],
+    assert upload_key_delivery.receive_delivery(
+        root, bob_hex, TEAM, delivery.payload,
         expected_teammate_id=provisioning.derive_team_join_state(root, alice_hex, TEAM)["self_in_team"],
     )
 

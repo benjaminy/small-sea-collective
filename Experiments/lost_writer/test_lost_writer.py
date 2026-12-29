@@ -23,7 +23,7 @@ from small_sea_manager import provisioning
 from small_sea_manager.manager import TeamManager
 from ssc_files import files, sync
 from test_files_two_device_capstone import FILES_APP, TEAM, _Device, _git_head, _two_devices_until_b_has_files
-from test_support import accept_and_export, minio_server_gen  # noqa: F401  (pytest fixture)
+from test_support import accept_and_export, minio_server_gen, replace_upload_key  # noqa: F401  (pytest fixture)
 
 PHONES, LAPTOPS, ONE_PARENT, TWO_PARENTS = "plans", "harvest", "race-one-parent", "race-two-parents"
 RACES = (ONE_PARENT, TWO_PARENTS)
@@ -277,7 +277,7 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     settle(phone, laptop, carol)
 
     for c in (phone, laptop):
-        provisioning.rotate_team_sender_key(c.device.root, c.person, TEAM)
+        replace_upload_key(c.device.root, c.person, TEAM)
     settle(phone, laptop, carol)
 
     phone.edit(PHONES, "plans: the phone's last word\n")

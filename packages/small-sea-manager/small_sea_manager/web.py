@@ -1184,7 +1184,7 @@ def create_app(
         mgr = _mgr(request)
         try:
             mgr.remove_teammate(team_name, teammate_id)
-            notice = "Teammate excluded and team sender key rotated."
+            notice = "Teammate excluded. This computer will use a new key for its next upload."
             error = None
         except Exception as e:
             notice = None

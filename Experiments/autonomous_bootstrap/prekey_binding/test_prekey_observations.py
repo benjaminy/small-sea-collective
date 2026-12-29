@@ -1,12 +1,11 @@
-"""Check the team-device signature before encrypting a sender-key distribution."""
+"""Check the team-device signature before encrypting a key delivery."""
 import json
 import sqlite3
 
 import pytest
 
 from small_sea_manager import provisioning as p
-from small_sea_note_to_self.db import device_local_db_path
-from small_sea_note_to_self.sender_keys import load_team_sender_key, distribution_message_from_record
+from small_sea_manager import upload_key_delivery
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair, key_id_from_public
 
 
@@ -67,24 +66,22 @@ def test_storage_selected_bundle_requires_device_signature(tmp_path, monkeypatch
         def reject_encryption(*args, **kwargs):
             pytest.fail('Invalid bundle reached X3DH encryption')
         monkeypatch.setattr(p, 'x3dh_send', reject_encryption)
-        with pytest.raises(ValueError, match='Invalid signed device prekey bundle'):
-            p.redistribute_sender_key(root, participant, 'Research', [target_id])
+        assert upload_key_delivery.prepare_deliveries(root, participant, 'Research') == []
         return
-    result = p.redistribute_sender_key(root, participant, 'Research', [target_id])
-    assert len(result['artifacts']) == 1
-    payload = p._untokenize(result['artifacts'][0]['distribution_payload'])
-    assert payload['target_device_key_id'] == target_id.hex()
-    initial = p._deserialize_x3dh_initial_message(payload['x3dh_initial_message'])
+    [delivery] = upload_key_delivery.prepare_deliveries(root, participant, 'Research')
+    assert delivery.target_device_key_id == target_id
+    body = json.loads(delivery.payload)['body']
+    initial = p._deserialize_x3dh_initial_message(body['x3dh_initial_message'])
     # Senders ignore one-time prekeys that an older bundle still lists.
     assert initial.used_one_time_prekey_id is None
     secret = p.x3dh_receive(attacker, signed_private, None, initial)
     state = p.initialize_as_receiver(secret, (signed_prekey.public_key, signed_private))
-    associated = p._json_bytes({key: payload[key] for key in (
-        'team_id', 'sender_device_key_id', 'target_device_key_id'
+    associated = p._json_bytes({key: body[key] for key in (
+        'purpose', 'team_id', 'sender_public_key', 'target_device_key_id', 'contents_id'
     )})
     _, plaintext = p.ratchet_decrypt(
-        state, p._deserialize_encrypted_message(payload['ratchet_message']),
+        state, p._deserialize_encrypted_message(body['ratchet_message']),
         associated_data=associated,
     )
-    expected = distribution_message_from_record(load_team_sender_key(device_local_db_path(root, participant), team_id))
-    assert json.loads(plaintext)["distribution"] == p.serialize_distribution_message(expected)
+    key = upload_key_delivery.current_key(root, participant, 'Research')
+    assert [k['secret'] for k in json.loads(plaintext)['keys']] == [key.secret.hex()]

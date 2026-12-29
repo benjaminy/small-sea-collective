@@ -71,7 +71,6 @@ from cuttlefish import (
     sign_welcome_bundle,
     verify_welcome_bundle_signature,
 )
-from cuttlefish.group import create_sender_key
 from cuttlefish.prekeys import (
     IdentityKeyPair,
     OneTimePrekey,
@@ -138,19 +137,6 @@ from small_sea_note_to_self.epoch_keys import (
 )
 from small_sea_note_to_self import upload_keys
 from small_sea_note_to_self.ids import uuid7
-from small_sea_note_to_self.sender_keys import (
-    deserialize_distribution_message,
-    deserialize_sender_key_record,
-    distribution_message_from_record,
-    load_all_peer_sender_keys,
-    load_peer_sender_key,
-    load_team_sender_key,
-    receiver_record_from_distribution,
-    install_peer_sender_key,
-    save_team_sender_key,
-    serialize_sender_key_record,
-    serialize_distribution_message,
-)
 from wrasse_trust.constitution import (
     canonical_constitution_bytes,
     derive_record_id,
@@ -519,7 +505,6 @@ def _store_pending_linked_team_bootstrap(
     peer_team_device_public_key: bytes,
     bootstrap_bundle: str,
     core_head: str,
-    sender_chain_id: bytes,
 ) -> None:
     # Intentionally retained after finalize for create-side store-and-replay.
     # Cleanup of completed breadcrumbs is deferred for now.
@@ -528,8 +513,8 @@ def _store_pending_linked_team_bootstrap(
             """
             INSERT OR REPLACE INTO pending_linked_team_bootstrap (
                 bootstrap_id, team_id, peer_device_id, peer_team_device_public_key,
-                bootstrap_bundle, created_at, core_head, sender_chain_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                bootstrap_bundle, created_at, core_head
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 bootstrap_id,
@@ -539,7 +524,6 @@ def _store_pending_linked_team_bootstrap(
                 bootstrap_bundle,
                 _now_iso(),
                 core_head,
-                sender_chain_id,
             ),
         )
         conn.commit()
@@ -568,17 +552,6 @@ def _clear_pending_linked_team_bootstrap(root_dir, participant_hex: str, bootstr
         conn.commit()
 
 
-def _distribution_matches_record(distribution, record) -> bool:
-    return (
-        record.group_id == distribution.group_id
-        and record.sender_device_key_id == distribution.sender_device_key_id
-        and record.chain_id == distribution.sender_chain_id
-        and record.iteration == distribution.iteration
-        and record.chain_key == distribution.chain_key
-        and record.signing_public_key == distribution.signing_public_key
-    )
-
-
 def _pending_bootstrap_matches_request(
     pending,
     *,
@@ -593,9 +566,9 @@ def _pending_bootstrap_matches_request(
     )
 
 
-# Distributions use the signed prekey alone, so two senders can build them
+# Deliveries use the signed prekey alone, so two senders can build them
 # from one published bundle. After a rotation this device keeps the previous
-# signed prekey's private key for this long, so distributions built from the
+# signed prekey's private key for this long, so deliveries built from the
 # older bundle still decrypt; then it deletes the key.
 REDISTRIBUTION_SIGNED_PREKEY_GRACE = timedelta(days=30)
 
@@ -835,7 +808,7 @@ def _first_device_prekey_bundle(
     )
     return _signed_device_prekey_bundle(
         team_id=team_id, device_key_id=device_key_id,
-        # No one-time prekeys: distributions use the signed prekey alone.
+        # No one-time prekeys: deliveries use the signed prekey alone.
         prekey_bundle=build_prekey_bundle(
             participant_id=device_key_id, identity=identity,
             signed_prekey=signed_prekey, one_time_prekeys=[],
@@ -1853,7 +1826,7 @@ def _publish_local_device_prekey_bundle(
         team_id=team_id,
         refresh=refresh,
     )
-    # No one-time prekeys: distributions use the signed prekey alone.
+    # No one-time prekeys: deliveries use the signed prekey alone.
     bundle = build_prekey_bundle(
         participant_id=device_key_id,
         identity=identity,
@@ -2810,9 +2783,13 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
         device_id = device_row[0]
         note_to_self_signing_private_key = _read_local_secret(pathlib.Path(device_row[4]))
 
-    existing_sender_key = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
-    if existing_sender_key is not None:
-        raise ValueError(f"Device already has an active sender key for team '{team_name}'")
+        already_linked = conn.execute(
+            "SELECT 1 FROM local.team_device_key_secret WHERE team_id = ? AND device_id = ?",
+            (team_id, device_id),
+        ).fetchone()
+
+    if already_linked is not None:
+        raise ValueError(f"This device already belongs to team '{team_name}'")
     existing_session = _open_linked_team_bootstrap_session_for_team(
         root_dir,
         participant_hex,
@@ -2859,7 +2836,7 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
         "x3dh_prekey_bundle": _serialize_prekey_bundle(prekey_bundle),
         # The bundle above protects only the response to this request. The
         # sibling publishes this one in Core with the link, so every device that
-        # learns of the link can send this device its sender key. Otherwise this
+        # learns of the link can send this device its upload keys. Otherwise this
         # device might need a key to publish the bundle that would bring it (#323).
         "device_prekey_bundle": _first_device_prekey_bundle(
             root_dir, participant_hex, team_id=team_id,
@@ -2884,7 +2861,7 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
 
 # This versions the signed response JSON contract. The ratchet envelope has its
 # own version, while any HKDF info label only separates derived key uses.
-LINKED_TEAM_BOOTSTRAP_PAYLOAD_VERSION = 6
+LINKED_TEAM_BOOTSTRAP_PAYLOAD_VERSION = 7
 
 
 def _team_core_berth_id_from_db(team_db_path) -> bytes | None:
@@ -3039,21 +3016,8 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         x3dh_result.signed_prekey_public,
     )
 
-    sender_key_record = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
-    if sender_key_record is None:
-        raise ValueError(f"No local sender key found for team '{team_name}'")
-    sender_distribution = distribution_message_from_record(sender_key_record)
-    peer_sender_records = load_all_peer_sender_keys(
-        device_local_db_path(root_dir, participant_hex),
-        team_id,
-    )
     plaintext = _json_bytes(
         {
-            "own_sender_distribution": serialize_distribution_message(sender_distribution),
-            # Keep each chain's retained keys with that chain, including old chains.
-            "peer_sender_records": [
-                serialize_sender_key_record(record) for record in peer_sender_records
-            ],
             "upload_keys": upload_key_delivery.keys_for_new_computer(root_dir, participant_hex, team_name),
             "core_bundle": core_bundle_b64,
             "spine_bundle": spine_bundle.hex(),
@@ -3078,7 +3042,6 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         "bootstrap_id": bootstrap_id.hex(),
         "team_id": team_id.hex(),
         "authorizing_team_device_public_key": authorizer_public_key.hex(),
-        "active_sender_device_key_id": sender_distribution.sender_device_key_id.hex(),
         "core_berth_id": core_berth_id.hex(),
         "core_head": core_head,
         "spine_origin": origin,
@@ -3104,7 +3067,6 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         peer_team_device_public_key=proposed_team_device_public_key,
         bootstrap_bundle=bootstrap_bundle,
         core_head=core_head,
-        sender_chain_id=sender_distribution.sender_chain_id,
     )
     upload_key_delivery.mark_given_at_linking(
         root_dir, participant_hex, team_name, proposed_team_device_public_key)
@@ -3144,7 +3106,6 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
         "bootstrap_id": response["bootstrap_id"],
         "team_id": response["team_id"],
         "authorizing_team_device_public_key": response["authorizing_team_device_public_key"],
-        "active_sender_device_key_id": response["active_sender_device_key_id"],
         "core_berth_id": response["core_berth_id"],
         "core_head": response["core_head"],
         "spine_origin": response["spine_origin"],
@@ -3247,17 +3208,7 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
         associated_data=associated_data,
     )
     decrypted_payload = json.loads(plaintext.decode("utf-8"))
-    # Check the sender keys before the bootstrap writes anything: an imported
-    # receiver record takes precedence over the distribution of the same chain.
-    authorizer_distribution = deserialize_distribution_message(
-        decrypted_payload["own_sender_distribution"]
-    )
-    if not isinstance(decrypted_payload["peer_sender_records"], list):
-        raise ValueError("Bootstrap peer sender records are not a list")
-    peer_records = [
-        deserialize_sender_key_record(record_data)
-        for record_data in decrypted_payload["peer_sender_records"]
-    ]
+    # Check the keys before the bootstrap writes anything.
     own_upload_keys, teammate_upload_keys = upload_keys.parse_all(decrypted_payload["upload_keys"])
 
     held = spine_bootstrap.check_bundle(
@@ -3317,20 +3268,6 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
     with closing(sqlite3.connect(device_local_db_path(root_dir, participant_hex))) as conn, conn:
         upload_keys.save_own_keys(conn, team_id, own_upload_keys)
         upload_keys.save_teammate_secrets(conn, team_id, teammate_upload_keys)
-    for peer_record in peer_records:
-        install_peer_sender_key(
-            device_local_db_path(root_dir, participant_hex),
-            team_id,
-            peer_record,
-        )
-
-    # Prefer the authorizer's receiver record, which can retain older keys.
-    # Its current sender distribution is only a fallback if that row is absent.
-    install_peer_sender_key(
-        device_local_db_path(root_dir, participant_hex),
-        team_id,
-        receiver_record_from_distribution(authorizer_distribution),
-    )
 
     team_device_private_key = session_row["team_device_private_key"]
     if team_device_private_key is None:
@@ -3362,22 +3299,7 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
             )
             conn.commit()
 
-    existing_sender_record = load_team_sender_key(
-        device_local_db_path(root_dir, participant_hex),
-        team_id,
-    )
-    expected_sender_device_key_id = key_id_from_public(session_row["team_device_public_key"])
-    if existing_sender_record is not None:
-        if existing_sender_record.sender_device_key_id != expected_sender_device_key_id:
-            raise ValueError("Existing team sender key does not belong to the bootstrapped device")
-        sender_distribution = distribution_message_from_record(existing_sender_record)
-    else:
-        sender_distribution = _initialize_team_sender_key_state(
-            device_local_db_path(root_dir, participant_hex),
-            team_id,
-            expected_sender_device_key_id,
-        )
-
+    device_key_id = key_id_from_public(session_row["team_device_public_key"])
     participant_dir = root_dir / "Participants" / participant_hex
     team_sync_dir = participant_dir / team_name / "Sync"
     team_db_path = team_sync_dir / "core.db"
@@ -3406,14 +3328,14 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
             _ensure_device_prekey_bundle_table(conn)
             if conn.execute(
                 text("SELECT 1 FROM device_prekey_bundle WHERE device_key_id = :device_key_id"),
-                {"device_key_id": expected_sender_device_key_id},
+                {"device_key_id": device_key_id},
             ).fetchone() is None:
                 signed_bundle = _first_device_prekey_bundle(
                     root_dir, participant_hex, team_id=team_id,
                     public_key=session_row["team_device_public_key"], private_key=team_device_private_key,
                 )
                 _upsert_device_prekey_bundle(
-                    conn, device_key_id=expected_sender_device_key_id, signed_bundle=signed_bundle,
+                    conn, device_key_id=device_key_id, signed_bundle=signed_bundle,
                     published_at=signed_bundle["payload"]["published_at"],
                 )
     finally:
@@ -3428,17 +3350,6 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
     }
     _mark_authority_anchor_enrollment_completed(root_dir, participant_hex, team_id)
 
-    # The authorizing sibling may read from the moment we link, even if
-    # our Hub first prepares its distribution after we have already pushed.
-    # Redistribution still checks that the sibling remains a recipient.
-    _distribution_start(
-        root_dir, participant_hex, team_id=team_id,
-        sender_device_key_id=expected_sender_device_key_id,
-        sender_chain_id=sender_distribution.sender_chain_id,
-        target_device_key_id=key_id_from_public(authorizing_team_device_public_key),
-        current_iteration=sender_distribution.iteration,
-    )
-
     _update_linked_team_bootstrap_session(
         root_dir,
         participant_hex,
@@ -3450,18 +3361,6 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
     )
 
     return response_payload
-
-
-def complete_linked_device_bootstrap(
-    root_dir,
-    participant_hex,
-    team_name,
-    sender_distribution_payload,
-):
-    raise NotImplementedError(
-        "complete_linked_device_bootstrap is retired; finalize the bootstrap and "
-        "then publish the new device sender key via redistribute_sender_key"
-    )
 
 
 def _init_team_db(db_path):
@@ -3511,16 +3410,6 @@ def _install_sqlite_merge_driver(team_sync_dir):
         "merge.splice-sqlite.driver", driver_cmd
     )
 
-
-def _initialize_team_sender_key_state(user_db_path, team_id, sender_device_key_id):
-    sender_key, distribution = create_sender_key(team_id, sender_device_key_id)
-    save_team_sender_key(user_db_path, team_id, sender_key)
-    install_peer_sender_key(
-        user_db_path,
-        team_id,
-        receiver_record_from_distribution(distribution),
-    )
-    return distribution
 
 def _store_team_certificate(conn, cert: KeyCertificate, issuer_teammate_id: bytes) -> None:
     existing = conn.execute(
@@ -3850,7 +3739,7 @@ def _removal_statuses(conn, root_dir, participant_hex, team_id):
 
 
 def get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name):
-    """Choose sender-key recipients: the devices in the anchored view, with effective removals applied."""
+    """Choose who gets our keys: the devices in the anchored view, with effective removals applied."""
     team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
     engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
     try:
@@ -4396,7 +4285,7 @@ def acceptance_prekey_bundle(root_dir, participant_hex, team_name) -> dict:
     """This device's signed prekey bundle, to courier beside its acceptance.
 
     With it, the devices of teammates who take the inviter's Core can send
-    this device their sender keys before they have read its own Core. The
+    this device their upload keys before they have read its own Core. The
     device publishes the same prekey itself when it imports the admission
     package.
     """
@@ -4462,214 +4351,16 @@ def _core_berth_role(conn, teammate_id: bytes) -> str | None:
     return row[0] if row is not None else None
 
 
-def _delete_peer_sender_key_rows(db_path: str | pathlib.Path, team_id: bytes, sender_device_key_ids: list[bytes]):
-    if not sender_device_key_ids:
-        return
-    placeholders = ", ".join("?" for _ in sender_device_key_ids)
-    params = [team_id, *sender_device_key_ids]
-    with sqlite3.connect(str(db_path)) as conn:
-        conn.execute(
-            f"DELETE FROM peer_sender_key WHERE team_id = ? AND sender_device_key_id IN ({placeholders})",
-            params,
-        )
-        conn.commit()
-
-
-def _runtime_reconciliation_state_row(root_dir, participant_hex: str, team_id: bytes):
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.row_factory = sqlite3.Row
-        return conn.execute(
-            """
-            SELECT team_id,
-                   trusted_teammate_ids_json,
-                   trusted_device_key_ids_json,
-                   last_sender_device_key_id,
-                   last_sender_chain_id,
-                   updated_at
-            FROM runtime_reconciliation_state
-            WHERE team_id = ?
-            """,
-            (team_id,),
-        ).fetchone()
-
-
-def _store_runtime_reconciliation_state(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    trusted_teammate_ids_hex: list[str],
-    trusted_device_key_ids_hex: list[str],
-    last_sender_device_key_id: bytes | None,
-    last_sender_chain_id: bytes | None,
-) -> None:
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO runtime_reconciliation_state (
-                team_id,
-                trusted_teammate_ids_json,
-                trusted_device_key_ids_json,
-                last_sender_device_key_id,
-                last_sender_chain_id,
-                updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                team_id,
-                _json_dumps_sorted(sorted(trusted_teammate_ids_hex)),
-                _json_dumps_sorted(sorted(trusted_device_key_ids_hex)),
-                last_sender_device_key_id,
-                last_sender_chain_id,
-                _now_iso(),
-            ),
-        )
-        conn.commit()
-
-
-def _delivery_exists(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    sender_device_key_id: bytes,
-    sender_chain_id: bytes,
-    target_device_key_id: bytes,
-    target_signed_prekey_id: bytes | None,
-) -> bool:
-    """True if this sender chain went to the target for the signed prekey it publishes now.
-
-    A target that has rotated its signed prekey may already have pruned the one
-    an earlier delivery used, so that delivery no longer counts.
-    """
-    if target_signed_prekey_id is None:
-        return False
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        row = conn.execute(
-            """
-            SELECT 1
-            FROM redistribution_delivery
-            WHERE team_id = ?
-              AND sender_device_key_id = ?
-              AND sender_chain_id = ?
-              AND target_device_key_id = ?
-              AND target_signed_prekey_id = ?
-            """,
-            (team_id, sender_device_key_id, sender_chain_id, target_device_key_id,
-             target_signed_prekey_id),
-        ).fetchone()
-    return row is not None
-
-
-def mark_redistribution_delivery(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    sender_device_key_id: bytes,
-    sender_chain_id: bytes,
-    target_device_key_id: bytes,
-    target_signed_prekey_id: bytes,
-) -> None:
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO redistribution_delivery (
-                team_id,
-                sender_device_key_id,
-                sender_chain_id,
-                target_device_key_id,
-                target_signed_prekey_id,
-                delivered_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                team_id,
-                sender_device_key_id,
-                sender_chain_id,
-                target_device_key_id,
-                target_signed_prekey_id,
-                _now_iso(),
-            ),
-        )
-        conn.commit()
-
-
-def _distribution_start(
-    root_dir, participant_hex: str, *, team_id: bytes, sender_device_key_id: bytes,
-    sender_chain_id: bytes, target_device_key_id: bytes, current_iteration: int,
-) -> int:
-    """Earliest iteration a distribution to this target must cover.
-
-    Record it at linking for the authorizing sibling, or for other recipients
-    before an encrypted team upload or when preparing a distribution. Record before upload so the
-    start survives an upload whose delivery record is lost. The earliest one
-    wins: an overlapping call that read the sender later may record first.
-    """
-    key = (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.execute(
-            """
-            INSERT INTO redistribution_start (
-                team_id, sender_device_key_id, sender_chain_id, target_device_key_id,
-                first_iteration
-            ) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT DO UPDATE
-            SET first_iteration = excluded.first_iteration
-            WHERE excluded.first_iteration < first_iteration
-            """,
-            (*key, current_iteration),
-        )
-        [first_iteration] = conn.execute(
-            """
-            SELECT first_iteration FROM redistribution_start
-            WHERE team_id = ? AND sender_device_key_id = ?
-              AND sender_chain_id = ? AND target_device_key_id = ?
-            """,
-            key,
-        ).fetchone()
-        conn.commit()
-    return first_iteration
-
-
-def save_distribution_starts(root_dir, participant_hex, team_name) -> None:
-    """Save where each current recipient device's distribution must start, before we publish.
-
-    A sender key prepared after the publication then still covers it. This
-    needs no prekey, so it includes a device whose prekey has yet to reach us.
-    """
-    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
-    sender = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
-    if sender is None:
-        return
-    recipients = get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name)
-    for public_keys in recipients.values():
-        for public_key in public_keys:
-            device_key_id = key_id_from_public(public_key)
-            if device_key_id != sender.sender_device_key_id:
-                _distribution_start(
-                    root_dir, participant_hex, team_id=team_id,
-                    sender_device_key_id=sender.sender_device_key_id,
-                    sender_chain_id=sender.chain_id,
-                    target_device_key_id=device_key_id,
-                    current_iteration=sender.iteration,
-                )
-
-
 def readers_marker(root_dir, participant_hex, team_name) -> str:
     """An opaque value that changes whenever someone may be unable to open what we have published.
 
-    That happens when a device joins, since we encrypted earlier work before it
-    had our key, and when our sender key is replaced, since any device may not
-    have collected the old one.
+    It follows the list of devices that we send our keys to. Replacing our key
+    doesn't change it, because each delivery carries every key we have used.
     """
-    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
-    sender = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
     recipients = get_current_recipient_device_keys_by_teammate(root_dir, participant_hex, team_name)
-    return hashlib.sha256(_json_bytes([
-        sender.chain_id.hex() if sender else None,
-        sorted(key.hex() for keys in recipients.values() for key in keys),
-    ])).hexdigest()
+    return hashlib.sha256(_json_bytes(
+        sorted(key.hex() for keys in recipients.values() for key in keys)
+    )).hexdigest()
 
 
 def last_stored_core_file(root_dir, participant_hex, team_name) -> pathlib.Path:
@@ -4746,410 +4437,13 @@ def needed_by_own_devices(root_dir, participant_hex, team_name, berth_id: bytes)
     return needed
 
 
-def _receipt_exists(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    sender_device_key_id: bytes,
-    sender_chain_id: bytes,
-    target_device_key_id: bytes,
-) -> bool:
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        row = conn.execute(
-            """
-            SELECT 1
-            FROM redistribution_receipt
-            WHERE team_id = ?
-              AND sender_device_key_id = ?
-              AND sender_chain_id = ?
-              AND target_device_key_id = ?
-            """,
-            (team_id, sender_device_key_id, sender_chain_id, target_device_key_id),
-        ).fetchone()
-    return row is not None
-
-
-def mark_redistribution_receipt(
-    root_dir,
-    participant_hex: str,
-    *,
-    team_id: bytes,
-    sender_device_key_id: bytes,
-    sender_chain_id: bytes,
-    target_device_key_id: bytes,
-) -> None:
-    with sqlite3.connect(device_local_db_path(root_dir, participant_hex)) as conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO redistribution_receipt (
-                team_id,
-                sender_device_key_id,
-                sender_chain_id,
-                target_device_key_id,
-                received_at
-            ) VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                team_id,
-                sender_device_key_id,
-                sender_chain_id,
-                target_device_key_id,
-                _now_iso(),
-            ),
-        )
-        conn.commit()
-
-
-def runtime_redistribution_artifact_path(target_device_key_id: bytes, sender_device_key_id: bytes) -> str:
-    return (
-        "runtime/redistribution/"
-        f"{target_device_key_id.hex()}/{sender_device_key_id.hex()}.json"
-    )
-
-
 def invitation_snapshot_path(proposal_id: bytes) -> str:
     """Where the inviter's Core storage holds the copy of Core for one invitation."""
     return f"invitations/{proposal_id.hex()}"
 
 
-def peek_redistribution_payload_metadata(distribution_payload: str) -> dict:
-    payload = _untokenize(distribution_payload)
-    return {
-        "team_id_hex": payload["team_id"],
-        "sender_device_key_id_hex": payload["sender_device_key_id"],
-        "sender_chain_id_hex": payload["sender_chain_id"],
-        "target_device_key_id_hex": payload["target_device_key_id"],
-    }
-
-
-def rotate_team_sender_key(root_dir, participant_hex, team_name):
-    root_dir = pathlib.Path(root_dir)
-    team_id, _teammate_id = _team_row(root_dir, participant_hex, team_name)
-    _team_device_private_key, team_device_public_key = get_current_team_device_key(
-        root_dir, participant_hex, team_name
-    )
-    sender_device_key_id = key_id_from_public(team_device_public_key)
-    sender_record, distribution = create_sender_key(team_id, sender_device_key_id)
-    user_db_path = device_local_db_path(root_dir, participant_hex)
-    save_team_sender_key(user_db_path, team_id, sender_record)
-    install_peer_sender_key(user_db_path, team_id, receiver_record_from_distribution(distribution))
-    return {
-        "team_id_hex": team_id.hex(),
-        "sender_device_key_id_hex": distribution.sender_device_key_id.hex(),
-        "sender_distribution": serialize_distribution_message(distribution),
-    }
-
-
-def redistribute_sender_key(root_dir, participant_hex, team_name, target_device_key_ids=None):
-    root_dir = pathlib.Path(root_dir)
-    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
-    team_db_path = _team_db_path(root_dir, participant_hex, team_name)
-    user_db_path = device_local_db_path(root_dir, participant_hex)
-    sender_record = load_team_sender_key(user_db_path, team_id)
-    if sender_record is None:
-        raise ValueError(f"No local sender key found for team '{team_name}'")
-
-    sender_distribution = distribution_message_from_record(sender_record)
-    _sender_private_key, sender_team_device_public_key = get_current_team_device_key(
-        root_dir, participant_hex, team_name
-    )
-    sender_device_key_id = key_id_from_public(sender_team_device_public_key)
-    requested_target_ids = None
-    if target_device_key_ids is not None:
-        requested_target_ids = {
-            bytes.fromhex(target) if isinstance(target, str) else target
-            for target in target_device_key_ids
-        }
-
-    trusted_public_keys_by_teammate = get_current_recipient_device_keys_by_teammate(
-        root_dir, participant_hex, team_name
-    )
-    candidate_public_keys: dict[bytes, bytes] = {}
-    for teammate_id, public_keys in trusted_public_keys_by_teammate.items():
-        for public_key in public_keys:
-            device_key_id = key_id_from_public(public_key)
-            if device_key_id == sender_device_key_id:
-                continue
-            if requested_target_ids is not None and device_key_id not in requested_target_ids:
-                continue
-            candidate_public_keys[device_key_id] = public_key
-
-    engine = _sqlite_engine(team_db_path)
-    artifacts = []
-    skipped = []
-    try:
-        with engine.begin() as conn:
-            # Every Constitution event this device holds travels with the
-            # sender key, so a recipient who has not yet learned of this device
-            # can check the events that link it (a device introduction).
-            constitution_events = [
-                row[0].hex() for row in conn.execute(
-                    text("SELECT encoded FROM constitution_event ORDER BY event_id")
-                )
-            ]
-            for device_key_id, public_key in sorted(candidate_public_keys.items()):
-                bundle = _load_device_prekey_bundle(
-                    conn, device_key_id, team_id=team_id, trusted_public_key=public_key,
-                )
-                if bundle is None:
-                    skipped.append(device_key_id.hex())
-                    continue
-                # A resend overwrites the earlier distribution, which the target
-                # may not have collected yet. So it carries the message keys the
-                # sender kept from where that one started, and the target can
-                # still read what was published in between.
-                first_iteration = _distribution_start(
-                    root_dir, participant_hex, team_id=team_id,
-                    sender_device_key_id=sender_device_key_id,
-                    sender_chain_id=sender_record.chain_id,
-                    target_device_key_id=device_key_id,
-                    current_iteration=sender_record.iteration,
-                )
-                plaintext = _json_bytes({
-                    "distribution": serialize_distribution_message(sender_distribution),
-                    "message_keys": {
-                        str(iteration): key.hex()
-                        for iteration, key in sorted(sender_record.skipped_message_keys.items())
-                        if first_iteration <= iteration < sender_record.iteration
-                    },
-                    "constitution_events": constitution_events,
-                })
-                sender_identity = generate_identity_key_pair()
-                # The signed prekey alone, even if an older bundle still lists
-                # one-time prekeys: another sender may already have used them.
-                x3dh_result = x3dh_send(
-                    sender_identity,
-                    replace(bundle, one_time_prekeys=[]),
-                    PrekeyExhaustionPolicy.DEGRADE,
-                )
-                ratchet_state = initialize_as_sender(
-                    x3dh_result.shared_secret,
-                    x3dh_result.signed_prekey_public,
-                )
-                associated_data = _json_bytes(
-                    {
-                        "team_id": team_id.hex(),
-                        "sender_device_key_id": sender_device_key_id.hex(),
-                        "target_device_key_id": device_key_id.hex(),
-                    }
-                )
-                ratchet_state, encrypted_message = ratchet_encrypt(
-                    ratchet_state,
-                    plaintext,
-                    associated_data=associated_data,
-                )
-                artifact_body = {
-                    "team_id": team_id.hex(),
-                    "sender_team_device_public_key": sender_team_device_public_key.hex(),
-                    "sender_device_key_id": sender_device_key_id.hex(),
-                    "sender_chain_id": sender_distribution.sender_chain_id.hex(),
-                    "target_device_key_id": device_key_id.hex(),
-                    "signed_prekey_id": bundle.signed_prekey.prekey_id.hex(),
-                    "x3dh_initial_message": _serialize_x3dh_initial_message(
-                        x3dh_result.initial_message
-                    ),
-                    "ratchet_message": _serialize_encrypted_message(encrypted_message),
-                }
-                artifact_bytes = _json_bytes(artifact_body)
-                artifact_body["team_device_signature"] = _sign_bytes(
-                    _sender_private_key,
-                    artifact_bytes,
-                ).hex()
-                artifacts.append(
-                    {
-                        "target_device_key_id_hex": device_key_id.hex(),
-                        "target_signed_prekey_id_hex": bundle.signed_prekey.prekey_id.hex(),
-                        "sender_device_key_id_hex": sender_device_key_id.hex(),
-                        "sender_chain_id_hex": sender_distribution.sender_chain_id.hex(),
-                        "artifact_path": runtime_redistribution_artifact_path(
-                            device_key_id,
-                            sender_device_key_id,
-                        ),
-                        "distribution_payload": _tokenize(artifact_body),
-                    }
-                )
-    finally:
-        engine.dispose()
-
-    return {
-        "team_id_hex": team_id.hex(),
-        "sender_device_key_id_hex": sender_device_key_id.hex(),
-        "artifacts": artifacts,
-        "skipped_device_key_ids_hex": skipped,
-    }
-
-
-def receive_sender_key_distribution(
-    root_dir, participant_hex, team_name, distribution_payload, *,
-    expected_teammate_id: bytes, accept_introduction=False,
-):
-    """Install the sender key in a distribution addressed to this device.
-
-    Under the authority view rooted at this device's adopted anchor, with
-    effective removals applied, the sender must be a device of
-    `expected_teammate_id` and of no other teammate. With
-    `accept_introduction`, a sender this device has not yet learned of is
-    accepted if the Constitution events in the distribution make it one; the
-    events are then stored in Core. Only the Manager passes it, since the Hub
-    does not write Constitution events.
-    """
-    root_dir = pathlib.Path(root_dir)
-    payload = _untokenize(distribution_payload)
-    payload_body = {
-        "team_id": payload["team_id"],
-        "sender_team_device_public_key": payload["sender_team_device_public_key"],
-        "sender_device_key_id": payload["sender_device_key_id"],
-        "sender_chain_id": payload["sender_chain_id"],
-        "target_device_key_id": payload["target_device_key_id"],
-        "signed_prekey_id": payload["signed_prekey_id"],
-        "x3dh_initial_message": payload["x3dh_initial_message"],
-        "ratchet_message": payload["ratchet_message"],
-    }
-    payload_bytes = _json_bytes(payload_body)
-
-    team_id, _teammate_id = _team_row(root_dir, participant_hex, team_name)
-    if bytes.fromhex(payload["team_id"]) != team_id:
-        raise ValueError("Distribution payload team_id does not match local team")
-
-    _local_private_key, local_team_device_public_key = get_current_team_device_key(
-        root_dir, participant_hex, team_name
-    )
-    local_device_key_id = key_id_from_public(local_team_device_public_key)
-    target_device_key_id = bytes.fromhex(payload["target_device_key_id"])
-    if target_device_key_id != local_device_key_id:
-        raise ValueError("Distribution payload is not addressed to this device")
-
-    sender_team_device_public_key = bytes.fromhex(payload["sender_team_device_public_key"])
-    sender_device_key_id = bytes.fromhex(payload["sender_device_key_id"])
-    if sender_device_key_id != key_id_from_public(sender_team_device_public_key):
-        raise ValueError("Distribution payload sender key id does not match signer key")
-    if not _verify_signature(
-        sender_team_device_public_key,
-        payload_bytes,
-        bytes.fromhex(payload["team_device_signature"]),
-    ):
-        raise ValueError("Distribution payload signature is invalid")
-
-    # Certificate history keeps a removed teammate's devices, and a retired
-    # signed prekey can still decrypt a distribution sent before the removal,
-    # so check the anchored view, which applies removals. A device this one
-    # has not yet learned of is checked again below, after its introduction.
-    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
-    try:
-        with engine.connect() as conn:
-            owners = _anchored_owners(
-                conn, root_dir, participant_hex, team_id, sender_team_device_public_key,
-            )
-    finally:
-        engine.dispose()
-    if owners and owners != {expected_teammate_id}:
-        raise _sender_not_expected_device()
-    sender_is_known = bool(owners)
-
-    prekey_state = _redistribution_prekey_state_row(root_dir, participant_hex, team_id)
-    if prekey_state is None:
-        raise ValueError(f"No redistribution prekey state found for team '{team_name}'")
-
-    identity = IdentityKeyPair(
-        dh_public_key=prekey_state["identity_dh_public_key"],
-        dh_private_key=prekey_state["identity_dh_private_key"],
-        signing_public_key=prekey_state["identity_signing_public_key"],
-        signing_private_key=prekey_state["identity_signing_private_key"],
-    )
-    initial_message = _deserialize_x3dh_initial_message(payload["x3dh_initial_message"])
-    if initial_message.used_one_time_prekey_id is not None:
-        raise ValueError("Distribution payload uses a one-time prekey")
-    signed_prekey_pair = _redistribution_signed_prekey_pair(
-        root_dir, participant_hex, team_id, bytes.fromhex(payload["signed_prekey_id"]),
-    )
-    if signed_prekey_pair is None:
-        raise ValueError("Distribution payload uses a signed prekey this device no longer holds")
-
-    shared_secret = x3dh_receive(identity, signed_prekey_pair[1], None, initial_message)
-    ratchet_state = initialize_as_receiver(shared_secret, signed_prekey_pair)
-    associated_data = _json_bytes(
-        {
-            "team_id": team_id.hex(),
-            "sender_device_key_id": sender_device_key_id.hex(),
-            "target_device_key_id": target_device_key_id.hex(),
-        }
-    )
-    _ratchet_state, plaintext = ratchet_decrypt(
-        ratchet_state,
-        _deserialize_encrypted_message(payload["ratchet_message"]),
-        associated_data=associated_data,
-    )
-    # Everything decrypted is checked before an introduction can change Core.
-    contents = json.loads(plaintext.decode("utf-8"))
-    if not isinstance(contents, dict):
-        raise ValueError("Distribution payload contents are not an object")
-    distribution = deserialize_distribution_message(contents["distribution"])
-    if distribution.sender_device_key_id != sender_device_key_id:
-        raise ValueError("Distribution payload sender stream does not match decrypted sender key")
-    if distribution.sender_chain_id.hex() != payload["sender_chain_id"]:
-        raise ValueError("Distribution payload sender chain does not match decrypted sender key")
-    if distribution.group_id != team_id:
-        raise ValueError("Distribution payload group does not match local team")
-    constitution_events = contents["constitution_events"]
-    if not isinstance(constitution_events, list) or not all(
-        isinstance(event, str) for event in constitution_events
-    ):
-        raise ValueError("Distribution payload Constitution events are not a list of strings")
-    message_keys = _carried_message_keys(contents, distribution.iteration)
-    if not sender_is_known:
-        if not accept_introduction:
-            raise _sender_not_expected_device()
-        _accept_device_introduction(
-            root_dir, participant_hex, team_name, team_id, expected_teammate_id,
-            sender_team_device_public_key, constitution_events,
-        )
-    elif accept_introduction:
-        # An earlier introduction may have stored its events but failed to
-        # record them in Git; record them before installing the key.
-        _record_uncommitted_core_database(root_dir, participant_hex, team_name)
-    receiver_record = replace(
-        receiver_record_from_distribution(distribution), skipped_message_keys=message_keys,
-    )
-    db_path = device_local_db_path(root_dir, participant_hex)
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            # A replayed distribution installs nothing: a chain already held
-            # keeps its position and retained keys.
-            install_peer_sender_key(db_path, team_id, receiver_record, connection=conn)
-    finally:
-        conn.close()
-    return {
-        "team_id_hex": team_id.hex(),
-        "sender_device_key_id_hex": sender_device_key_id.hex(),
-        "sender_chain_id_hex": distribution.sender_chain_id.hex(),
-        "target_device_key_id_hex": target_device_key_id.hex(),
-    }
-
-
-def _carried_message_keys(contents: dict, distribution_iteration: int) -> dict[int, bytes]:
-    """The message keys a resend carries, for iterations before the distribution's.
-
-    A resend carries the keys for what was published since the distribution it
-    replaces; distributions written before schema 22 carry none.
-    """
-    carried = contents.get("message_keys", {})
-    if not isinstance(carried, dict):
-        raise ValueError("Distribution payload message keys are not an object")
-    message_keys = {}
-    for iteration, key_hex in carried.items():
-        if not (iteration.isascii() and iteration.isdigit()) or not isinstance(key_hex, str):
-            raise ValueError("Distribution payload carries a malformed message key")
-        iteration, key = int(iteration), bytes.fromhex(key_hex)
-        if not iteration < distribution_iteration or len(key) != 32:
-            raise ValueError("Distribution payload carries a message key outside its chain's past")
-        message_keys[iteration] = key
-    return message_keys
-
-
 def _sender_not_expected_device():
-    return ValueError("Distribution payload signer is not a device of the expected current teammate")
+    return ValueError("Delivery signer is not a device of the expected current teammate")
 
 
 def _anchored_view(conn, root_dir, participant_hex, team_id):
@@ -5213,7 +4507,7 @@ def _accept_device_introduction(
     root_dir, participant_hex, team_name, team_id, expected_teammate_id,
     sender_public_key, encoded_events,
 ):
-    """Store a distribution's Constitution events if they make its sender a device of the expected teammate.
+    """Store a delivery's Constitution events if they make its sender a device of the expected teammate.
 
     The events are checked and projected exactly as Core integration would.
     Unless the anchored view then names the expected teammate, and only that
@@ -5281,118 +4575,6 @@ def _current_signed_prekey_ids(root_dir, participant_hex, team_name, team_id, pu
     return current
 
 
-def reconcile_runtime_state(root_dir, participant_hex, team_name):
-    root_dir = pathlib.Path(root_dir)
-    team_id, self_in_team = _team_row(root_dir, participant_hex, team_name)
-    local_db_path = device_local_db_path(root_dir, participant_hex)
-    _local_private_key, local_team_device_public_key = get_current_team_device_key(
-        root_dir, participant_hex, team_name
-    )
-    local_device_key_id = key_id_from_public(local_team_device_public_key)
-    trusted_public_keys_by_teammate = get_current_recipient_device_keys_by_teammate(
-        root_dir,
-        participant_hex,
-        team_name,
-    )
-    trusted_self_public_keys = trusted_public_keys_by_teammate.get(self_in_team, [])
-    if local_team_device_public_key not in trusted_self_public_keys:
-        return {
-            "team_id_hex": team_id.hex(),
-            "local_device_key_id_hex": local_device_key_id.hex(),
-            "local_device_trusted": False,
-            "rotated": False,
-            "removed_teammate_ids_hex": [],
-            "redistribution_artifacts": [],
-            "skipped_device_key_ids_hex": [],
-        }
-
-    with sqlite3.connect(local_db_path) as conn:
-        _prune_retired_redistribution_signed_prekeys(conn, team_id)
-        conn.commit()
-
-    current_trusted_teammate_ids_hex = sorted(
-        teammate_id.hex() for teammate_id in trusted_public_keys_by_teammate
-    )
-    current_trusted_device_key_ids = sorted(
-        {
-            key_id_from_public(public_key)
-            for public_keys in trusted_public_keys_by_teammate.values()
-            for public_key in public_keys
-        }
-    )
-    current_trusted_device_key_ids_hex = sorted(
-        device_key_id.hex() for device_key_id in current_trusted_device_key_ids
-    )
-
-    state_row = _runtime_reconciliation_state_row(root_dir, participant_hex, team_id)
-    previous_teammate_ids_hex = set()
-    if state_row is not None:
-        previous_teammate_ids_hex = set(json.loads(state_row["trusted_teammate_ids_json"]))
-
-    removed_teammate_ids_hex = sorted(
-        previous_teammate_ids_hex - set(current_trusted_teammate_ids_hex) - {self_in_team.hex()}
-    )
-    rotated = False
-    if removed_teammate_ids_hex:
-        rotate_team_sender_key(root_dir, participant_hex, team_name)
-        rotated = True
-
-    sender_record = load_team_sender_key(local_db_path, team_id)
-    if sender_record is None:
-        raise ValueError(f"No local sender key found for team '{team_name}'")
-    current_signed_prekey_ids = _current_signed_prekey_ids(
-        root_dir, participant_hex, team_name, team_id, trusted_public_keys_by_teammate,
-    )
-    pending_target_device_key_ids = []
-    for device_key_id in current_trusted_device_key_ids:
-        if device_key_id == sender_record.sender_device_key_id:
-            continue
-        if not _delivery_exists(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            sender_device_key_id=sender_record.sender_device_key_id,
-            sender_chain_id=sender_record.chain_id,
-            target_device_key_id=device_key_id,
-            target_signed_prekey_id=current_signed_prekey_ids.get(device_key_id),
-        ):
-            pending_target_device_key_ids.append(device_key_id)
-
-    if pending_target_device_key_ids:
-        redistribution = redistribute_sender_key(
-            root_dir,
-            participant_hex,
-            team_name,
-            target_device_key_ids=pending_target_device_key_ids,
-        )
-        artifacts = redistribution["artifacts"]
-        skipped = redistribution["skipped_device_key_ids_hex"]
-    else:
-        artifacts = []
-        skipped = []
-
-    _store_runtime_reconciliation_state(
-        root_dir,
-        participant_hex,
-        team_id=team_id,
-        trusted_teammate_ids_hex=current_trusted_teammate_ids_hex,
-        trusted_device_key_ids_hex=current_trusted_device_key_ids_hex,
-        last_sender_device_key_id=sender_record.sender_device_key_id,
-        last_sender_chain_id=sender_record.chain_id,
-    )
-    return {
-        "team_id_hex": team_id.hex(),
-        "local_device_key_id_hex": local_device_key_id.hex(),
-        "local_device_trusted": True,
-        "rotated": rotated,
-        "removed_teammate_ids_hex": removed_teammate_ids_hex,
-        "sender_device_key_id_hex": sender_record.sender_device_key_id.hex(),
-        "sender_chain_id_hex": sender_record.chain_id.hex(),
-        "redistribution_artifacts": artifacts,
-        "skipped_device_key_ids_hex": skipped,
-    }
-
-
 def remove_teammate(root_dir, participant_hex, team_name, teammate):
     root_dir = pathlib.Path(root_dir)
     removed_teammate_id = bytes.fromhex(teammate) if isinstance(teammate, str) else teammate
@@ -5444,36 +4626,10 @@ def remove_teammate(root_dir, participant_hex, team_name, teammate):
     repo.stage(["core.db"])
     repo.commit(f"Removed teammate {removed_teammate_id.hex()}")
 
-    _delete_peer_sender_key_rows(
-        device_local_db_path(root_dir, participant_hex),
-        team_id,
-        removed_device_key_ids,
-    )
-    rotated = rotate_team_sender_key(root_dir, participant_hex, team_name)
-    # Otherwise the next reconciliation notices the removal and rotates again,
-    # and no one ever gets the key for what we publish before that.
-    state_row = _runtime_reconciliation_state_row(root_dir, participant_hex, team_id)
-    if state_row is not None:
-        _store_runtime_reconciliation_state(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            trusted_teammate_ids_hex=[
-                teammate_id for teammate_id in json.loads(state_row["trusted_teammate_ids_json"])
-                if teammate_id != removed_teammate_id.hex()
-            ],
-            trusted_device_key_ids_hex=json.loads(state_row["trusted_device_key_ids_json"]),
-            last_sender_device_key_id=state_row["last_sender_device_key_id"],
-            last_sender_chain_id=state_row["last_sender_chain_id"],
-        )
-    redistribution = redistribute_sender_key(root_dir, participant_hex, team_name)
     return {
         "team_id_hex": team_id.hex(),
         "removed_teammate_id_hex": removed_teammate_id.hex(),
         "removed_device_key_ids_hex": [device_key_id.hex() for device_key_id in removed_device_key_ids],
-        "rotated_sender_device_key_id_hex": rotated["sender_device_key_id_hex"],
-        "redistribution_artifacts": redistribution["artifacts"],
-        "skipped_device_key_ids_hex": redistribution["skipped_device_key_ids_hex"],
     }
 
 
@@ -6189,11 +5345,6 @@ def create_team(root_dir, participant_hex, team_name):
         team_id=team_id,
         issuer_teammate_id=teammate_id,
     )
-    _initialize_team_sender_key_state(
-        device_local_db_path(root_dir, participant_hex),
-        team_id,
-        key_id_from_public(team_keys["device_key"].public_key),
-    )
     # The founder adopts its own genesis key before any authority is verified.
     _record_authority_anchor(
         root_dir,
@@ -6830,12 +5981,6 @@ async def accept_invitation(
         # rewrite, and only Hub materialization settles that. Route publication
         # is TeamManager's separate, retryable step.
         _allocate_unless_drive(root_dir, acceptor_participant_hex, core_berth_id)
-    # Team sender state is local-only and does not publish admission.
-    _initialize_team_sender_key_state(
-        device_local_db_path(root_dir, acceptor_participant_hex),
-        team_id,
-        key_id_from_public(team_keys["device_key"].public_key),
-    )
 
     with attached_note_to_self_connection(root_dir, acceptor_participant_hex) as conn:
         device_row = _current_device_row(conn)
@@ -7501,7 +6646,7 @@ def import_admission_package(root_dir, participant_hex, team_name, package_bytes
                     },
                 )
                 # Now that the team trusts this device, publish its prekey
-                # bundle, so teammates' devices can send it their sender keys.
+                # bundle, so teammates' devices can send it their upload keys.
                 _publish_local_device_prekey_bundle(
                     root_dir, participant_hex, team_name, conn=conn, team_id=team_id,
                 )

@@ -2,22 +2,10 @@
 
 import pytest
 from cuttlefish import envelope
-from cuttlefish.group import create_sender_key, group_encrypt
-
-
-def _message(plaintext):
-    record, _ = create_sender_key(b"t" * 16, b"d" * 32)
-    return group_encrypt(b"t" * 16, record, plaintext, b"context\nwith a newline")[1]
-
-
-@pytest.mark.parametrize("plaintext", [b"", b"\n\n", bytes(range(256)) * 40])
-def test_a_group_message_survives_storage(plaintext):
-    message = _message(plaintext)
-    assert envelope.deserialize_group_message(envelope.serialize_group_message(message)) == message
 
 
 def test_the_layout_adds_a_fixed_cost_and_not_a_multiple():
-    small, large = (len(envelope.serialize_group_message(_message(bytes(n)))) for n in (0, 1_000_000))
+    small, large = (len(envelope.pack("f/1", {}, bytes(n))) for n in (0, 1_000_000))
     assert large - small == 1_000_000
 
 

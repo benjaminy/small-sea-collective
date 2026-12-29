@@ -12,7 +12,7 @@ It changes nothing.
 ## Sources
 
 **Signal publishes no Sender Keys specification that we could find.**
-The address cited in [group.py](../../packages/cuttlefish/cuttlefish/group.py), `signal.org/docs/specifications/senderkey/`, returns 404.
+The address cited in [the code](../../Experiments/keys_for_kept_work/sender_keys.py), `signal.org/docs/specifications/senderkey/`, returns 404.
 [Signal's documentation index](https://signal.org/docs/) doesn't list one either (both checked December 19, 2026).
 The citation arrived with the package skeleton (`64367a2`, March 21), before there was any code to cite for.
 
@@ -120,7 +120,7 @@ Its cap of 2,000 stored keys discards the oldest, which for us would mean losing
 | Claim | Evidence |
 | --- | --- |
 | Cuttlefish alone refuses to open the same message twice | Probe, December 19 |
-| Changed headers and contexts are rejected | Micro tests in `packages/cuttlefish/tests/test_group.py` |
+| Changed headers and contexts are rejected | Micro tests in `packages/cuttlefish/tests/test_group.py`, last present at `32ed4d6` |
 | A reader accepts a jump of 30,000 steps | Probe, December 19: it walked the whole distance before decryption was tried |
 | The Hub saves used keys | Read in the code |
 | A newcomer can't read work from before its key | Micro test `test_delivered_sender_key_cannot_read_a_link_published_before_it`, in the Manager |

@@ -26,7 +26,7 @@ import small_sea_manager.provisioning as provisioning
 from small_sea_manager.git_signing import core_signed_repo, signed_repo
 from small_sea_manager.git_verification import core_history_verifier
 
-from test_shared_bundle_distributions import _bob_links_a_laptop_and_both_distribute, _integrate_from
+from test_upload_key_delivery import integrate_from, two_teammates
 
 TEAM = "ProjectX"
 
@@ -36,11 +36,12 @@ pytestmark = pytest.mark.usefixtures("note_to_self_passthrough")
 @pytest.fixture
 def scene(playground_dir):
     root = pathlib.Path(playground_dir)
-    alice, bob, _first, _laptop = _bob_links_a_laptop_and_both_distribute(root)
-    laptop_root = root / "bob-laptop"
+    alice, bobs_first = two_teammates(root)
+    laptop_root = bobs_first.link_laptop().root
+    alice, bob = alice.participant, bobs_first.participant
     sync = provisioning._team_sync_dir(laptop_root, bob, TEAM)
     repo = core_signed_repo(laptop_root, bob, TEAM, Repo(sync / ".git", sync))
-    scene = SimpleNamespace(root=root, alice=alice, bob=bob, sync=sync, repo=repo)
+    scene = SimpleNamespace(root=root, laptop_root=laptop_root, alice=alice, bob=bob, sync=sync, repo=repo)
     _commit(scene, "laptop was here")
     return scene
 
@@ -86,7 +87,7 @@ def _current_device_keys(scene):
 
 
 def _laptop_key(scene):
-    return provisioning.get_current_team_device_key(scene.root / "bob-laptop", scene.bob, TEAM)[1]
+    return provisioning.get_current_team_device_key(scene.laptop_root, scene.bob, TEAM)[1]
 
 
 def _change_laptop_core(scene, sql, *args):
@@ -108,7 +109,7 @@ def test_core_introduces_another_teammates_laptop(scene):
 
     assert head in _verify(scene, head)
 
-    assert _integrate_from(scene.root, scene.alice, scene.sync)["outcome"] == "integrated"
+    assert integrate_from(scene.root, scene.alice, scene.sync)["outcome"] == "integrated"
     assert _laptop_key(scene) in _current_device_keys(scene)
 
 
@@ -122,7 +123,7 @@ def test_a_removed_teammates_laptop_signed_history_but_gains_no_authority(scene)
 
     assert head in _verify(scene, head)
 
-    assert _integrate_from(scene.root, scene.alice, scene.sync)["outcome"] == "integrated"
+    assert integrate_from(scene.root, scene.alice, scene.sync)["outcome"] == "integrated"
     assert _laptop_key(scene) not in _current_device_keys(scene)
 
 
@@ -153,7 +154,7 @@ def test_without_usable_records_the_laptop_stays_unknown(scene, damage):
 def test_a_stranger_is_refused_even_with_records_that_link_itself(scene, claims_link):
     private, public = _new_key()
     if claims_link:
-        team_id, teammate = provisioning._team_row(scene.root / "bob-laptop", scene.bob, TEAM)
+        team_id, teammate = provisioning._team_row(scene.laptop_root, scene.bob, TEAM)
         stranger = provisioning._participant_key_from_public(public)
         cert = issue_device_link_cert(
             subject_key=stranger, issuer_key=stranger, issuer_private_key=private,

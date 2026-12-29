@@ -10,7 +10,7 @@ from small_sea_manager import provisioning
 from small_sea_note_to_self.db import attached_note_to_self_connection
 
 from sibling_devices import (
-    TEAM, _core_allocation, _two_installations, _redistribute_b_sender_key, _reattach,
+    TEAM, _core_allocation, _two_installations, _hand_b_keys_to_a, _reattach,
 )
 
 MAIN = "refs/heads/main"
@@ -45,9 +45,7 @@ def _paused_with_two_written_locations(workspace, minio):
     cloud account so the run can say whether work nobody disagreed about
     survives. B then adopts A's NoteToSelf head and ends holding the pause.
 
-    B's sender key goes to A before B's first upload, for the reason the
-    multiple-location probe established: a distribution carries the chain at
-    its current iteration and none of the earlier message keys.
+    A is given B's keys by hand, since no Hub is running here to deliver them.
     """
     setup = _two_installations(workspace, minio, {})
     root_a, root_b, alice_hex = setup["root_a"], setup["root_b"], setup["alice_hex"]
@@ -59,7 +57,7 @@ def _paused_with_two_written_locations(workspace, minio):
     manager_b = _reattach(root_b, alice_hex)
     anyio.run(manager_b.refresh_note_to_self)
     anyio.run(functools.partial(manager_b.reconcile_team_route, TEAM, new_location=True))
-    _redistribute_b_sender_key(root_a, root_b, alice_hex)
+    _hand_b_keys_to_a(root_a, root_b, alice_hex)
     anyio.run(manager_b.push_team, TEAM)
     _, allocation_b = _core_allocation(root_b, alice_hex)
     head_b = manager_b._team_repo(TEAM).resolve_ref(MAIN)

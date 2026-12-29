@@ -119,7 +119,7 @@ If Alice and Carol never agree, they must be able to [continue separately](../..
 
 ## D6. People can resolve exceptional cases
 
-The [Hub's publication micro tests](../../packages/small-sea-hub/tests/test_group_crypto.py) include a signed publication whose device key the local records associate with two different teammates.
+The [micro tests for uploads](../../packages/small-sea-manager/tests/test_uploader_check.py) include a signed publication whose device key the local records associate with two different teammates.
 The Hub refuses the read.
 The signature alone cannot tell the Hub which person to credit.
 

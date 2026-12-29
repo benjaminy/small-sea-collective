@@ -38,8 +38,7 @@ def _mark_as_version(conn, version):
     for table in ("upload_key", "upload_key_in_use", "upload_key_delivery", "upload_key_receipt"):
         conn.execute(f"DROP TABLE {table}")
     if version < 24:
-        for column in ("core_head", "sender_chain_id"):
-            conn.execute(f"ALTER TABLE pending_linked_team_bootstrap DROP COLUMN {column}")
+        conn.execute("ALTER TABLE pending_linked_team_bootstrap DROP COLUMN core_head")
     conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -135,68 +134,39 @@ def test_unsupported_device_local_version_preserves_database(tmp_path):
     assert "note_to_self_sync_state" not in _table_names(db_path)
 
 
-def test_schema_13_upgrade_preserves_keys_credentials_and_other_tables(tmp_path):
-    from dataclasses import replace
-
-    from cuttlefish.group import create_sender_key
-    from small_sea_note_to_self.sender_keys import (
-        install_peer_sender_key,
-        load_all_peer_sender_keys,
-        receiver_record_from_distribution,
-    )
-
+@pytest.mark.parametrize("version", [13, 23, 26])
+def test_an_upgrade_keeps_credentials_and_the_keys_to_old_uploads(tmp_path, version):
+    """Nothing reads Sender Keys any more, but they are all that could open what was uploaded with them."""
     db_path = tmp_path / "device_local.db"
     initialize_device_local_db(db_path)
-    tables_before = _table_names(db_path)
-    _, distribution = create_sender_key(b"team", b"device")
-    record = replace(
-        receiver_record_from_distribution(distribution),
-        skipped_message_keys={0: b"retained-message-key"},
-    )
-    install_peer_sender_key(db_path, b"team", record)
     with sqlite3.connect(db_path) as conn:
-        # Reproduce the old primary key while preserving the full row.
-        sql = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'peer_sender_key'"
-        ).fetchone()[0]
-        conn.execute("ALTER TABLE peer_sender_key RENAME TO old_peer")
-        conn.execute(sql.replace(
-            "PRIMARY KEY (team_id, sender_device_key_id, chain_id)",
-            "PRIMARY KEY (team_id, sender_device_key_id)",
-        ))
-        conn.execute("INSERT INTO peer_sender_key SELECT * FROM old_peer")
-        conn.execute("DROP TABLE old_peer")
+        _mark_as_version(conn, version)
+        conn.execute("CREATE TABLE peer_sender_key (chain_key BLOB)")
+        conn.execute("INSERT INTO peer_sender_key VALUES ('an old key')")
         conn.execute("INSERT INTO cloud_storage_credential (cloud_storage_id, secret_key) VALUES (?, ?)",
                      (b"cloud", "keep-this-secret"))
-        _mark_as_version(conn, 13)
 
     initialize_device_local_db(db_path)
-    initialize_device_local_db(db_path)
 
-    assert load_all_peer_sender_keys(db_path, b"team") == [record]
-    assert _table_names(db_path) == tables_before
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == LOCAL_SCHEMA_VERSION
+        assert conn.execute("SELECT chain_key FROM peer_sender_key").fetchall() == [("an old key",)]
         assert conn.execute("SELECT secret_key FROM cloud_storage_credential").fetchone() == ("keep-this-secret",)
-    _, next_distribution = create_sender_key(b"team", b"device")
-    install_peer_sender_key(db_path, b"team", receiver_record_from_distribution(next_distribution))
-    assert len(load_all_peer_sender_keys(db_path, b"team")) == 2
+    assert "upload_key" in _table_names(db_path)
 
 
-def test_failed_schema_13_upgrade_rolls_back_the_table_rename(tmp_path):
+def test_a_failed_upgrade_changes_nothing(tmp_path):
     db_path = tmp_path / "device_local.db"
     with sqlite3.connect(db_path) as conn:
-        conn.execute("CREATE TABLE peer_sender_key (evidence TEXT)")
-        conn.execute("INSERT INTO peer_sender_key VALUES ('preserve me')")
-        conn.execute("PRAGMA user_version = 13")
+        conn.execute("CREATE TABLE evidence (note TEXT)")
+        conn.execute("PRAGMA user_version = 23")  # but it lacks a table that version 23 had
 
     with pytest.raises(sqlite3.OperationalError):
         initialize_device_local_db(db_path)
 
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
-        assert conn.execute("SELECT * FROM peer_sender_key").fetchall() == [("preserve me",)]
-    assert _table_names(db_path) == {"peer_sender_key"}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 23
+    assert _table_names(db_path) == {"evidence"}
 
 
 def test_schema_20_upgrade_keeps_a_pending_join_and_the_epoch_key(tmp_path):
@@ -223,40 +193,6 @@ def test_schema_20_upgrade_keeps_a_pending_join_and_the_epoch_key(tmp_path):
         assert conn.execute("SELECT key FROM note_to_self_epoch_key").fetchall() == [(b"key",)]
 
 
-@pytest.mark.parametrize("version", [21, 22])
-def test_schema_21_and_22_upgrades_keep_delivery_records_and_any_known_start(tmp_path, version):
-    """Schema 22 kept a distribution's start in the delivery record; schema 21 didn't know it."""
-    db_path = tmp_path / "device_local.db"
-    initialize_device_local_db(db_path)
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("DROP TABLE redistribution_delivery")
-        conn.execute("DROP TABLE redistribution_start")
-        conn.execute(
-            "CREATE TABLE redistribution_delivery (team_id BLOB NOT NULL, "
-            "sender_device_key_id BLOB NOT NULL, sender_chain_id BLOB NOT NULL, "
-            "target_device_key_id BLOB NOT NULL, target_signed_prekey_id BLOB NOT NULL, "
-            "delivered_at TEXT NOT NULL, PRIMARY KEY (team_id, sender_device_key_id, "
-            "sender_chain_id, target_device_key_id))"
-        )
-        row = (b"team", b"sender", b"chain", b"target", b"prekey")
-        if version == 22:
-            conn.execute("ALTER TABLE redistribution_delivery ADD COLUMN first_iteration INTEGER")
-            conn.execute("INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then', 3)", row)
-        else:
-            conn.execute("INSERT INTO redistribution_delivery VALUES (?, ?, ?, ?, ?, 'then')", row)
-        _mark_as_version(conn, version)
-
-    initialize_device_local_db(db_path)
-
-    with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == LOCAL_SCHEMA_VERSION
-        assert conn.execute(
-            "SELECT target_signed_prekey_id FROM redistribution_delivery").fetchall() == [(b"prekey",)]
-        assert conn.execute("SELECT * FROM redistribution_start").fetchall() == (
-            [(b"team", b"sender", b"chain", b"target", 3)] if version == 22 else [])
-    assert "first_iteration" not in _columns(db_path, "redistribution_delivery")
-
-
 def test_schema_23_upgrade_keeps_earlier_links_without_guessing_what_they_brought(tmp_path):
     db_path = tmp_path / "device_local.db"
     initialize_device_local_db(db_path)
@@ -271,17 +207,17 @@ def test_schema_23_upgrade_keeps_earlier_links_without_guessing_what_they_brough
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute(
-            "SELECT bootstrap_bundle, core_head, sender_chain_id FROM pending_linked_team_bootstrap"
-        ).fetchall() == [("bundle", None, None)]
+            "SELECT bootstrap_bundle, core_head FROM pending_linked_team_bootstrap"
+        ).fetchall() == [("bundle", None)]
 
 
 def test_schema_24_upgrade_adds_upload_keys_and_keeps_everything_else(tmp_path):
     fresh, db_path = tmp_path / "fresh.db", tmp_path / "device_local.db"
     initialize_device_local_db(fresh)
     initialize_device_local_db(db_path)
-    link = (b"link", b"team", b"device", b"key", "bundle", "then", "head", b"chain")
+    link = (b"link", b"team", b"device", b"key", "bundle", "then", "head")
     with sqlite3.connect(db_path) as conn:
-        conn.execute("INSERT INTO pending_linked_team_bootstrap VALUES (?, ?, ?, ?, ?, ?, ?, ?)", link)
+        conn.execute("INSERT INTO pending_linked_team_bootstrap VALUES (?, ?, ?, ?, ?, ?, ?)", link)
         _mark_as_version(conn, 24)
     assert "upload_key" not in _table_names(db_path)
 

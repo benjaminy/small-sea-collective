@@ -615,32 +615,8 @@ def _run_full_invitation_flow(playground_dir, minio_server_gen, *, link_invitee_
     assert len(teams) == 1
     assert teams[0]["id"] == bytes.fromhex(token_data["team_id"])
     assert teams[0]["self_in_team"] == bytes.fromhex(bob_teammate_id_hex)
-    alice_sender_device_key_id = key_id_from_public(alice_device_public_key)
-    bob_sender_device_key_id = key_id_from_public(
-        bytes.fromhex(acceptance["invitee_device_public_key"])
-    )
-
-    with pytest.raises(sqlite3.OperationalError):
-        buconn.execute(
-            "SELECT sender_device_key_id, signing_private_key "
-            "FROM peer_sender_key WHERE team_id = ? AND sender_device_key_id = ?",
-            (bytes.fromhex(token_data["team_id"]), alice_sender_device_key_id),
-        ).fetchone()
-
     # The invitation gave Bob a copy of Core, and none of Alice's keys.
-    assert bulconn.execute(
-        "SELECT COUNT(*) FROM peer_sender_key WHERE sender_device_key_id = ?",
-        (alice_sender_device_key_id,),
-    ).fetchone()[0] == 0
-
-    bob_team_sender_key = bulconn.execute(
-        "SELECT sender_device_key_id, signing_private_key "
-        "FROM team_sender_key WHERE team_id = ?",
-        (bytes.fromhex(token_data["team_id"]),),
-    ).fetchone()
-    assert bob_team_sender_key is not None
-    assert bob_team_sender_key[0] == bob_sender_device_key_id
-    assert bob_team_sender_key[1] is not None
+    assert bulconn.execute("SELECT COUNT(*) FROM upload_key").fetchone()[0] == 0
 
     other_berths = buconn.execute(
         "SELECT tab.* FROM team_app_berth tab "
@@ -653,25 +629,6 @@ def _run_full_invitation_flow(playground_dir, minio_server_gen, *, link_invitee_
 
     bob_team_token = _open_session(http, "Bob", "ProjectX", mode="passthrough")
     assert isinstance(bob_team_token, str)
-
-    alice_user_db = root / "Participants" / alice_hex / "NoteToSelf" / "Sync" / "core.db"
-    auconn = sqlite3.connect(str(alice_user_db))
-    alice_local_db = device_local_db_path(root, alice_hex)
-    aulconn = sqlite3.connect(str(alice_local_db))
-    with pytest.raises(sqlite3.OperationalError):
-        auconn.execute(
-            "SELECT sender_device_key_id, signing_private_key "
-            "FROM peer_sender_key WHERE team_id = ? AND sender_device_key_id = ?",
-            (bytes.fromhex(token_data["team_id"]), bob_sender_device_key_id),
-        ).fetchone()
-    bob_peer_sender_key = aulconn.execute(
-        "SELECT sender_device_key_id, signing_private_key "
-        "FROM peer_sender_key WHERE team_id = ? AND sender_device_key_id = ?",
-        (bytes.fromhex(token_data["team_id"]), bob_sender_device_key_id),
-    ).fetchone()
-    assert bob_peer_sender_key is None
-    auconn.close()
-    aulconn.close()
 
     # --- Verify Bob's team dir has a git repo with correct commit ---
     bob_sync = root / "Participants" / bob_hex / "ProjectX" / "Sync"

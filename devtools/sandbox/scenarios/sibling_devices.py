@@ -11,7 +11,7 @@ import anyio
 from fastapi.testclient import TestClient
 import small_sea_hub.backend as SmallSea
 from small_sea_hub.server import app
-from small_sea_manager import provisioning
+from small_sea_manager import provisioning, upload_key_delivery
 from small_sea_manager.manager import (
     TeamManager, bootstrap_existing_identity, create_identity_join_request,
 )
@@ -136,14 +136,10 @@ def _reattach(root, alice_hex):
     http = TestClient(app)
     return TeamManager(root, alice_hex, _http_client=http)
 
-def _redistribute_b_sender_key(root_a, root_b, alice_hex):
-    """Hand device B's team sender key to device A."""
+def _hand_b_keys_to_a(root_a, root_b, alice_hex):
+    """Give device A the keys that open device B's uploads."""
     state_a = provisioning.derive_team_join_state(root_a, alice_hex, TEAM)
-    redistribution = provisioning.redistribute_sender_key(
-        root_b, alice_hex, TEAM, target_device_key_ids=[state_a["device_key_id"]]
-    )
-    assert redistribution["skipped_device_key_ids_hex"] == []
-    provisioning.receive_sender_key_distribution(
-        root_a, alice_hex, TEAM, redistribution["artifacts"][0]["distribution_payload"]
-    )
-    return redistribution
+    [delivery] = upload_key_delivery.prepare_deliveries(root_b, alice_hex, TEAM)
+    assert delivery.target_device_key_id == state_a["device_key_id"]
+    upload_key_delivery.receive_delivery(
+        root_a, alice_hex, TEAM, delivery.payload, expected_teammate_id=state_a["self_in_team"])

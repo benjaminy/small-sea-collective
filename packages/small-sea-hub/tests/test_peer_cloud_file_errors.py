@@ -35,7 +35,7 @@ class _RaisingBackend:
     [
         (SmallSea.SmallSeaNotFoundExn("no route"), "peer_storage_unknown"),
         (
-            UploadKeyUnavailableExn("no sender key"),
+            UploadKeyUnavailableExn("no upload key"),
             "upload_key_unavailable",
         ),
         (

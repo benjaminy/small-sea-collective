@@ -74,7 +74,7 @@ import boto3  # noqa: E402
 
 from cod_sync.store import LATEST_LINK_PATH  # noqa: E402
 from small_sea_client.client import SmallSeaSession  # noqa: E402
-from small_sea_manager import provisioning  # noqa: E402
+from small_sea_manager import provisioning, upload_key_delivery  # noqa: E402
 from small_sea_manager.manager import (  # noqa: E402
     TeamManager, bootstrap_existing_identity, create_identity_join_request)
 from ssc_files import files, sync  # noqa: E402
@@ -649,12 +649,14 @@ class Run:
         self.warm_up()
         manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(MANUAL))  # noqa: E731
         before, stored, head = manual(), self.storage.objects(NICHE), a.head()
+        labels = lambda: upload_key_delivery.current_key(b.root, b.alice, TEAM).label  # noqa: E731
+        old_label = labels()
         replace_upload_key(b.root, b.alice, TEAM)
         anyio.run(self.manager_b._tell_hub_team_changed, TEAM)
-        self.expect("B uploaded the unchanged folder again", self.until(lambda: b.said("Uploaded everything again")))
-        self.expect("The stored folder has a new upload", self.storage.objects(NICHE).keys() > stored.keys())
-        time.sleep(8)
-        self.expect("It did so once", sum("everything again" in line for line in b.lines) == 1)
+        self.expect("B has a new key", labels() != old_label)
+        time.sleep(15)
+        self.expect("B uploaded nothing again", not b.said("everything again")
+                    and self.storage.objects(NICHE) == stored)
         self.expect("Neither computer made a commit", head == a.head() == b.head())
         self.expect("The manual folder was left alone", manual() == before)
         b.edit("chard in the corner")

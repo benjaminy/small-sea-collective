@@ -354,7 +354,7 @@ def test_a_teammate_that_has_not_published_is_its_own_failure(env):
     [
         (StorePeerStorageUnknownError("no route"), PeerStorageUnknownError),
         (StorePublicationPendingError("upload_key_unavailable", "no key"), CorePublicationPendingError),
-        (StorePublicationPendingError("published_before_sender_key", "too old"), CorePublicationPendingError),
+        (StorePublicationPendingError("epoch_key_unavailable", "no key"), CorePublicationPendingError),
         (StorePublicationPendingError("device_ownership_unavailable", "no owner"), CorePublicationPendingError),
         (StorePublicationPendingError("device_ownership_ambiguous", "two owners"), CorePublicationPendingError),
         (StorePublicationPendingError("ownership_projection_absent", "no projection"), CorePublicationPendingError),

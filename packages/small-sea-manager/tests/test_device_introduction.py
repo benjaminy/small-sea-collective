@@ -1,149 +1,83 @@
-"""Micro tests: a distribution introduces a device its recipient has not yet learned of.
+"""Micro tests: a delivery introduces a computer that its recipient has not yet heard of.
 
-Alice trusts Bob's first device and goes offline. Bob links a laptop, and the
-laptop sends Alice its sender key. Alice has not read Bob's Core, so she does
-not know the laptop. The distribution carries the laptop's Constitution
-events, including the one Bob's first device signed to link it; Alice's
-Manager checks them as Core integration would, then requires her anchored
-authority view to name Bob, and only Bob, as the laptop's owner. See
-Documentation/device-introduction.md.
+Bob trusts Alice's phone and goes offline. Alice links a laptop, and the laptop
+leaves Bob its keys. Bob has not read Alice's Core since, so he does not know
+the laptop. The delivery carries the laptop's Constitution events, including
+the one that the phone signed to link it. Bob's Manager checks them as Core
+integration would, then requires his anchored view to name Alice, and only
+Alice, as the laptop's owner. See Documentation/device-introduction.md.
 """
 
 import pathlib
 import subprocess
 
 import pytest
-
 import small_sea_manager.provisioning as provisioning
+from test_upload_key_delivery import two_teammates
 
-from test_shared_bundle_distributions import (
-    _bob_links_a_laptop_and_both_distribute,
-    _peer_sender_keys,
-    _sender_teammate_id,
-)
+pytestmark = pytest.mark.usefixtures("note_to_self_passthrough")
 
 
-def _git(root, alice, *args):
-    sync = root / "Participants" / alice / "ProjectX" / "Sync"
+@pytest.fixture
+def scene(playground_dir):
+    phone, bob = two_teammates(pathlib.Path(playground_dir))
+    laptop = phone.link_laptop()
+    return phone, bob, laptop, laptop.prepare()[bob.id]
+
+
+def git(computer, *args):
     return subprocess.run(
-        ["git", "-C", str(sync), *args], capture_output=True, text=True, check=True
-    ).stdout.strip()
+        ["git", "-C", str(computer.sync), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def _alice_core_head(root, alice):
-    return _git(root, alice, "rev-parse", "HEAD")
+def knows(computer, other):
+    current = provisioning.get_current_recipient_device_keys_by_teammate(*computer.me)
+    return any(other.id == provisioning.key_id_from_public(key) for keys in current.values() for key in keys)
 
 
-def _current_device_ids(root, alice):
-    return {
-        provisioning.key_id_from_public(public_key).hex()
-        for public_keys in provisioning.get_current_recipient_device_keys_by_teammate(
-            root, alice, "ProjectX"
-        ).values()
-        for public_key in public_keys
-    }
+def refused_without_a_trace(bob, laptop, delivery, owner, **options):
+    head = git(bob, "rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="not a (computer|device) of the expected current teammate"):
+        bob.receive(delivery, owner, **options)
+    assert not bob.holds(laptop.key())
+    assert not knows(bob, laptop)
+    assert git(bob, "rev-parse", "HEAD") == head
+    assert git(bob, "status", "--porcelain", "core.db") == ""
 
 
-def _held_chains(root, alice):
-    return {row[2].hex() for row in _peer_sender_keys(root, alice)}
+def test_a_delivery_introduces_a_laptop_that_bob_has_not_heard_of(scene):
+    phone, bob, laptop, delivery = scene
+    refused_without_a_trace(bob, laptop, delivery, phone)  # the Hub doesn't accept introductions
+    refused_without_a_trace(bob, laptop, delivery, bob, accept_introduction=True)  # it isn't Bob's own
+
+    head = git(bob, "rev-parse", "HEAD")
+    assert bob.receive(delivery, phone, accept_introduction=True)
+    assert bob.holds(laptop.key()) and knows(bob, laptop)
+    assert git(bob, "rev-parse", "HEAD") != head
+    assert bob.receive(delivery, phone) is False  # Bob now knows the laptop
 
 
-def _introduce(root, alice, artifact, teammate):
-    return provisioning.receive_sender_key_distribution(
-        root, alice, "ProjectX", artifact["distribution_payload"],
-        expected_teammate_id=teammate, accept_introduction=True,
-    )
-
-
-def _scenario(root):
-    alice, _bob, first, laptop = _bob_links_a_laptop_and_both_distribute(root)
-    return alice, _sender_teammate_id(root, alice, first), laptop
-
-
-def _assert_nothing_stored(root, alice, laptop, head_before):
-    assert laptop["sender_device_key_id_hex"] not in _held_chains(root, alice)
-    assert laptop["sender_device_key_id_hex"] not in _current_device_ids(root, alice)
-    assert _alice_core_head(root, alice) == head_before
-    assert _git(root, alice, "status", "--porcelain", "core.db") == ""
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_a_distribution_introduces_a_laptop_alice_has_not_learned_of(playground_dir):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    laptop_id = laptop["sender_device_key_id_hex"]
-    assert laptop_id not in _current_device_ids(root, alice)
-    head_before = _alice_core_head(root, alice)
-
-    received = _introduce(root, alice, laptop, bob)
-
-    assert received["sender_device_key_id_hex"] == laptop_id
-    assert laptop_id in _current_device_ids(root, alice)
-    assert laptop_id in _held_chains(root, alice)
-    assert _alice_core_head(root, alice) != head_before
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_without_accept_introduction_an_unknown_laptop_is_refused(playground_dir):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    head_before = _alice_core_head(root, alice)
-
-    with pytest.raises(ValueError, match="not a device of the expected current teammate"):
-        provisioning.receive_sender_key_distribution(
-            root, alice, "ProjectX", laptop["distribution_payload"], expected_teammate_id=bob,
-        )
-
-    _assert_nothing_stored(root, alice, laptop, head_before)
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
 def test_an_introduction_does_not_undo_a_removal(playground_dir):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    provisioning.remove_teammate(root, alice, "ProjectX", bob)
-    head_before = _alice_core_head(root, alice)
-
-    with pytest.raises(ValueError, match="not a device of the expected current teammate"):
-        _introduce(root, alice, laptop, bob)
-
-    _assert_nothing_stored(root, alice, laptop, head_before)
-    statuses = {m["id"]: m["status"] for m in provisioning.list_teammates(root, alice, "ProjectX", include_removed=True)}
-    assert statuses[bob.hex()] == "removed"
+    alice, bob = two_teammates(pathlib.Path(playground_dir))
+    laptop = bob.link_laptop()
+    delivery = laptop.prepare()[alice.id]
+    provisioning.remove_teammate(*alice.me, bob.teammate.hex())
+    refused_without_a_trace(alice, laptop, delivery, bob, accept_introduction=True)
+    statuses = {m["id"]: m["status"] for m in provisioning.list_teammates(*alice.me, include_removed=True)}
+    assert statuses[bob.teammate.hex()] == "removed"
 
 
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_an_introduction_for_a_different_teammate_is_refused(playground_dir):
-    root = pathlib.Path(playground_dir)
-    alice, _bob, laptop = _scenario(root)
-    alice_teammate = provisioning._team_row(root, alice, "ProjectX")[1]
-    head_before = _alice_core_head(root, alice)
-
-    # The laptop is genuinely Bob's, but Alice is reading her own Core.
-    with pytest.raises(ValueError, match="not a device of the expected current teammate"):
-        _introduce(root, alice, laptop, alice_teammate)
-
-    _assert_nothing_stored(root, alice, laptop, head_before)
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_an_introduction_without_an_adopted_anchor_is_refused(playground_dir, monkeypatch):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    head_before = _alice_core_head(root, alice)
+def test_an_introduction_without_an_adopted_anchor_is_refused(scene, monkeypatch):
+    phone, bob, laptop, delivery = scene
+    key = laptop.key()
+    monkeypatch.setattr(laptop, "key", lambda: key)  # it can't choose one without an anchor either
     monkeypatch.setattr(provisioning, "get_authority_anchor", lambda *args: None)
-
-    with pytest.raises(ValueError, match="not a device of the expected current teammate"):
-        _introduce(root, alice, laptop, bob)
-
-    _assert_nothing_stored(root, alice, laptop, head_before)
+    refused_without_a_trace(bob, laptop, delivery, phone, accept_introduction=True)
 
 
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_a_retry_records_an_introduction_that_git_failed_to_commit(playground_dir, monkeypatch):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    head_before = _alice_core_head(root, alice)
+def test_a_retry_records_an_introduction_that_git_failed_to_commit(scene, monkeypatch):
+    phone, bob, laptop, delivery = scene
+    head = git(bob, "rev-parse", "HEAD")
     signed_repo = provisioning.core_signed_repo
 
     class FailingCommit:
@@ -159,55 +93,11 @@ def test_a_retry_records_an_introduction_that_git_failed_to_commit(playground_di
     with monkeypatch.context() as patch:
         patch.setattr(provisioning, "core_signed_repo", lambda *args: FailingCommit(signed_repo(*args)))
         with pytest.raises(RuntimeError, match="git failed"):
-            _introduce(root, alice, laptop, bob)
+            bob.receive(delivery, phone, accept_introduction=True)
     # The events are in core.db, so the laptop is now known, but Git lacks them.
-    assert _git(root, alice, "status", "--porcelain", "core.db") != ""
+    assert git(bob, "status", "--porcelain", "core.db") != ""
 
-    _introduce(root, alice, laptop, bob)
-
-    assert _alice_core_head(root, alice) != head_before
-    assert _git(root, alice, "status", "--porcelain", "core.db") == ""
-    assert laptop["sender_device_key_id_hex"] in _held_chains(root, alice)
-
-
-_MALFORMED = {
-    "message keys in a list": lambda c: {**c, "message_keys": []},
-    "a short message key": lambda c: {**c, "message_keys": {"0": "ab"}},
-    "a key at the distribution's own iteration": lambda c: {
-        **c, "message_keys": {str(c["distribution"]["iteration"]): "00" * 32}},
-    "a negative iteration": lambda c: {**c, "message_keys": {"-1": "00" * 32}},
-    "events that are not a list": lambda c: {**c, "constitution_events": "events"},
-    "a negative distribution iteration": lambda c: _distribution(c, iteration=-1),
-    "a distribution iteration too large to store": lambda c: _distribution(c, iteration=2**63),
-    "a fractional distribution iteration": lambda c: _distribution(c, iteration=1.5),
-    "a one-byte signing public key": lambda c: _distribution(c, signing_public_key="ab"),
-    "an empty chain key": lambda c: _distribution(c, chain_key=""),
-}
-
-
-def _distribution(contents, **fields):
-    return {**contents, "distribution": {**contents["distribution"], **fields}}
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-@pytest.mark.parametrize("change", _MALFORMED.values(), ids=_MALFORMED.keys())
-def test_a_signed_introduction_with_malformed_contents_is_refused_before_core_changes(
-        playground_dir, monkeypatch, change):
-    root = pathlib.Path(playground_dir)
-    alice, bob_hex, first, _laptop = _bob_links_a_laptop_and_both_distribute(root)
-    bob = _sender_teammate_id(root, alice, first)
-    _private, alice_public = provisioning.get_current_team_device_key(root, alice, "ProjectX")
-    # The laptop signs and encrypts contents changed before encryption.
-    real = provisioning._json_bytes
-    monkeypatch.setattr(provisioning, "_json_bytes", lambda obj: real(
-        change(obj) if isinstance(obj, dict) and "distribution" in obj else obj))
-    [laptop] = provisioning.redistribute_sender_key(
-        root / "bob-laptop", bob_hex, "ProjectX", [provisioning.key_id_from_public(alice_public)],
-    )["artifacts"]
-    monkeypatch.undo()
-    head_before = _alice_core_head(root, alice)
-
-    with pytest.raises(ValueError, match="^Distribution"):
-        _introduce(root, alice, laptop, bob)
-
-    _assert_nothing_stored(root, alice, laptop, head_before)
+    bob.receive(delivery, phone, accept_introduction=True)
+    assert git(bob, "rev-parse", "HEAD") != head
+    assert git(bob, "status", "--porcelain", "core.db") == ""
+    assert bob.holds(laptop.key())

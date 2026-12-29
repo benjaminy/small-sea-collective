@@ -282,7 +282,7 @@ def test_what_one_stolen_key_opens():
         newest = team.phone.newest_key()
         if name == "E":
             chain_id, chain_key, n, public = newest["chain"]
-            from cuttlefish import group
+            from Experiments.keys_for_kept_work import sender_keys as group
             finder.senders[("alice-phone", chain_id)] = group.process_sender_key_distribution(
                 group.SenderKeyDistributionMessage(
                     b"team", b"alice-phone", bytes.fromhex(chain_id), n,

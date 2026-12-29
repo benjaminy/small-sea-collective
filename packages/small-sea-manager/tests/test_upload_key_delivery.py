@@ -8,6 +8,7 @@ import contextlib
 import json
 import pathlib
 import sqlite3
+import subprocess
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -20,10 +21,20 @@ from small_sea_manager.manager import (
     CorePublicationPendingError, TeamManager, bootstrap_existing_identity, create_identity_join_request)
 from small_sea_note_to_self import upload_keys
 from test_admission_package import _steward_package
-from test_shared_bundle_distributions import _integrate_from
 
 TEAM = "ProjectX"
 pytestmark = pytest.mark.usefixtures("note_to_self_passthrough")
+
+
+def integrate_from(reader_root, reader_hex, source_sync):
+    """Fetch another computer's Core head and integrate it, as Core sync would."""
+    def git(sync, *args):
+        return subprocess.run(
+            ["git", "-C", str(sync), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    head = git(source_sync, "rev-parse", "HEAD")
+    git(provisioning._team_sync_dir(reader_root, reader_hex, TEAM), "fetch", "--no-tags", str(source_sync), head)
+    return provisioning.integrate_core_events(reader_root, reader_hex, TEAM, head)
 
 
 class Computer:
@@ -57,7 +68,7 @@ class Computer:
         return keys.receive_delivery(*self.me, payload, expected_teammate_id=sender.teammate, **options)
 
     def hear(self, other):
-        assert _integrate_from(self.root, self.participant, other.sync)["outcome"] != "refused"
+        assert integrate_from(self.root, self.participant, other.sync)["outcome"] != "refused"
 
     def link_laptop(self):
         # Its own folder: the shared setup keeps Alice's copy of the team in her first one.
@@ -83,7 +94,10 @@ class Computer:
 
 @pytest.fixture
 def team(playground_dir):
-    root = pathlib.Path(playground_dir)
+    return two_teammates(pathlib.Path(playground_dir))
+
+
+def two_teammates(root):
     alice, bob, _acceptance, package = _steward_package(root)
     assert provisioning.import_admission_package(root, bob, TEAM, package) is True
     alice, bob = Computer(root, alice), Computer(root, bob)
@@ -119,8 +133,7 @@ def test_a_delivery_is_made_again_only_when_something_changed(team):
     keys.mark_delivered(*alice.me, first)
     assert alice.prepare() == {}
 
-    provisioning._publish_local_device_prekey_bundle(*bob.me, refresh=True)
-    provisioning._record_uncommitted_core_database(*bob.me)
+    replace_prekey(bob)
     alice.hear(bob)
     again = alice.prepare()[bob.id]
     assert again.signed_prekey_id != first.signed_prekey_id and again.contents_id == first.contents_id
@@ -276,16 +289,66 @@ def test_only_a_missing_key_or_owner_starts_a_search(team):
     assert collect(bob, phone.teammate, left, phone.id, phone.key(), "device_ownership_ambiguous") == (False, [])
 
 
-def test_a_delivery_introduces_a_laptop_that_bob_has_not_heard_of(team):
+@pytest.mark.parametrize("phone_first", [True, False], ids=["phone-first", "laptop-first"])
+def test_two_computers_can_both_use_one_published_prekey(team, phone_first):
     phone, bob = team
     laptop = phone.link_laptop()
-    delivery = laptop.prepare()[bob.id]
-    refuses(bob, delivery, laptop, "not a computer of the expected")
-    assert not bob.holds(laptop.key())
-    refuses(bob, delivery, bob, "not a device of the expected", accept_introduction=True)
-    assert bob.receive(delivery, laptop, accept_introduction=True)
-    assert bob.holds(laptop.key())
-    assert bob.receive(delivery, laptop) is False  # Bob now knows the laptop
+    from_phone, from_laptop = phone.prepare()[bob.id], laptop.prepare()[bob.id]
+    assert from_phone.signed_prekey_id == from_laptop.signed_prekey_id
+    bob.hear(phone)
+    for delivery in (from_phone, from_laptop) if phone_first else (from_laptop, from_phone):
+        assert bob.receive(delivery, phone)
+
+
+def replace_prekey(computer):
+    provisioning._publish_local_device_prekey_bundle(*computer.me, refresh=True)
+    provisioning._record_uncommitted_core_database(*computer.me)
+
+
+def retired_prekeys(computer, *, expire=False):
+    with computer.db() as conn, conn:
+        if expire:
+            conn.execute("UPDATE redistribution_retired_signed_prekey SET retired_at = '2000-01-01T00:00:00+00:00'")
+        return conn.execute("SELECT COUNT(*) FROM redistribution_retired_signed_prekey").fetchone()[0]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_a_delivery_to_a_replaced_prekey_opens_until_the_grace_period_ends(team, expired):
+    alice, bob = team
+    delivery = alice.prepare()[bob.id]
+    replace_prekey(bob)
+    assert retired_prekeys(bob, expire=expired) == 1
+    if expired:
+        refuses(bob, delivery, alice, "prekey that this computer no longer holds")
+        assert not bob.holds(alice.key())
+    else:
+        assert bob.receive(delivery, alice)
+    assert retired_prekeys(bob) == (0 if expired else 1)
+
+
+def test_preparing_deliveries_deletes_expired_prekeys(team):
+    _alice, bob = team
+    replace_prekey(bob)
+    retired_prekeys(bob, expire=True)
+    bob.prepare()
+    assert retired_prekeys(bob) == 0
+
+
+def test_a_computer_without_a_published_prekey_waits_for_a_later_delivery(team):
+    phone, _bob = team
+    laptop = phone.link_laptop()
+    phone.key()
+    with phone.db() as conn, conn:
+        upload_keys.start_new_key(conn, phone.team_id, [])
+    with closing(sqlite3.connect(phone.sync / "core.db")) as conn, conn:
+        columns = "device_key_id, prekey_bundle_json, published_at"
+        bundle = conn.execute(
+            f"SELECT {columns} FROM device_prekey_bundle WHERE device_key_id = ?", (laptop.id,)).fetchone()
+        conn.execute("DELETE FROM device_prekey_bundle WHERE device_key_id = ?", (laptop.id,))
+    assert laptop.id not in phone.prepare()
+    with closing(sqlite3.connect(phone.sync / "core.db")) as conn, conn:
+        conn.execute(f"INSERT INTO device_prekey_bundle ({columns}) VALUES (?, ?, ?)", bundle)
+    assert laptop.id in phone.prepare()
 
 
 def test_a_removed_person_gets_nothing_more_and_is_not_believed(team):

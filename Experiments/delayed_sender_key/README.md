@@ -1,5 +1,8 @@
 # Delayed sender-key distributions
 
+**The code is gone; run it at `32ed4d6`.**
+That is the last commit with Sender Keys, which this experiment was about.
+
 The micro tests now require both chains to survive either delivery order.
 Receiver storage identifies each chain separately; receiving another distribution no longer replaces a different chain.
 The original observations below describe the failure before this fix.

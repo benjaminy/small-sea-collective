@@ -23,6 +23,7 @@ from small_sea_client import client as hub_client
 from small_sea_hub.adapters.s3 import SmallSeaS3Adapter
 from small_sea_hub.server import app
 from small_sea_manager.manager import TeamManager, _CORE_APP
+from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 from test_support import (
     accept_and_export,
     acceptance_record_from_courier,
@@ -589,10 +590,9 @@ def test_hub_push_pull_refreshes_checkout(playground_dir, minio_server_gen, monk
     assert (bob_checkout / "notes.txt").read_text() == "v2\n"
 
 
-def _replace_sender_key_and_edit(env, monkeypatch, *, bob_collects_first_key):
-    """Alice replaces her sender key twice, as when she removes two people, and publishes after each.
+def _replace_key_and_edit(env, monkeypatch):
+    """Alice replaces her upload key twice, as when she removes two people, and publishes after each.
 
-    Bob always collects the second key.
     Returns the arguments that make Bob fetch her "docs" niche.
     """
     root, http, alice_hex, bob_hex = env["root"], env["http"], env["alice_hex"], env["bob_hex"]
@@ -607,10 +607,9 @@ def _replace_sender_key_and_edit(env, monkeypatch, *, bob_collects_first_key):
     files.create_niche(alice_files_root, alice_hex, context, "docs", signer=signer)
     files.add_checkout(alice_files_root, alice_hex, context, "docs", str(checkout))
 
-    for text, bob_collects in (("v1\n", bob_collects_first_key), ("v2\n", True)):
+    for text in ("v1\n", "v2\n"):
         replace_upload_key(root, alice_hex, "ProjectX")
-        if bob_collects:
-            hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
+        hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
         (checkout / "notes.txt").write_text(text)
         files.publish(alice_files_root, alice_hex, context, "docs", str(checkout), message=text, signer=signer)
         anyio.run(functools.partial(sync.push_via_hub, alice_files_root, alice_hex, "ProjectX", "docs", _http_client=http))
@@ -620,13 +619,11 @@ def _replace_sender_key_and_edit(env, monkeypatch, *, bob_collects_first_key):
     return bob_files_root, bob_hex, "ProjectX", "docs", env["alice_teammate_id_hex"]
 
 
-@pytest.mark.parametrize("bob_collects_first_key", [True, False])
-def test_files_stay_readable_after_the_sender_key_is_replaced(
-    bob_collects_first_key, playground_dir, minio_server_gen, monkeypatch
+def test_files_stay_readable_after_the_upload_key_is_replaced(
+    playground_dir, minio_server_gen, monkeypatch
 ):
-    """Bob can fetch Alice's latest files even if he never got the key she replaced."""
     env = _setup_two_teammate_team(playground_dir, minio_server_gen)
-    fetch = _replace_sender_key_and_edit(env, monkeypatch, bob_collects_first_key=bob_collects_first_key)
+    fetch = _replace_key_and_edit(env, monkeypatch)
     anyio.run(functools.partial(sync.fetch_via_hub, *fetch, _http_client=env["http"]))
     bob_context = sync.resolve_team_context(*fetch[:3])
     bob_checkout = env["root"] / "bob-checkout"
@@ -635,7 +632,7 @@ def test_files_stay_readable_after_the_sender_key_is_replaced(
     assert (bob_checkout / "notes.txt").read_text() == "v2\n"
 
 
-def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
+def test_a_push_uploads_unchanged_niches_again_after_someone_joins(
     playground_dir, minio_server_gen, monkeypatch
 ):
     """Pushing one niche makes Alice's others readable again, except one with changes she hasn't pushed."""
@@ -667,6 +664,9 @@ def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
 
     replace_upload_key(root, alice_hex, "ProjectX")
     hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
+    # A new computer changes who reads Alice's work, which is what Files goes by.
+    Provisioning.issue_device_link_for_teammate(
+        root, alice_hex, "ProjectX", generate_key_pair(ProtectionLevel.DAILY)[0].public_key)
     edit("drafts", "not ready")
     # Files already selected both photos and plans when the next edit arrives.
     original_push = files.push_niche

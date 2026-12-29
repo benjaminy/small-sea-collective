@@ -153,7 +153,7 @@ def teammate_writes_as_alice(team):
     carol, path = team.carol, "Alice/plans/head"
     old = json.loads(team.store.now[path])
     if isinstance(carol, Snapshot):
-        from cuttlefish import group
+        from Experiments.keys_for_kept_work import sender_keys as group
         from dataclasses import replace
         record = carol.senders["alice-phone", old["chain"]]
         forged = replace(record, signing_private_key=carol.signing.private_bytes_raw())

@@ -235,10 +235,7 @@ def hand_over_upload_key(from_root, from_hex, to_root, to_hex, team_name):
 
 
 def replace_upload_key(root, participant_hex, team_name):
-    """Make a device encrypt with a new key, and tell apps that its readers may have changed.
-
-    The readers marker still follows the old sender key, until both are deleted.
-    """
+    """Make a device encrypt with a new key from now on, as a removal would."""
     import sqlite3
 
     from small_sea_manager import provisioning, upload_key_delivery
@@ -248,7 +245,6 @@ def replace_upload_key(root, participant_hex, team_name):
     team_id, _teammate = provisioning._team_row(root, participant_hex, team_name)
     with contextlib.closing(sqlite3.connect(provisioning.device_local_db_path(root, participant_hex))) as conn, conn:
         upload_keys.start_new_key(conn, team_id, removals)
-    provisioning.rotate_team_sender_key(root, participant_hex, team_name)
 
 
 def accept_and_export(manager, token_b64: str) -> str:

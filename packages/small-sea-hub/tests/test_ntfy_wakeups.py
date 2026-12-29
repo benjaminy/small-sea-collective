@@ -264,7 +264,7 @@ def test_one_berth_on_two_servers_has_separate_listeners_and_pending_pushes(team
 
 
 def test_a_session_on_any_berth_also_listens_for_pushes_to_core(team_session, monkeypatch):
-    """Teammates deliver sender keys to Core, and no poll would find them."""
+    """Teammates deliver upload keys to Core, and no poll would find them."""
     backend, alice, session_hex = team_session
     Provisioning.add_notification_service(backend.root_dir, alice, "ntfy", "http://ntfy.test")
     ss_session = backend._lookup_session(session_hex)

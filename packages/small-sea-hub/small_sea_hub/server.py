@@ -553,7 +553,7 @@ async def _watcher_pass(app: FastAPI):
 
             # The inbox scan stays pending until it finishes, separately from
             # the etag, so a failed read is retried without notifying again.
-            # It runs before the pulse so a woken app finds the sender key.
+            # It runs before the pulse so a woken app finds the upload keys.
             if changed and berth_id_hex:
                 state["inbox_pending"] = True
             if state.get("inbox_pending"):
@@ -604,7 +604,7 @@ async def _run_watcher_pass(app: FastAPI):
         if app.state.watcher_passes_started == started_before:
             app.state.watcher_passes_started += 1
             await _watcher_pass(app)
-    # A pass can deliver sender keys, which announces a push to Core.
+    # A pass can deliver upload keys, which announces a push to Core.
     _retry_announcements(app)
 
 
@@ -928,7 +928,7 @@ def _register_session_peers(session_hex: str):
         # than waiting for the first watcher round.
         _refresh_session_peers(app, session_hex)
         # Start ntfy listeners for this berth, and for Core, where teammates
-        # deliver sender keys, unless they are already running.
+        # deliver upload keys, unless they are already running.
         _maybe_start_ntfy_listener(app, ss_session, berth_id_hex)
         core_view = app.state.backend._core_berth_view(ss_session)
         _maybe_start_ntfy_listener(app, core_view, core_view.berth_id.hex())

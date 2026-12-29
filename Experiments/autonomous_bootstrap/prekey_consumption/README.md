@@ -1,5 +1,8 @@
 # Prekey consumption observations
 
+**Only the first Cuttlefish test remains here; run the rest at `32ed4d6`,** the last commit with Sender Keys.
+[Today's micro tests](../../../packages/small-sea-manager/tests/test_upload_key_delivery.py) check that two deliveries built from one prekey both open.
+
 **Superseded on December 1:** sender-key distributions no longer use one-time prekeys (see `Documentation/prekey-collision.md`).
 The Manager-based tests now check the replacement: two distributions built from one unchanged bundle are both received, interruption and invalid content leave the receiver's chains unchanged, and two concurrent receivers both succeed while installing the chain once.
 The Cuttlefish test still shows that `x3dh_send` picks the same first one-time prekey for two senders; the Manager no longer offers it one.
@@ -42,7 +45,7 @@ No alternative is implemented by these observation tests.
 ## Focused validation after the fix
 
 ```sh
-GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 .venv/bin/python -m pytest packages/small-sea-manager/tests/test_sender_key_rotation.py Experiments/autonomous_bootstrap/prekey_binding/test_prekey_observations.py Experiments/autonomous_bootstrap/prekey_consumption/test_consumption.py -q
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 .venv/bin/python -m pytest packages/small-sea-manager/tests/test_teammate_removal_and_prekeys.py Experiments/autonomous_bootstrap/prekey_binding/test_prekey_observations.py Experiments/autonomous_bootstrap/prekey_consumption/test_consumption.py -q
 ```
 
 Result: 30 passed in 11.57 seconds.

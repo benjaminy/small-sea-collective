@@ -263,7 +263,7 @@ def make_team(alice, bob):
 
 
 def take_push(person, teammate, first=False):
-    """Fetch and merge, waiting for the teammate's sender key if it is still on its way."""
+    """Fetch and merge, waiting for the teammate's key if it is still on its way."""
     args = person.files_root, person.id, TEAM, NICHE, teammate
     started = time.monotonic()
     while True:

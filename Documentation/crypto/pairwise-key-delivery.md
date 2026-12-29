@@ -172,7 +172,7 @@ Compare the first readable object with the point where Alice's Manager authorize
 
 | Claim | Evidence |
 | --- | --- |
-| Two senders can use one bundle, in either order, and a replay installs nothing | Micro tests in `packages/small-sea-manager/tests/test_shared_bundle_distributions.py` |
+| Two senders can use one bundle, in either order, and a replay installs nothing | Micro tests in `packages/small-sea-manager/tests/test_upload_key_delivery.py` |
 | The recipient's identity key and signed prekey reopen a delivery made without a one-time prekey | Probe against Cuttlefish, December 19 |
 | The ratchet alone accepts a changed `previous_chain_length` | Same probe |
 | Neither path sends a ratchet reply | Read in the code |

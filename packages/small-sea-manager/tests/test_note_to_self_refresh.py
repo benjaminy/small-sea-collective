@@ -479,8 +479,8 @@ def test_refresh_does_not_sync_device_local_state(playground_dir, minio_server_g
             ).fetchall()
         }
     local_only_tables = {
-        "team_sender_key",
-        "peer_sender_key",
+        "upload_key",
+        "upload_key_in_use",
         "team_device_key_secret",
         "note_to_self_sync_state",
     }

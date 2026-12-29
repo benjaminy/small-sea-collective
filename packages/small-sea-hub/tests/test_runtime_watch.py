@@ -470,7 +470,7 @@ def test_a_held_peer_signal_read_does_not_stall_other_requests(playground_dir, m
 
 
 def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_dir, monkeypatch):
-    """A watched app session must not choose where sender-key distributions live.
+    """A watched app session must not choose where key deliveries live.
 
     Alice's Core and OtherApp berths have separate stores, and only the
     OtherApp session is watched. The distribution still lands in Core, where
@@ -607,7 +607,7 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_teammates_core_changes(play
         "OtherApp", playground_dir, monkeypatch, []
     )
 
-    core_writes[0] += 1  # Alice delivers a sender key; OtherApp is unchanged.
+    core_writes[0] += 1  # Alice delivers an upload key; OtherApp is unchanged.
     anyio.run(Server._watcher_pass, app)
 
     assert inbox_checks == [(session_hex, alice_teammate_hex)]
@@ -754,7 +754,7 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_sibling_device_delivers_to_
     anyio.run(Server._watcher_pass, app)
     assert inbox_checks == []
 
-    core_writes[0] += 1  # Alice's other device delivers a sender key.
+    core_writes[0] += 1  # Alice's other device delivers an upload key.
     anyio.run(Server._watcher_pass, app)
 
     assert inbox_checks == [(session_hex, alice_teammate_hex, True)]

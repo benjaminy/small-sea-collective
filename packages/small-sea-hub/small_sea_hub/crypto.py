@@ -1,21 +1,11 @@
 import json
 import os
-from dataclasses import replace
 
-from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cuttlefish import envelope, uploads
-from cuttlefish.group import (_advance_chain_key, _derive_message_key, ContextMismatch,
-                              GroupMessage, InvalidIteration, MessageKeyUnavailable,
-                              SenderHeaderMismatch, group_decrypt, group_encrypt)
-from small_sea_note_to_self.db import device_local_db_path
 from small_sea_note_to_self.epoch_keys import (EPOCH_KEY_ID_BYTES, load_current_epoch_key,
                                                load_epoch_key)
-from small_sea_note_to_self.sender_keys import (
-    load_team_sender_key,
-    save_team_sender_key,
-    update_peer_sender_key,
-)
 from wrasse_trust.keys import key_id_from_public
 
 
@@ -46,22 +36,6 @@ class PublicationPendingExn(PublicationExn):
     key_label: bytes | None = None
 
 
-class SenderKeyUnavailableExn(PublicationPendingExn):
-    """The device holds no sender key for the peer device that wrote a payload.
-
-    Sender-key delivery is a separate exchange that may simply not have
-    arrived yet. The device and chain come from the payload's unauthenticated
-    sender header: a hint for finding the distribution, nothing more.
-    """
-
-    error_code = "sender_key_unavailable"
-
-    def __init__(self, detail, *, sender_device_key_id: bytes, sender_chain_id: bytes):
-        super().__init__(detail)
-        self.sender_device_key_id = sender_device_key_id
-        self.sender_chain_id = sender_chain_id
-
-
 class UploadKeyUnavailableExn(PublicationPendingExn):
     """This device doesn't hold the key that an upload names.
 
@@ -70,17 +44,6 @@ class UploadKeyUnavailableExn(PublicationPendingExn):
     """
 
     error_code = "upload_key_unavailable"
-
-
-class PublishedBeforeSenderKeyExn(PublicationPendingExn):
-    """The peer published this before the point where this device's sender key starts.
-
-    Reported only for bytes the expected publisher signed. Waiting does not
-    help by itself: this device needs the older key, or another copy of the
-    contents from someone who could read them.
-    """
-
-    error_code = "published_before_sender_key"
 
 
 class EpochKeyUnavailableExn(PublicationPendingExn):
@@ -180,72 +143,6 @@ def publication_context(team_id: bytes, berth_id: bytes, path: str) -> bytes:
     ).encode("utf-8")
 
 
-def deserialize_group_message(payload: bytes) -> GroupMessage:
-    """Parse an envelope, rejecting anything that is not this bound format.
-
-    An unbound older envelope is refused rather than read on a weaker
-    contract; there is no automatic fallback to reinstate the gap this format
-    closes.
-    """
-    try:
-        return envelope.deserialize_group_message(payload)
-    except Exception as exn:
-        raise PublicationNotAuthenticExn(
-            "unreadable_envelope", f"Not a readable publication envelope: {exn}"
-        ) from exn
-
-
-def _message_key_for(message: GroupMessage, sender_key) -> bytes:
-    """Re-derive the key this message used, from the pre-read record.
-
-    Pure in `sender_key`, so callers can run it only after authentication has
-    succeeded and still retain a readable key for a later read.
-    """
-    target_iteration = message.iteration
-
-    if target_iteration < sender_key.iteration:
-        message_key = sender_key.skipped_message_keys.get(target_iteration)
-        if message_key is None:
-            raise ValueError(
-                f"No skipped key for iteration {target_iteration} "
-                f"(current iteration: {sender_key.iteration})"
-            )
-        return message_key
-
-    if target_iteration == sender_key.iteration:
-        return _derive_message_key(sender_key.chain_key)
-
-    chain_key = sender_key.chain_key
-    for _ in range(sender_key.iteration, target_iteration):
-        chain_key = _advance_chain_key(chain_key)
-    return _derive_message_key(chain_key)
-
-
-def prepare_encrypted_upload(
-    ss_session, plaintext: bytes, context: bytes
-) -> tuple[object, bytes]:
-    user_db_path = device_local_db_path(
-        ss_session.participant_path.parent.parent, ss_session.participant_id.hex()
-    )
-    sender_key = load_team_sender_key(user_db_path, ss_session.team_id)
-    if sender_key is None:
-        raise ValueError(f"No team sender key for {ss_session.team_name!r}")
-    next_sender_key, message = group_encrypt(
-        ss_session.team_id, sender_key, plaintext, context
-    )
-    replayable_keys = dict(next_sender_key.skipped_message_keys)
-    replayable_keys[message.iteration] = _derive_message_key(sender_key.chain_key)
-    next_sender_key = replace(next_sender_key, skipped_message_keys=replayable_keys)
-    return next_sender_key, envelope.serialize_group_message(message)
-
-
-def commit_encrypted_upload(ss_session, next_sender_key) -> None:
-    user_db_path = device_local_db_path(
-        ss_session.participant_path.parent.parent, ss_session.participant_id.hex()
-    )
-    save_team_sender_key(user_db_path, ss_session.team_id, next_sender_key)
-
-
 EPOCH_ENVELOPE_FORMAT = "small-sea/epoch-publication/2"
 EPOCH_NONCE_BYTES = 12
 
@@ -311,18 +208,13 @@ def decrypt_epoch_payload(local_db_path, payload: bytes, *, expected_context: by
 def _require_expected_publisher(
     sender_device_key_id: bytes,
     expected_publisher: bytes,
-    device_ownership: dict[bytes, set[bytes]] | None,
+    device_ownership: dict[bytes, set[bytes]],
 ) -> None:
     """Check Core's accepted ownership of the signing device against the read.
 
     `device_ownership` maps a team device key id to the set of teammates Core
-    associates with it; `None` means this session has no projection at all. The
-    values are sets so an ambiguity cannot vanish while the mapping is built.
+    associates with it. The values are sets so an ambiguity cannot vanish while the mapping is built.
     """
-    if device_ownership is None:
-        raise OwnershipProjectionAbsentExn(
-            "No accepted device-ownership projection for this session"
-        )
     owners = device_ownership.get(sender_device_key_id) or set()
     if not owners:
         raise DeviceOwnershipUnavailableExn(
@@ -338,77 +230,6 @@ def _require_expected_publisher(
             f"Device key {sender_device_key_id.hex()} belongs to another teammate, "
             f"not {expected_publisher.hex()}"
         )
-
-
-def decrypt_group_payload(
-    ss_session,
-    payload: bytes,
-    *,
-    expected_context: bytes,
-    expected_publisher: bytes,
-    device_ownership: dict[bytes, set[bytes]] | None,
-) -> bytes:
-    """Accept one published object, or refuse it without side effects.
-
-    Plaintext is returned and receiver state is committed only after the
-    signature, the sender header, the object context, and Core's accepted
-    ownership of the signing device all agree with what this read expects. A
-    key that happens to decrypt does not choose the expected publisher.
-    """
-    user_db_path = device_local_db_path(
-        ss_session.participant_path.parent.parent, ss_session.participant_id.hex()
-    )
-    message = deserialize_group_message(payload)
-
-    def read(sender_key):
-        if sender_key is None:
-            raise SenderKeyUnavailableExn(
-                f"Missing sender key for device key {message.sender_device_key_id.hex()} "
-                f"and chain {message.sender_chain_id.hex()}",
-                sender_device_key_id=message.sender_device_key_id,
-                sender_chain_id=message.sender_chain_id,
-            )
-        try:
-            next_sender_key, plaintext = group_decrypt(message, sender_key, expected_context)
-        except InvalidIteration as exn:
-            raise PublicationNotAuthenticExn("invalid_iteration", str(exn)) from exn
-        except InvalidSignature as exn:
-            raise PublicationNotAuthenticExn(
-                "invalid_signature", "Publication signature does not verify"
-            ) from exn
-        except SenderHeaderMismatch as exn:
-            raise PublicationNotAuthenticExn("header_mismatch", str(exn)) from exn
-        except ContextMismatch as exn:
-            raise PublicationNotAuthenticExn("context_mismatch", str(exn)) from exn
-        except MessageKeyUnavailable as exn:
-            # Name the wrong publisher first: old work from someone else is not
-            # history this reader should go looking for.
-            _require_expected_publisher(
-                message.sender_device_key_id, expected_publisher, device_ownership
-            )
-            raise PublishedBeforeSenderKeyExn(str(exn)) from exn
-        except InvalidTag as exn:
-            raise PublicationNotAuthenticExn(
-                "ciphertext_invalid", "Publication ciphertext failed authenticated decryption"
-            ) from exn
-        # Ownership comes after authentication, so a pending ownership outcome only
-        # ever describes bytes that are otherwise valid. group_decrypt has confirmed
-        # the header names this record's device; nothing is committed yet.
-        _require_expected_publisher(
-            message.sender_device_key_id, expected_publisher, device_ownership
-        )
-        replay_message_key = _message_key_for(message, sender_key)
-        replayable_keys = dict(next_sender_key.skipped_message_keys)
-        replayable_keys[message.iteration] = replay_message_key
-        next_sender_key = replace(next_sender_key, skipped_message_keys=replayable_keys)
-        return next_sender_key, plaintext
-
-    # The read loads, advances and saves the receiver chain in one transaction,
-    # so it can't overwrite keys recovered or another read made meanwhile.
-    return update_peer_sender_key(
-        user_db_path, ss_session.team_id, message.sender_device_key_id,
-        message.sender_chain_id, read,
-    )
 
 
 def open_upload(

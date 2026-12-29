@@ -1,4 +1,5 @@
-# Cuttlefish — Sender Keys group messaging
+# Sender Keys group messaging, which the project used until December 29, 2026.
+# It is kept here because the model compares other designs with it.
 #
 # Sender Keys allow efficient group messaging: each member publishes a sender
 # chain; a group message is encrypted once by the sender and is decryptable

@@ -6,7 +6,7 @@ from pathlib import Path
 SHARED_DB_FILENAME = "core.db"
 LOCAL_DB_FILENAME = "device_local.db"
 SHARED_SCHEMA_VERSION = 61
-LOCAL_SCHEMA_VERSION = 26
+LOCAL_SCHEMA_VERSION = 27
 
 
 class FutureNoteToSelfDatabaseVersionError(Exception):
@@ -102,22 +102,19 @@ def initialize_device_local_db(local_db_path: str | Path) -> None:
 
 
 def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> None:
-    """Preserve local keys and credentials while upgrading the device's tables."""
-    if current_version not in (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25):
+    """Preserve local keys and credentials while upgrading the device's tables.
+
+    Before version 27, uploads were encrypted with Sender Keys. Their tables stay
+    where they are, though nothing reads them: they hold the only keys to
+    whatever was uploaded then.
+    """
+    if current_version not in (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26):
         raise NotImplementedError(
             "Pre-alpha NoteToSelf device-local DB migrations are not supported "
             f"from schema {current_version} to {LOCAL_SCHEMA_VERSION}. "
             "Preserve the workspace and its secrets before choosing how to upgrade."
         )
     conn.execute("BEGIN")
-    if current_version == 13:
-        conn.execute("ALTER TABLE peer_sender_key RENAME TO peer_sender_key_v13")
-        schema = (_sql_dir() / "device_local_schema.sql").read_text()
-        start = schema.index("CREATE TABLE IF NOT EXISTS peer_sender_key (")
-        end = schema.index(";", start) + 1
-        conn.execute(schema[start:end])
-        conn.execute("INSERT INTO peer_sender_key SELECT * FROM peer_sender_key_v13")
-        conn.execute("DROP TABLE peer_sender_key_v13")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS team_spine_origin (team_id BLOB PRIMARY KEY, origin TEXT NOT NULL)"
     )
@@ -132,31 +129,13 @@ def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> 
         conn.execute("DROP TABLE IF EXISTS pending_identity_bootstrap")
     start = schema.index("CREATE TABLE IF NOT EXISTS pending_identity_bootstrap (")
     conn.execute(schema[start:schema.index(";", start) + 1])
-    # Distributions no longer use one-time prekeys; unused ones protect nothing.
+    # Deliveries no longer use one-time prekeys; unused ones protect nothing.
     conn.execute("DROP TABLE IF EXISTS redistribution_one_time_prekey")
     start = schema.index("CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (")
     conn.execute(schema[start:schema.index(";", start) + 1])
-    if current_version < 21:
-        # Delivery records now name the target's signed prekey. Losing the old
-        # ones means each current sender key is sent once more, starting at the
-        # chain's current iteration.
-        conn.execute("DROP TABLE IF EXISTS redistribution_delivery")
-        start = schema.index("CREATE TABLE IF NOT EXISTS redistribution_delivery (")
-        conn.execute(schema[start:schema.index(";", start) + 1])
-    start = schema.index("CREATE TABLE IF NOT EXISTS redistribution_start (")
-    conn.execute(schema[start:schema.index(";", start) + 1])
-    if current_version == 22:
-        # Schema 22 kept the start in the delivery record.
-        conn.execute(
-            "INSERT INTO redistribution_start SELECT team_id, sender_device_key_id, "
-            "sender_chain_id, target_device_key_id, first_iteration "
-            "FROM redistribution_delivery WHERE first_iteration IS NOT NULL"
-        )
-        conn.execute("ALTER TABLE redistribution_delivery DROP COLUMN first_iteration")
     if current_version < 24:
         # Earlier links don't say what their bundles brought.
         conn.execute("ALTER TABLE pending_linked_team_bootstrap ADD COLUMN core_head TEXT")
-        conn.execute("ALTER TABLE pending_linked_team_bootstrap ADD COLUMN sender_chain_id BLOB")
     for table in ("upload_key", "upload_key_in_use", "upload_key_delivery", "upload_key_receipt"):
         start = schema.index(f"CREATE TABLE IF NOT EXISTS {table} (")
         conn.execute(schema[start:schema.index(";", start) + 1])

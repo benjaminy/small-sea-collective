@@ -108,3 +108,9 @@ def test_a_malformed_field_is_a_refusal_not_a_pending_read(tmp_path, key, field,
     with pytest.raises(PublicationNotAuthenticExn) as refused:
         decrypt_epoch_payload(a, pack(EPOCH_ENVELOPE_FORMAT, header, ciphertext), expected_context=context)
     assert refused.value.reason == "unreadable_envelope"
+
+
+def test_logical_paths_that_differ_at_all_are_different_objects():
+    # The last two look the same, but spell the accent differently.
+    paths = ["percent%2Fname", "percent/name", "plus+name", "plus name", "caf\u00e9", "cafe\u0301"]
+    assert len({publication_context(TEAM, BERTH, path) for path in paths}) == len(paths)

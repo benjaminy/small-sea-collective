@@ -1,7 +1,7 @@
 # Two senders, one published bundle
 
 **Status (December 1):** option 6 is implemented, with a 30-day grace period for retired signed prekeys.
-`packages/small-sea-manager/tests/test_shared_bundle_distributions.py` covers the case below, replay, and the grace period.
+`packages/small-sea-manager/tests/test_upload_key_delivery.py` covers the case below, replay, and the grace period.
 Still open: a periodic rotation schedule (today a device rotates only when it removes a teammate), and whether receipts can ever be pruned.
 A review found three gaps, now settled:
 the receiver checks effective removals, because the retained prekey could otherwise install a chain from a teammate removed after sending;

@@ -35,31 +35,6 @@ CREATE TABLE IF NOT EXISTS team_device_key_secret (
     PRIMARY KEY (team_id, device_id)
 );
 
-CREATE TABLE IF NOT EXISTS team_sender_key (
-    team_id BLOB PRIMARY KEY,
-    group_id BLOB NOT NULL,
-    sender_device_key_id BLOB NOT NULL,
-    chain_id BLOB NOT NULL,
-    chain_key BLOB NOT NULL,
-    iteration INTEGER NOT NULL,
-    signing_public_key BLOB NOT NULL,
-    signing_private_key BLOB,
-    skipped_message_keys TEXT NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS peer_sender_key (
-    team_id BLOB NOT NULL,
-    group_id BLOB NOT NULL,
-    sender_device_key_id BLOB NOT NULL,
-    chain_id BLOB NOT NULL,
-    chain_key BLOB NOT NULL,
-    iteration INTEGER NOT NULL,
-    signing_public_key BLOB NOT NULL,
-    signing_private_key BLOB,
-    skipped_message_keys TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (team_id, sender_device_key_id, chain_id)
-);
-
 -- Keys that open uploads, ours and our teammates'. See upload_keys.py.
 CREATE TABLE IF NOT EXISTS upload_key (
     team_id BLOB NOT NULL,
@@ -125,8 +100,7 @@ CREATE TABLE IF NOT EXISTS pending_linked_team_bootstrap (
     bootstrap_bundle TEXT,
     created_at TEXT NOT NULL,
     -- What the bundle brings to the new device, so that needn't be sent again.
-    core_head TEXT,
-    sender_chain_id BLOB
+    core_head TEXT
 );
 
 CREATE TABLE IF NOT EXISTS redistribution_prekey_state (
@@ -144,7 +118,7 @@ CREATE TABLE IF NOT EXISTS redistribution_prekey_state (
 );
 
 -- Signed prekeys replaced by a rotation, kept for a grace period so
--- distributions built from the older bundle still decrypt.
+-- deliveries built from the older bundle still decrypt.
 CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (
     team_id BLOB NOT NULL,
     signed_prekey_id BLOB NOT NULL,
@@ -152,48 +126,6 @@ CREATE TABLE IF NOT EXISTS redistribution_retired_signed_prekey (
     signed_prekey_private_key BLOB NOT NULL,
     retired_at TEXT NOT NULL,
     PRIMARY KEY (team_id, signed_prekey_id)
-);
-
--- A delivery counts as done only while the target still publishes the signed
--- prekey it was made for; after the target rotates, the key is sent again.
-CREATE TABLE IF NOT EXISTS redistribution_delivery (
-    team_id BLOB NOT NULL,
-    sender_device_key_id BLOB NOT NULL,
-    sender_chain_id BLOB NOT NULL,
-    target_device_key_id BLOB NOT NULL,
-    target_signed_prekey_id BLOB NOT NULL,
-    delivered_at TEXT NOT NULL,
-    PRIMARY KEY (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
-);
-
--- The earliest iteration to cover when sending retained message keys.
--- The Manager records it at link time for the authorizing sibling and at
--- first distribution for other targets. Retries keep the earliest start.
-CREATE TABLE IF NOT EXISTS redistribution_start (
-    team_id BLOB NOT NULL,
-    sender_device_key_id BLOB NOT NULL,
-    sender_chain_id BLOB NOT NULL,
-    target_device_key_id BLOB NOT NULL,
-    first_iteration INTEGER NOT NULL,
-    PRIMARY KEY (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
-);
-
-CREATE TABLE IF NOT EXISTS redistribution_receipt (
-    team_id BLOB NOT NULL,
-    sender_device_key_id BLOB NOT NULL,
-    sender_chain_id BLOB NOT NULL,
-    target_device_key_id BLOB NOT NULL,
-    received_at TEXT NOT NULL,
-    PRIMARY KEY (team_id, sender_device_key_id, sender_chain_id, target_device_key_id)
-);
-
-CREATE TABLE IF NOT EXISTS runtime_reconciliation_state (
-    team_id BLOB PRIMARY KEY,
-    trusted_teammate_ids_json TEXT NOT NULL,
-    trusted_device_key_ids_json TEXT NOT NULL,
-    last_sender_device_key_id BLOB,
-    last_sender_chain_id BLOB,
-    updated_at TEXT NOT NULL
 );
 
 -- The invitee's signed `admission_acceptance` for one pending join. Immutable

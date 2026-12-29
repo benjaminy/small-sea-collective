@@ -1,5 +1,9 @@
 # Stored prekey substitution
 
+**Update, December 29, 2026.**
+The tests now use deliveries of upload keys, which replaced sender-key distributions.
+A false row no longer stops the others: the sender skips that device without a warning, and encrypts nothing for it.
+
 The original two local micro tests disclosed the actual sender-key distribution to an attacker who could replace a fetched `device_prekey_bundle` row.
 The attacker needed no private key for the trusted device named by the row.
 Both matching and mismatching bundle `participant_id` values passed redistribution.
@@ -17,7 +21,7 @@ The positive case decrypts the actual sender-key distribution with a separately 
 Existing sender rotation and linked-device bootstrap micro tests also exercise legitimate publication and receipt.
 
 ```sh
-GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 .venv/bin/python -m pytest -q packages/small-sea-manager/tests/test_sender_key_rotation.py packages/small-sea-manager/tests/test_linked_device_bootstrap.py Experiments/autonomous_bootstrap/prekey_binding/test_prekey_observations.py
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 .venv/bin/python -m pytest -q packages/small-sea-manager/tests/test_teammate_removal_and_prekeys.py packages/small-sea-manager/tests/test_linked_device_bootstrap.py Experiments/autonomous_bootstrap/prekey_binding/test_prekey_observations.py
 ```
 
 Result: 30 passed in 19.44 seconds.

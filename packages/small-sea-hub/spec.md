@@ -53,8 +53,8 @@ That field may be exposed in a future API or wrapped by an app-home helper, but 
 `GET /session/peers` lists the other teammates, including removed ones, so an app can still name the author of old work.
 Each has a `status` of `active`, `removed` or `disputed`, which the Manager decides.
 
-`GET /session/readers_marker` returns an opaque `readers_marker` that changes whenever someone may be unable to open what this device has already uploaded.
-It changes when a teammate or device joins or leaves, and when this device removes someone.
+`GET /session/readers_marker` returns an opaque `readers_marker` that changes whenever the list of devices that this device sends its keys to changes.
+That happens when a teammate or device joins or leaves.
 An app reads the marker before it uploads, and keeps it once a complete upload succeeds.
 When the marker changes, the app decides which histories to send again and when.
 The marker cannot tell whether a particular device collected a key or read an update.
@@ -150,7 +150,7 @@ the execution responsibility that produces the result:
 | NoteToSelf `core.db`, `berth_cloud_allocation.location` | A provider-issued locator for an existing allocation | The Hub receives the result of materialization. It does not choose or replace the allocation, and the conditional writeback rejects a result for an allocation that has since changed. |
 | NoteToSelf `core.db`, `berth_cloud_allocation.read_url` | The HTTPS read URL that explicit storage setup produced for public reads: a base URL (R2) or the berth's index URL (Dropbox, Google Drive); the protocol says which | Written only by explicit setup (`/cloud/setup` and the Manager's per-berth setup), for the same allocation ID and account it set up. The Manager signs it into the next storage announcement. |
 | NoteToSelf `device_local.db`, cloud credentials | A refreshed access token and expiry | Refresh happens during Hub provider I/O. This is not authority to create an account or to connect, replace, or disconnect credentials. |
-| NoteToSelf `device_local.db`, cryptographic runtime state | Sender and receiver key material, key rotation, runtime reconciliation state, and redistribution delivery and receipt marks | The Hub performs the operation that advances this state. Membership, admission, and key-distribution policy stay with the Manager. |
+| NoteToSelf `device_local.db`, cryptographic runtime state | Upload keys, which one is in use, and delivery and receipt marks | The Hub performs the operation that advances this state. Membership, admission, and key-distribution policy stay with the Manager. |
 
 Everything else the Manager owns: account registration, credential connect, replace and
 disconnect, storage allocation, app registration and activation, and membership.
@@ -202,7 +202,7 @@ A Hub reader consumes the schema the repository currently defines.
 |---|---|
 | `cloud_storage_credential` | Device-local cloud auth material |
 | `notification_service_credential` | Device-local notification auth material |
-| `team_sender_key`, `peer_sender_key` | Device-local encrypted-runtime state |
+| `upload_key`, `upload_key_in_use` | The keys that encrypt and open uploads |
 
 **Tables the Hub reads from a team DB** (`{TeamName}/Sync/core.db`):
 

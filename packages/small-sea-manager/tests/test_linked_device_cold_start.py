@@ -17,6 +17,7 @@ import anyio
 import pytest
 import small_sea_hub.backend as SmallSea
 import small_sea_manager.provisioning as Provisioning
+from small_sea_manager import upload_key_delivery
 from cod_sync.repo import Repo
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 from fastapi.testclient import TestClient
@@ -26,7 +27,7 @@ from small_sea_manager.manager import (
     create_identity_join_request,
 )
 from small_sea_note_to_self.db import device_local_db_path
-from small_sea_note_to_self.sender_keys import load_peer_sender_key, load_team_sender_key
+from small_sea_note_to_self import upload_keys
 from test_support import bootstrap_on_own_hub
 
 TEAM = "SharedProject"
@@ -148,18 +149,13 @@ def test_sibling_device_materializes_discovered_team_through_bootstrap(
     assert detail["joined_locally"] is True
     assert detail["self_in_team"] == manager_a.get_team(TEAM)["self_in_team"]
 
-    # The two devices can now exchange sender keys the supported way.
-    team_id = Provisioning._team_row(root_b, alice_hex, TEAM)[0]
-    redistribution = Provisioning.redistribute_sender_key(root_b, alice_hex, TEAM)
-    assert len(redistribution["artifacts"]) == 1
-    Provisioning.receive_sender_key_distribution(
-        root_a, alice_hex, TEAM, redistribution["artifacts"][0]["distribution_payload"],
-        expected_teammate_id=Provisioning._team_row(root_a, alice_hex, TEAM)[1],
-    )
-    b_sender = load_team_sender_key(device_local_db_path(root_b, alice_hex), team_id)
-    assert load_peer_sender_key(
-        device_local_db_path(root_a, alice_hex), team_id, b_sender.sender_device_key_id, b_sender.chain_id
-    ) is not None
+    # The two devices can now exchange their keys the supported way.
+    [delivery] = upload_key_delivery.prepare_deliveries(root_b, alice_hex, TEAM)
+    assert upload_key_delivery.receive_delivery(
+        root_a, alice_hex, TEAM, delivery.payload,
+        expected_teammate_id=Provisioning._team_row(root_a, alice_hex, TEAM)[1])
+    b_key = upload_key_delivery.current_key(root_b, alice_hex, TEAM)
+    assert upload_key_delivery.holds_key(root_a, alice_hex, TEAM, b_key.label)
 
 
 @pytest.mark.parametrize(("field", "wrong", "reason"), [
@@ -243,7 +239,7 @@ def test_baseline_from_untrusted_signer_is_rejected_without_a_clone(
     assert not _team_sync_dir(root_b, alice_hex).exists()
 
 
-def test_a_malformed_receiver_record_is_refused_before_the_bootstrap_writes(
+def test_a_malformed_key_is_refused_before_the_bootstrap_writes(
     playground_dir, minio_server_gen, monkeypatch
 ):
     root_a, root_b, participant, manager_a, manager_b = _discovered_team_on_device_b(
@@ -251,25 +247,20 @@ def test_a_malformed_receiver_record_is_refused_before_the_bootstrap_writes(
     )
     team_id, _ = Provisioning._team_row(root_a, participant, TEAM)
 
-    # A signs the response normally, but adds a receiver record for its own
-    # chain with a one-byte kept key. B would prefer it to the distribution.
+    # A signs the response normally, but one of the keys inside is a single byte.
     encrypt = Provisioning.ratchet_encrypt
-    def encrypt_with_bad_record(state, plaintext, *, associated_data):
+    def encrypt_with_bad_key(state, plaintext, *, associated_data):
         payload = json.loads(plaintext)
-        if "peer_sender_records" in payload:
-            distribution = payload["own_sender_distribution"]
-            payload["peer_sender_records"].append(
-                {**distribution, "iteration": 1, "skipped_message_keys": {"0": "ab"}})
+        payload["upload_keys"].append({"secret": "ab", "removals_known": None})
         return encrypt(state, Provisioning._json_bytes(payload), associated_data=associated_data)
 
     request = manager_b.prepare_linked_device_team_join(TEAM)
-    monkeypatch.setattr(Provisioning, "ratchet_encrypt", encrypt_with_bad_record)
+    monkeypatch.setattr(Provisioning, "ratchet_encrypt", encrypt_with_bad_key)
     response = manager_a.create_linked_device_bootstrap(TEAM, request["join_request_bundle"])
-    with pytest.raises(ValueError, match="^Receiver record"):
+    with pytest.raises(ValueError, match="secret"):
         manager_b.finalize_linked_device_bootstrap(TEAM, response["bootstrap_bundle"])
     assert not _team_sync_dir(root_b, participant).exists()
     assert Provisioning._team_spine_origin(root_b, participant, team_id) is None
     assert Provisioning.get_authority_anchor(root_b, participant, team_id) is None
-    distribution = load_team_sender_key(device_local_db_path(root_a, participant), team_id)
-    assert load_peer_sender_key(device_local_db_path(root_b, participant), team_id,
-                                distribution.sender_device_key_id, distribution.chain_id) is None
+    with sqlite3.connect(device_local_db_path(root_b, participant)) as conn:
+        assert upload_keys.labels(conn, team_id) == []

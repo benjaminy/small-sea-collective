@@ -207,7 +207,6 @@ async def test_a_non_cas_409_from_own_storage_is_a_provider_failure():
 @pytest.mark.parametrize("store_kind", ["own", "peer", "candidate"])
 @pytest.mark.parametrize("reason", [
     "upload_key_unavailable",
-    "published_before_sender_key",
     "ownership_projection_absent",
     "device_ownership_unavailable",
     "device_ownership_ambiguous",

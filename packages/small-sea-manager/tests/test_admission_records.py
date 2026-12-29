@@ -26,6 +26,7 @@ from cod_sync.repo import Repo
 import pytest
 
 import small_sea_manager.provisioning as provisioning
+from small_sea_manager import upload_key_delivery
 from wrasse_trust.constitution import (
     canonical_constitution_bytes,
     derive_record_id,
@@ -1153,7 +1154,7 @@ def test_removal_rebuild_preserves_evidence(playground_dir):
     assert all(before.values()), [table for table, rows in before.items() if not rows]
     args = (root, alice, "ProjectX")
     assert bob_id in provisioning.get_current_recipient_device_keys_by_teammate(*args)
-    result = provisioning.remove_teammate(*args, bob_id)
+    provisioning.remove_teammate(*args, bob_id)
     with sqlite3.connect(alice_sync / "core.db") as conn:
         for table in tables:
             after = set(conn.execute(f"SELECT * FROM {table}"))
@@ -1164,5 +1165,4 @@ def test_removal_rebuild_preserves_evidence(playground_dir):
     assert set(statuses.values()) == {"active", "removed"}
     assert bob_id not in provisioning.get_current_recipient_device_keys_by_teammate(*args)
     assert bob_id in provisioning.get_trusted_device_keys_by_teammate(*args)
-    assert result["redistribution_artifacts"] == []
-    assert provisioning.redistribute_sender_key(*args)["artifacts"] == []
+    assert upload_key_delivery.prepare_deliveries(*args) == []

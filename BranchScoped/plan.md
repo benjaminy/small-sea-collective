@@ -196,8 +196,7 @@ We can still build most of it beforehand, so that **every commit passes its test
 6. Show that the lost-phone story passes.
 7. Delete the old code in a commit of its own.
 
-**Pieces 1 to 6 are done.**
-The old chain code is still there, and only piece 7 remains.
+**All seven pieces are done, so this is the place to stop for a review.**
 
 **Bob now opens everything at once**, and nobody uploads anything again for his sake.
 The [lost-phone story](../Experiments/lost_writer/README.md) passes with nothing left on its list of failures.
@@ -210,9 +209,20 @@ What we learned from the switch:
   Without one the Hub can't tell who has been removed, so it refuses and says why.
 - **Linking counts as a delivery.**
   The new computer gets every key that its sibling holds, so the sibling's Hub owes it nothing until something changes.
-- **Two leftovers wait for piece 7 and step 6.**
-  Removing someone still replaces the old chain too, which nothing reads.
-  The `readers_marker` still follows that chain, so the Manager and Files still upload everything again at the same moments as before.
+
+What we chose while deleting the old code:
+
+- **Old saved keys stay on disk.**
+  They are the only keys to anything uploaded before the switch, though today's code can't use them.
+  New databases don't have those tables.
+- **The `readers_marker` now follows only the list of computers that get our keys.**
+  Replacing a key no longer makes the Manager and Files upload everything again, because each delivery carries the older keys too.
+  Someone joining or leaving still does, until step 6.
+- **Some names still say "redistribution".**
+  The code that looks after prekeys kept its old table and function names.
+- **The old chain lives on in [the small model](../Experiments/keys_for_kept_work/README.md)**, which compares designs with it.
+  Three experiments about the old system lost some or all of their code.
+  Their write-ups say which commit still runs it.
 
 **Piece 4 found a hole, now closed: any teammate could certify a key as someone else's.**
 Carol made a fresh key, and signed a membership certificate saying that it belonged to Alice.
@@ -268,7 +278,7 @@ What has to change:
 - **Linking a new computer:** give it every key that its sibling holds.
 - **Removing someone:** make a new key, and keep theirs.
 
-The last commit deletes the chain, its saved keys, the record of where each reader starts, the "published before your key" error, and the Manager's copy of the key code.
+The last commit deletes the chain, the record of where each reader starts, the "published before your key" error, and the Manager's copy of the key code.
 
 ### 5. Test the endings
 

@@ -13,7 +13,7 @@ Cuttlefish currently owns:
 
 - X3DH-style prekey bundles and session bootstrap
 - Double Ratchet for pairwise channels
-- Sender Keys for team broadcast encryption
+- Lasting keys for the work that people upload and keep
 
 Cuttlefish does **not** own the BURIED/GUARDED/DAILY identity hierarchy or the
 web-of-trust model. Those live in `wrasse-trust`.
@@ -23,9 +23,7 @@ web-of-trust model. Those live in `wrasse-trust`.
 - `cuttlefish.prekeys` — X3DH prekey bundles and bootstrap key material
 - `cuttlefish.x3dh` — asynchronous pairwise key agreement
 - `cuttlefish.ratchet` — Double Ratchet session state and message encryption
-- `cuttlefish.group` — Sender Keys group encryption
-- `cuttlefish.uploads` — encryption and signing for work that people keep.
-  Nothing uses it yet; it will replace `cuttlefish.group`.
+- `cuttlefish.uploads` — encryption and signing for work that people keep
 
 ## Design Notes
 
@@ -34,7 +32,7 @@ Small Sea follows Signal-style layering:
 - prekey bundles make offline initiation possible
 - X3DH establishes a shared secret
 - Double Ratchet provides forward secrecy and post-compromise recovery
-- Sender Keys make team broadcast efficient
+- Lasting keys let a newcomer open earlier uploads
 
 **AEAD associated data must be constructible before decryption.**
 Every associated-data input must come from protocol constants, receiver-held state, or cleartext envelope
@@ -44,22 +42,20 @@ Protocol versions may be associated data when the receiver independently knows t
 single-version code should use one shared expected-version constant and reject other versions explicitly.
 A cleartext version selector for simultaneous versions must itself be bound into the authenticated construction.
 
-**Sender key state is a protocol-layer access convention, not a cryptographic
-enforcement boundary.** Distributing a sender key to a party signals that they
+**An upload key is a protocol-layer access convention, not a cryptographic
+enforcement boundary.** Sending an upload key to a party signals that they
 are expected to be a legitimate reader; it does not prevent an admitted party
-from relaying plaintext or receiver state to others. Read access is therefore
+from relaying plaintext or keys to others. Read access is therefore
 endpoint-trust-scoped.
 
-**The admission and encryption extensions determine where a participant distributes sender key state.**
+**The admission and encryption extensions determine where a participant sends its upload keys.**
 The current `team_id` is a technical replay and storage domain, not proof of one permanent social team identity.
-If a durable team split produces multiple active continuations with incompatible recipient sets, those continuations need distinct group and sender-key namespaces even though they share constitutional ancestry.
+If a durable team split produces multiple active continuations with incompatible recipient sets, those continuations need distinct key namespaces even though they share constitutional ancestry.
 Choosing those namespaces is operational containment, not a judgment about which continuation is the real team.
 
 *Linked-device admission* is a unilateral identity-owner act: the existing
-sibling runs a bootstrap flow, hands the new device its snapshot of peer sender
-keys (giving join-time-forward access across all senders the sibling held), and
-publishes a `device_link` cert. No per-sender redistribution ceremony is
-required.
+sibling runs a bootstrap flow, hands the new device every upload key it holds,
+and publishes a `device_link` cert. Teammates need not send their keys again.
 
 *Teammate admission* is an inviter-orchestrated, transcript-bound evidence flow.
 Key facts for Cuttlefish consumers:
@@ -81,8 +77,8 @@ model.
 
 The Hub's crypto surface stays narrow:
 
-- The **Hub** depends on `cuttlefish.group` for encrypted team sessions.
-- The **Manager** depends on `cuttlefish.group` and `cuttlefish.ratchet` for
+- The **Hub** depends on `cuttlefish.uploads` for encrypted team sessions.
+- The **Manager** depends on `cuttlefish.uploads` and `cuttlefish.ratchet` for
   key distribution and pairwise encrypted coordination.
 
 ## Relationship to Wrasse Trust

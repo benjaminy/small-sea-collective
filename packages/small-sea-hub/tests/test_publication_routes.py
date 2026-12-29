@@ -561,11 +561,9 @@ def test_the_readers_marker_changes_when_someone_may_miss_earlier_uploads(routed
     linked = generate_key_pair(ProtectionLevel.DAILY)[0].public_key
     p.issue_device_link_for_teammate(env.root, env.alice, "ProjectX", linked)
     seen.append(marker(token))
-    p.rotate_team_sender_key(env.root, env.alice, "ProjectX")
-    seen.append(marker(token))
     p.remove_teammate(env.root, env.alice, "ProjectX", env.bob_teammate.hex())
     seen.append(marker(token))
-    assert len(set(seen)) == 4
+    assert len(set(seen)) == 3
     assert marker(token) == seen[-1]
 
     assert marker(open_session(env, "Alice", app_name="OtherApp", mode="passthrough")) is None

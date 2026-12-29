@@ -266,7 +266,7 @@ def test_a_read_that_keeps_retrying_does_not_stall_other_requests(r2_env, monkey
 
 
 def test_peer_reads_fetch_together_but_decrypt_one_at_a_time(r2_env, monkeypatch):
-    """Decrypting saves sender-key state; two reads on one chain must not interleave their saves."""
+    """Only the download leaves the event loop, so two reads never open files at the same time."""
     both_fetching = threading.Barrier(2, timeout=5)
     decrypting = []
     most_at_once = [0]

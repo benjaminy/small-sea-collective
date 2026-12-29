@@ -186,7 +186,7 @@ def test_bad_pending_event_does_not_block_other_source(playground_dir):
 
 
 def test_removal_event_travels_by_core_union(playground_dir):
-    from test_sender_key_rotation import _bootstrap_remote_teammate_installation
+    from test_teammate_removal_and_prekeys import _bootstrap_remote_teammate_installation
     from small_sea_manager.constitution_projection import record_key_certificate
     from wrasse_trust.identity import issue_membership_cert
     from wrasse_trust.keys import ProtectionLevel, generate_key_pair, teammate_id_for
@@ -240,7 +240,7 @@ def test_removal_event_travels_by_core_union(playground_dir):
 
 def _announcement_pair(playground_dir):
     """Alice and Bob installations, with Alice already holding Bob's Core state."""
-    from test_sender_key_rotation import _bootstrap_remote_teammate_installation
+    from test_teammate_removal_and_prekeys import _bootstrap_remote_teammate_installation
     import subprocess
 
     state = _bootstrap_remote_teammate_installation(pathlib.Path(playground_dir))

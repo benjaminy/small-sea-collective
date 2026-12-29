@@ -20,7 +20,7 @@ It shows what each design lets people read, not that any design is secure.
   I added this while building the model.
 - **E, a snapshot.**
   A newcomer gets a signed copy of the history, encrypted with a fresh key.
-  Everyday uploads use our present Sender Keys code.
+  Everyday uploads use [the Sender Keys code](sender_keys.py) that the project used until December 29, 2026.
 
 In both forms of B, a computer hands over its own keys and those of the same person's other computers.
 That is how Alice's laptop can supply the lost phone's key.

@@ -206,8 +206,8 @@ Those keys intentionally omit both friendly `team_name` and opaque Files
 ### When someone may be unable to open earlier uploads
 
 A push normally uploads only what is new.
-If someone has joined since the last push, or the sender key was replaced before a teammate collected it, they can't open the earlier uploads that it builds on.
-The Hub's [readers marker](../small-sea-hub/spec.md) changes in both cases, and Files keeps the marker under which it last uploaded each niche and the registry in full.
+Someone who has just joined can't open the earlier uploads that it builds on until this device has delivered its keys to them.
+The Hub's [readers marker](../small-sea-hub/spec.md) changes when someone joins or leaves, and Files keeps the marker under which it last uploaded each niche and the registry in full.
 
 When the marker has changed, `push_via_hub` uploads the niche and the registry with their full history, even if neither has changed.
 For unchanged work, Cod Sync checks that the current stored link is the one this device last wrote.

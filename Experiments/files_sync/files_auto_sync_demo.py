@@ -154,11 +154,11 @@ class Demo:
 
         self.edit("B", "beans on the trellis")
         self.poll("B")
-        demo_says("Setup step: B's Hub runs a watcher pass, uploading its sender key for A")
+        demo_says("Setup step: B's Hub runs a watcher pass, uploading its key for A")
         env.b.watcher_pass()
         demo_says("Setup step: B's Manager pushes Core, which holds B's permission to sign")
         anyio.run(env.manager_b.push_team, TEAM)
-        demo_says("Setup step: A's Hub runs a watcher pass, collecting B's sender key")
+        demo_says("Setup step: A's Hub runs a watcher pass, collecting B's key")
         env.a.watcher_pass()
         demo_says("Setup step: A's Manager fetches and integrates B's Core")
         (participant,) = env.manager_a.list_teammates(TEAM)

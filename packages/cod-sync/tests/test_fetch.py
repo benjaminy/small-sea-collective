@@ -543,7 +543,7 @@ class UnreadableStore(CountingStore):
 
     def _check(self, uid):
         if uid == self.unreadable:
-            raise PublicationPendingError("published_before_sender_key", "too old")
+            raise PublicationPendingError("upload_key_unavailable", "no key")
 
     async def get_latest_link(self):
         self._check("latest")
@@ -577,7 +577,7 @@ async def test_a_fetch_that_cannot_open_older_work_names_the_missing_commit(scra
     bob = reader(scratch)
     with pytest.raises(PublicationPendingError) as stopped:
         await make_cod_sync(bob, UnreadableStore(store, uid)).fetch(pin_to_ref=PIN)
-    assert stopped.value.reason == "published_before_sender_key"
+    assert stopped.value.reason == "upload_key_unavailable"
     assert stopped.value.missing_commit == (None if missing is None else heads[missing])
     assert all_refs(bob) == {}
 

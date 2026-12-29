@@ -13,7 +13,7 @@ from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 import small_sea_manager.provisioning as provisioning
-from small_sea_manager import berth_authority
+from small_sea_manager import berth_authority, upload_key_delivery
 from wrasse_trust.events import decode_event
 from small_sea_manager.constitution_projection import decode_certificate
 
@@ -376,7 +376,7 @@ def _bundle_rows(root, participant_hex):
 
 
 def test_an_admitted_device_publishes_a_prekey_bundle_its_teammates_can_use(playground_dir):
-    """Without Bob's bundle, no teammate device can send Bob a sender key."""
+    """Without Bob's bundle, no teammate device can send Bob its keys."""
     root = pathlib.Path(playground_dir)
     alice_hex, bob_hex, acceptance, raw = _steward_package(root)
     bob_device = provisioning.key_id_from_public(bytes.fromhex(acceptance["invitee_device_public_key"]))
@@ -399,9 +399,8 @@ def test_an_admitted_device_publishes_a_prekey_bundle_its_teammates_can_use(play
     assert result["outcome"] == "integrated"
     assert _bundle_rows(root, alice_hex)[bob_device] == _bundle_rows(root, bob_hex)[bob_device]
 
-    redistribution = provisioning.redistribute_sender_key(root, alice_hex, "ProjectX", [bob_device])
-    assert [a["target_device_key_id_hex"] for a in redistribution["artifacts"]] == [bob_device.hex()]
-    assert redistribution["skipped_device_key_ids_hex"] == []
+    assert bob_device in {
+        d.target_device_key_id for d in upload_key_delivery.prepare_deliveries(root, alice_hex, "ProjectX")}
 
 
 def test_import_after_core_integration_still_publishes_the_bundle(playground_dir):

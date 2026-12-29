@@ -215,13 +215,6 @@ def test_create_team(playground_dir):
 
     with pytest.raises(sqlite3.OperationalError):
         conn.execute(
-            "SELECT team_id, sender_device_key_id, signing_private_key "
-            "FROM team_sender_key WHERE team_id = ?",
-            (bytes.fromhex(team_id_hex),),
-        ).fetchone()
-
-    with pytest.raises(sqlite3.OperationalError):
-        conn.execute(
             "SELECT teammate_id, public_key FROM team_identity WHERE team_id = ?",
             (bytes.fromhex(team_id_hex),),
         ).fetchone()
@@ -246,25 +239,6 @@ def test_create_team(playground_dir):
     ).fetchone()
     assert team_device_key_secret is not None
     assert pathlib.Path(team_device_key_secret[0]).exists()
-
-    sender_key = lconn.execute(
-        "SELECT team_id, sender_device_key_id, signing_private_key "
-        "FROM team_sender_key WHERE team_id = ?",
-        (bytes.fromhex(team_id_hex),),
-    ).fetchone()
-    assert sender_key is not None
-    assert sender_key[0] == bytes.fromhex(team_id_hex)
-    assert sender_key[1] == team_device_key_id
-    assert sender_key[2] is not None
-
-    self_receiver_key = lconn.execute(
-        "SELECT sender_device_key_id, signing_private_key "
-        "FROM peer_sender_key WHERE team_id = ? AND sender_device_key_id = ?",
-        (bytes.fromhex(team_id_hex), team_device_key_id),
-    ).fetchone()
-    assert self_receiver_key is not None
-    assert self_receiver_key[0] == team_device_key_id
-    assert self_receiver_key[1] is None
 
     # TeamAppBerth for CoolProject must NOT be in NoteToSelf — it belongs in the team DB.
     other_team_berths = conn.execute(

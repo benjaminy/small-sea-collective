@@ -912,14 +912,6 @@ class TeamManager:
             allocation,
         )
 
-    def reconcile_runtime_state(self, team_name):
-        """Reconcile local runtime state against the adopted team view."""
-        return provisioning.reconcile_runtime_state(
-            self.root_dir,
-            self.participant_hex,
-            team_name,
-        )
-
     def set_teammate_role(self, team_name, teammate, role):
         """Set a teammate's role (steward or contributor)."""
         if role not in ("steward", "contributor"):
@@ -1042,15 +1034,6 @@ class TeamManager:
             self.participant_hex,
             team_name,
             bootstrap_bundle,
-        )
-
-    def complete_linked_device_bootstrap(self, team_name, sender_distribution_payload):
-        """Deprecated bootstrap step retained only to surface a clear error."""
-        return provisioning.complete_linked_device_bootstrap(
-            self.root_dir,
-            self.participant_hex,
-            team_name,
-            sender_distribution_payload,
         )
 
     def list_invitations(self, team_name):
@@ -1984,8 +1967,8 @@ class TeamManager:
         stage+commit, which would also publish whatever else already sits in
         the index. Unifying the two idioms is follow-up work.
 
-        Sends the full history if a device has joined or our sender key was
-        replaced since we last did, and otherwise only what is new. Uploads any
+        Sends the full history if a device has joined or left since we
+        last did, and otherwise only what is new. Uploads any
         invitation snapshots that are still waiting, too.
 
         Returns Cod Sync's disposition, 'published' or 'already_present'; the

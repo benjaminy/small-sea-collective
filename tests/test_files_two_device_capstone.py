@@ -367,7 +367,7 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
     """Steps 1-11: both devices set up, B holds A's Files niche in a checkout.
 
     With `b_watches_before_edit`, B's Hub runs a watcher pass at the end, which
-    prepares and uploads B's sender-key distribution for A.
+    prepares and uploads B's keys for A.
     """
     minio = minio_server_gen()
     a = _Device("A", tmp_path / "device-a", monkeypatch)
@@ -440,7 +440,7 @@ def _two_devices_until_b_has_files(tmp_path, monkeypatch, minio_server_gen, *, b
     assert known["joined_locally"] is False
 
     # 9. Linked-device bootstrap.
-    # B's sender key reaches A later, through the Hubs' runtime watch.
+    # B's upload key reaches A later, through the Hubs' runtime watch.
     prepared = manager_b.prepare_linked_device_team_join(TEAM)
     created = manager_a.create_linked_device_bootstrap(TEAM, prepared["join_request_bundle"])
     manager_b.finalize_linked_device_bootstrap(TEAM, created["bootstrap_bundle"])

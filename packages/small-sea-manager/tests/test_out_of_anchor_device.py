@@ -1,11 +1,10 @@
-"""Micro tests: a device outside the adopted anchor's team gets no sender key.
+"""Micro tests: a device outside the adopted anchor's team gets no upload keys.
 
 Mallory mints a self-issued genesis membership for Alice's team ID and signs a
 prekey bundle with that device key. Both are well formed, and the plain
 certificate-history resolver trusts them, because it starts trust at any
 self-issued genesis. Bob adopted Alice's genesis key as his anchor, so his
-anchored view never reaches Mallory's device: he sends it no sender key, and
-his Core integration stores no bundle for it.
+anchored view never reaches Mallory's device: he sends it no keys, and his Core integration stores no bundle for it.
 """
 
 import os
@@ -20,7 +19,8 @@ import small_sea_manager.provisioning as provisioning
 from wrasse_trust.identity import trusted_device_keys_by_teammate
 
 from test_admission_package import _steward_package
-from test_shared_bundle_distributions import _integrate_from
+from small_sea_manager import upload_key_delivery
+from test_upload_key_delivery import integrate_from
 
 
 def _core_db(root, participant):
@@ -95,7 +95,7 @@ def _unanchored_trusts(core_db, team_id, mallory):
 
 
 @pytest.mark.usefixtures("note_to_self_passthrough")
-def test_bob_sends_no_sender_key_to_a_device_outside_his_anchor(playground_dir):
+def test_bob_sends_no_keys_to_a_device_outside_his_anchor(playground_dir):
     root = pathlib.Path(playground_dir)
     alice, bob, _acceptance, package = _steward_package(root)
     assert provisioning.import_admission_package(root, bob, "ProjectX", package) is True
@@ -105,15 +105,14 @@ def test_bob_sends_no_sender_key_to_a_device_outside_his_anchor(playground_dir):
     # The scenario is live: the certificate-history resolver trusts Mallory.
     assert _unanchored_trusts(_core_db(root, bob), team_id, mallory)
 
-    result = provisioning.redistribute_sender_key(root, bob, "ProjectX")
+    targets = {d.target_device_key_id for d in upload_key_delivery.prepare_deliveries(root, bob, "ProjectX")}
 
-    targets = {artifact["target_device_key_id_hex"] for artifact in result["artifacts"]}
-    assert mallory["device_key_id"].hex() not in targets
+    assert mallory["device_key_id"] not in targets
     assert mallory["teammate_id"] not in provisioning.get_current_recipient_device_keys_by_teammate(
         root, bob, "ProjectX"
     )
     _private, alice_public = provisioning.get_current_team_device_key(root, alice, "ProjectX")
-    assert provisioning.key_id_from_public(alice_public).hex() in targets
+    assert provisioning.key_id_from_public(alice_public) in targets
 
 
 @pytest.mark.usefixtures("note_to_self_passthrough")
@@ -130,7 +129,7 @@ def test_core_integration_stores_no_bundle_for_a_device_outside_the_anchor(playg
     alice_sync = _core_db(root, alice).parent
     subprocess.run(["git", "-C", str(alice_sync), "commit", "-qam", "Carry Mallory's bundle"], check=True)
 
-    _integrate_from(root, bob, alice_sync)
+    integrate_from(root, bob, alice_sync)
 
     with sqlite3.connect(_core_db(root, bob)) as conn:
         stored = conn.execute(

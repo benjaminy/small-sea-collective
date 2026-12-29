@@ -21,6 +21,9 @@ From the repository root, with `minio` on the path:
 .venv/bin/python Experiments/files_sync/files_watch_run.py --check idle
 ```
 
+Since December 29, 2026, `new_key` checks the opposite of what it did before.
+A computer that replaces its key no longer uploads old work again, because each delivery carries its older keys too.
+
 Each takes one to three minutes, and they can run at the same time.
 Without `--check`, the script sets up both computers and prints a `watch` command for each of two terminals.
 Edit the folders it names with any editor.

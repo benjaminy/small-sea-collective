@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from cuttlefish import group
+from Experiments.keys_for_kept_work import sender_keys as group
 
 RAW = (serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
