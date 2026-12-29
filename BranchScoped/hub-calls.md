@@ -34,7 +34,7 @@ The app author never sees a key, a device certificate or an address.
 
 If the app forgets the end time, the Hub still stops.
 If the app crashes, the Hub stops too, since nobody is left to press Stop.
-It can tell because the app is no longer waiting on any call; how long to allow is a question for step 2.
+How it can tell is a question for step 2: an app with no call waiting may have crashed, or may only be busy.
 
 ## The Hedgerow
 

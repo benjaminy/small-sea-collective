@@ -92,19 +92,21 @@ Revisit both sketches after each working example, so that neither app's needs ge
 
 **Done when** both sketches exist and a person has answered these.
 
-About The Hedgerow's cards, with the project owner's answers from December 29, 2026:
+About The Hedgerow's cards:
 
 - Would you read a post on Jo's word?
-  Yes.
+  We're assuming yes.
 - Would you put your own name on carrying it further?
-  Yes, if the card says plainly whose word each part rests on.
+  We're assuming yes, if the card says plainly whose word each part rests on.
 - Gardeners has its own Alice.
   Is she the Alice on the card?
   A reader will probably assume so, and nothing we have can tell them.
 
+The first two are working assumptions.
+The project owner agreed to our guesses in general on December 29, 2026, but hasn't answered these two directly.
 Nobody outside the project has seen the cards yet.
 
-About Rendezvous, which the owner also agreed to:
+About Rendezvous, with answers the owner agreed to that day:
 
 - Does accepting an invitation mean sharing back?
   No, that's a separate choice.
@@ -117,7 +119,8 @@ About Rendezvous, which the owner also agreed to:
   Sharing resumes by itself until the end time.
   Once someone stops or the time runs out, it takes a new invitation.
 - Can Carol see that Alice invited Bob?
-  No.
+  Not from her app, and she can't read the invitation.
+  If she inspects Alice's storage she may be able to tell; [step 2](#2-let-two-hubs-talk) says how.
 - Is Bob told when Alice adds Carol?
   No, it's Alice's position to share.
 - If Alice's app crashes, does her Hub keep sharing?
@@ -135,7 +138,8 @@ These must be true, however we do it:
 - Both sides agree on the team, the app, the two people and the end time.
 - The invitation goes through storage and a notification, and only Bob can read it.
   No position ever goes that way.
-- Someone who records the traffic, and later takes everything a device kept, can't open it.
+- Someone who records the traffic between the Hubs, and later takes everything a device kept, can't open a position.
+  Invitations may get less protection than that; see below.
 
 First find out how much of this Iroh does for us.
 It names each device by an Ed25519 key, the kind our devices already have for each team.
@@ -143,12 +147,33 @@ So try the version with nothing new in it:
 Bob's Hub connects with its existing team-device key, Alice's Hub looks that key up in its view of the team, and the invitation is sealed to each of Bob's computers, the way we already deliver upload keys.
 (An ordinary upload would let the whole team read it, and people who join later.)
 
+Copying that delivery exactly would protect what the invitation says, but not that it exists.
+Its address in storage is made from the two device IDs, which every teammate knows, and teammates can read the storage.
+Its header names its purpose, the sender and the recipient in the clear, and nothing deletes it.
+So Carol couldn't read the invitation or come across it through ordinary syncing, but she could go and look for it.
+Accept that for now unless there's a cheap fix, and say exactly what shows.
+
+An invitation also differs from an upload key in what a stolen phone gives away.
+The phone keeps its upload keys, so [opening an old delivery of them reveals little more](../Documentation/crypto/pairwise-key-delivery.md#forward-secrecy-protects-little-here-d4).
+It can forget an invitation, but the keys that open the stored copy may last for years.
+List what a thief would learn from one, and decide whether we can tolerate it.
+
 Two things could rule that out.
 A relay would see the same device key every time, and one key would sign both our records and the connection.
 If either matters, make a fresh key for each session and sign it with the device's key.
 
 A Hub that learns of a removal checks its open sessions and ends any with that person.
 Nobody can make Bob's Hub forget what it received.
+
+Each Hub ends the session by its own clock, so two Hubs can disagree about whether it's over.
+Try three cases, and find out what the app needs from its Hub to explain each one:
+
+- Bob's clock is five minutes behind and he is still connected.
+  Alice's Hub stops first and can tell his.
+- Bob's clock is five minutes behind and he is cut off.
+  His app believes that sharing is active for five minutes after it ended.
+- Bob's clock is five minutes ahead.
+  He could refuse a short invitation that is still good.
 
 In a probe on December 29, 2026, two endpoints in one Python process connected over loopback with relays switched off and exchanged datagrams.
 Each saw the other's correct key, including when we supplied ordinary Ed25519 keys made outside Iroh.
@@ -213,7 +238,7 @@ Bob and Dee independently carry her post into Book Club with different notes.
 Jo chooses Dee's path and carries it into Gardeners.
 Take School Parents and Book Club offline before a Gardeners reader opens the copy.
 
-[Walking through the cards](../packages/the-hedgerow/two-arrivals.md#whose-word-is-it) showed that signatures on the earlier steps prove nothing to a reader who knows only Jo.
+[Walking through the cards](../packages/the-hedgerow/two-arrivals.md#whose-word-is-it) showed that, on a single card, signatures on the earlier steps prove nothing to a reader who knows only Jo, because Jo could have made them.
 So build it in two rounds, and label the unproven steps without pausing anything.
 
 **First, Jo's word.**
@@ -249,6 +274,9 @@ The Hub needs [two new calls](hub-calls.md#the-hedgerow), to sign a small statem
 
 Leave out proof for strangers, and proof that Dee is one person in both teams.
 Only a reader who is in both teams could check the second, and nobody has needed it yet.
+The signatures may still be worth something to strangers.
+If three carriers who don't know each other bring posts signed by the same key, one author probably wrote them all.
+That would also let people link what an author says in different places, so weigh both before building on it.
 
 ## 5. Decide what earns a place in the framework
 

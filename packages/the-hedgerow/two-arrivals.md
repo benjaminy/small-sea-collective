@@ -132,7 +132,9 @@ The path is Jo's claim.
 **The original signatures come too.**
 Alice's post and Dee's carry each keep their author's signature.
 That doesn't help a reader who knows only Jo.
-They would see good signatures by two keys that mean nothing to them, and a dishonest Jo could have made both.
+On this one card they would see good signatures by two keys that mean nothing to them, and a dishonest Jo could have made both.
+Over months, the same key arriving through carriers who don't know each other would suggest one author.
+It would also let readers link that author's posts, so we aren't building on it yet.
 It helps a reader who also belongs to School Parents or Book Club, because their Hub can say whose key it is.
 It also catches an honest mistake, such as one path's note landing on another, provided the reader's app checks.
 The Hub can't do this yet: it signs only whole Git commits, and checks them only for the session's own team and berth.
@@ -172,7 +174,7 @@ Give the same card to different people and ask what they think it proves.
 2. Would you put your own name on carrying it further?
 
 We're going ahead on yes to both, so the card labels an unproven earlier step and nothing pauses.
-That was the project owner's answer on December 29, 2026.
+That is a working assumption: the project owner hasn't answered these two directly.
 Ask people who haven't heard any of this.
 If they say no to the second, every card like this one would have to stop for a decision, because no reader in this story can check the earlier steps.
 Then stronger evidence might be worth its cost.

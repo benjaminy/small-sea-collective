@@ -88,6 +88,8 @@ Bob's phone adds the time since it arrived.
 Then the age on his screen is right even if their clocks disagree, give or take the delay on the way.
 The end time does need clocks that roughly agree.
 Each phone goes by its own.
+If Bob's is five minutes slow and he is cut off, his app says that sharing is active for five minutes after Alice's stopped.
+If it is five minutes fast, he might refuse an invitation that is still good.
 
 Sharing runs one way.
 If each direction is its own session, "who can see me?" is the list of sessions going out, and Alice can't share back by accident.
@@ -105,7 +107,9 @@ We haven't built or tried any of them.
    The Hub has no call that deletes an upload.
    We already seal one kind of message to a single computer, the [delivery of upload keys](../../Documentation/crypto/pairwise-key-delivery.md).
    We'll seal the offer the same way.
-   That keeps it from the team, but the storage provider would still see that something arrived for Bob.
+   That keeps the team from reading it, and Carol's app would never show it.
+   But the delivery's address and header name the two computers and its purpose, so Carol could learn of it by looking through Alice's storage.
+   So could the storage provider.
 3. **Alice can't be told which of Bob's computers answered.**
    The team's records hold a key for each computer, but no name.
    "One of his computers" is all her Hub knows, though it can say whether it is the same one as last time.
@@ -125,6 +129,6 @@ Ask before showing the answers we expect.
 2. Can Alice always see who is receiving her position? *(Yes, by person. By which computer only as far as "one of his".)*
 3. Carol wants in. Does Alice have to start again? *(No.)*
 4. Bob's connection drops for a minute. Does anyone have to do anything? *(No, until the end time or until someone stops.)*
-5. Should Carol be able to see that Alice invited Bob? *(No.)*
+5. Should Carol be able to see that Alice invited Bob? *(Not in her app. She could tell by looking through Alice's storage.)*
 6. When Alice adds Carol, should Bob be told? *(No. It is Alice's position to share.)*
 7. Alice's app crashes. Does her Hub keep sharing? *(No. Nobody is left to press Stop.)*
