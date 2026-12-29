@@ -12,14 +12,15 @@ Other Small Sea apps cover private and intimate communication; this one is not t
 But "beyond one team" does not mean "to the whole world."
 The core idea is that posts do not broadcast directly.
 They travel from team to team because someone with standing in two teams deliberately carries a post between them.
-As the post moves, it accumulates a signed path of social handoffs.
+Everyone in a team knows who brought a post to that team.
+Each person who wrote or carried it chooses whether their name goes any further.
 
 That path matters:
 
 - It makes propagation socially meaningful.
   A specific person, in a specific pair of teams, decided this should cross.
 - It gives recipients context for why the post reached them and through whom.
-- It creates a verifiable path back toward the originator without requiring a central platform, global account registry, or universal feed index.
+- It gives a reader somebody to ask, one step at a time, without a central platform, global account registry, or universal feed index.
 
 The structure is bipartite: people on one side, teams on the other.
 The social act that matters is one person — with standing in two teams — choosing to carry something across.
@@ -127,7 +128,8 @@ Designing around the relay (not the post) is what keeps this from collapsing int
 1. Alice writes a Hedgerow-native post in Team A.
 2. Bob, also in Team A and a teammate of Team B, thinks Team B should see it.
 3. Bob relays the post into Team B with a carrier stance and, optionally, a note explaining why.
-4. Team B sees the post with provenance: the original author's Hedgerow-facing profile, origin team profile, Bob's Hedgerow-facing profile, Bob's relay act, and enough signed path context to verify the membership-overlap bridge that brought it here.
+4. Team B sees that Bob brought it, with his stance and note.
+   It sees Alice's name and team only if she [took credit](#credit-beyond-your-own-team).
 5. Someone in Team B may relay it onward, extending the path.
 
 ## Open UI/UX Ideas
@@ -171,12 +173,14 @@ That split needs design proof.
 
 "Easy to see who said this and where it came from" is a baseline for every post.
 The harder question is *how much path* to show.
-Floor: original author's Hedgerow-facing profile, origin team profile, last carrier's Hedgerow-facing profile, destination team profile.
+Floor: who brought it to this team, and the words.
+Earlier names and teams appear only where [people took credit](#credit-beyond-your-own-team).
 Open: whether to render the full upstream chain back to origin (richer "why me?" context but visual noise) or only the most recent hop (cleaner but loses upstream detail).
 Likely needs UI invention — neither a citation list nor a simple breadcrumb is quite right.
 
 The mixed-feed hypothesis makes provenance more important, not less.
-If teams are not the navigation tree, then every post needs to explain why it belongs in this user's view: source team profile, receiving team profile, carrier profile, carrier stance, optional note, and enough signed path context to make the membership-overlap bridge credible at a glance.
+If teams are not the navigation tree, then every post needs to explain why it belongs in this user's view: source team profile, receiving team profile, carrier profile, carrier stance, optional note, and whatever [credit](#credit-beyond-your-own-team) earlier people took.
+Only the last carrier's word can be checked by a reader who knows nobody further back.
 
 ### How teams stay visible without being navigation
 
@@ -261,7 +265,8 @@ The harder adjacencies — the things users will actually mistake this for:
 
 The reason this app needs Small Sea, rather than any other substrate, is that team membership is itself a real, decentralized, cryptographic thing in Small Sea — not a server's opinion.
 That is what makes a relay authenticatable as a *team-internal act* without a platform vouching for the team.
-"Bob, who really is a teammate of Team A, really did decide to carry this into Team B" is a verifiable statement here in a way it cannot be on ActivityPub, AT Protocol, or Nostr.
+"Bob, who really is a teammate of Team A, really did decide to carry this into Team B" is a statement that Team B can check here in a way it cannot on ActivityPub, AT Protocol, or Nostr, as far as "Bob is our teammate and sent this."
+That he also belongs to Team A is his word.
 
 Everything else Small Sea provides — local-first storage, signed identity, Hub-mediated transport, human-repair-over-false-certainty — is shared with every other Small Sea app, necessary but not distinctive to this one.
 
@@ -404,7 +409,7 @@ That distinction gives three load-bearing principles.
 
 ### What the third principle rules out
 
-The path-certification principle rules out several tempting data-model shapes:
+If we ever certify a path to strangers, this principle rules out several tempting data-model shapes:
 
 - **Membership snapshots in the relay record.**
   A "snapshot of Team A at time T" is a roster of every teammate.
@@ -425,6 +430,39 @@ The path-certification principle rules out several tempting data-model shapes:
   Per-second timestamps in any verifiable or exportable form double as fine-grained activity logs for teams that have done nothing wrong.
   The default signed granularity should be coarse (per-day) unless a specific use case requires otherwise.
 
+### Credit beyond your own team
+
+People can answer to their teammates without being named to everyone their words eventually reach.
+So everyone knows who wrote or carried something into their own team, and each person says how to describe them beyond it.
+
+> **If someone passes this along**
+>
+> ● Leave my name out\
+> ○ Give me credit
+>
+> Your teammates will always know this came from you.
+> We ask them to respect your choice when they pass it along.
+
+- **The next carrier's app applies the choice.**
+  That carrier is always a teammate of the person who made it.
+  If Dee's app ignores Alice's choice, Alice's name travels and she can't call it back, but she knows whom to talk to.
+- **Leaving out a name also leaves out the team.**
+  "Someone in Parents of Transgender Children" may be as good as a name.
+  The [Chatham House Rule](https://www.chathamhouse.org/about-us/chatham-house-rule) protects a speaker's identity and affiliation together, for the same reason.
+- **Leaving it out is the default.**
+  A name can be added later but not taken back.
+  And if credit were the default, "Someone" would tell readers that a person had asked to be left out.
+- **Nothing else that identifies the person travels either**, such as a signature, a key, a profile or an ID made from one.
+- **A carrier may always leave out more than they were asked to**, including an earlier note.
+  They can't remove what the words themselves give away without changing them, so their app shows the outgoing copy first.
+
+We don't call this anonymity: teammates know, and anyone may repeat it.
+Telegram's similar setting [unlinks the name but still shows it](https://telegram.org/blog/unsend-privacy-emoji?setln=be), which would not be enough here.
+
+The cost is that a post can arrive as "Someone → Someone → Jo", which is how rumors travel.
+Questions and corrections go back one person at a time, and stop at anyone who has left or forgotten.
+A reader decides whether Jo's word is enough.
+
 ### Hedgerow-facing team names
 
 Source and destination technical origins and living-continuation context have to be visible enough for receivers to understand the bridge and the basis on which its participants were recognized.
@@ -432,8 +470,8 @@ But the internal team name may itself reveal more than the bridge requires: "Can
 
 The likely middle ground is an optional **Hedgerow-facing team name** or profile.
 It is not anonymity and not a secret relay route.
-The profile still has to name an accountable continuation and standing basis, and carriers are still accountable for bridges.
-But the rendered name can be chosen for this semi-public medium instead of
+It matters only when someone takes credit, because [otherwise the team isn't named](#credit-beyond-your-own-team).
+The rendered name can be chosen for this semi-public medium instead of
 blindly exposing the internal Small Sea team label.
 The product norm should be contextual disclosure: discreet enough to avoid
 unnecessary leakage, honest enough that recipients can evaluate the bridge.
@@ -441,17 +479,16 @@ unnecessary leakage, honest enough that recipients can evaluate the bridge.
 ### Hedgerow-facing person profiles
 
 The same contextual-disclosure idea probably applies to people.
-When Alice authors or Bob carries, the receiving team needs an accountable signer and standing basis for the act.
-It does not necessarily need every piece of identity the source team knows:
+When Alice takes [credit](#credit-beyond-your-own-team), readers don't need every piece of identity her own team knows:
 legal name, family relationship, workplace role, email address, internal
 nickname, or the sensitive reason Alice belongs to a team.
 
 The likely shape is an optional **Hedgerow-facing person profile**: display name, avatar, short bio, and possibly per-team presentation choices.
-It is still tied to an accountable signer and an explicit standing basis for the relevant continuation; it is not an anonymous handle that lets a carrier dodge responsibility.
-But it lets participants choose what human-readable information crosses the
+The credit choice may turn out to be enough without it.
+A profile would let participants choose what human-readable information crosses the
 hedgerow with them, within policy limits.
 Some teams or niches may require stronger disclosure before a post can be
-carried; others may accept a lighter profile if the certification is sound.
+carried.
 
 ### Side channels worth naming
 
@@ -495,8 +532,7 @@ Technical enforcement of "do not re-broadcast" is impossible, so the levers are 
 The principles above leave several questions unsettled:
 
 - How is the upstream chain rendered to receivers? (See Q4.)
-  The principle rules out exposing non-carrier teammates or team-internal state, but the receiver still needs to verify the bridge back to origin.
-  The cryptographic shape of "verifiable but minimally rendered" is not settled.
+  A receiver takes the last carrier's word for everything earlier, and sees the names of those who took credit.
 - How are membership credentials revoked when someone leaves a team, without producing a side channel that signals their departure?
   This intersects with Q5 (deletion) and the cross-certification correlation problem above.
 - Should authors be able to limit a post's *carrier set* — for example, "anyone in Team A may carry this" vs. "only certain teammates"?
@@ -539,8 +575,8 @@ The first one is the gate; nothing downstream can be answered generically.
 4. **How is the path shown?**
    The Hedgerow is not the containment-focused app, but "make bridges visible" is the invariant, not "make every upstream detail visible in every context."
    Bridges *want* to be visible: being a known bridge between two communities is the social product.
-   Receivers should at minimum see the carrier's Hedgerow-facing profile, source team profile, destination team profile, carrier stance, optional note, and membership proof for the hop that brought the post to them.
-   Whether they also see the complete upstream chain back to origin is a product/policy decision, not a law of the protocol.
+   Receivers always see who brought the post to their own team, with that carrier's stance and note.
+   Everyone further back [chooses](#credit-beyond-your-own-team) whether to be named.
 5. **What does deletion mean?**
    Once a post has crossed team boundaries, revocation cannot be magic.
    But "I posted something wrong, embarrassing, or dangerous, please get it back" is a practical floor, not a research question.
@@ -584,7 +620,7 @@ The first one is the gate; nothing downstream can be answered generically.
     Does the app need receiver-side queues, post categories, or team policy knobs so one family or club does not become a news distribution hub?
     Any answer has to preserve the no-team-channel hypothesis rather than smuggling channel navigation back in under a different name.
 12. **How does a recipient know "why me"?**
-    A signed path answers where the post came from.
+    The card says who brought the post.
     It does not necessarily answer why it reached *this* team.
     The carrier-stance emoji is a low-cost partial answer (the carrier's read of the carry); a substantive optional note is the high-cost honest one.
     Only the stance is mandatory.
@@ -603,12 +639,13 @@ This is intentionally provisional.
 The unique data type is the relay; the thing carried is a Hedgerow post.
 
 - `relay`: the central object.
-  Signer, source and destination contexts, post reference, source path hash, carrier stance, optional relay note, coarse date, and signature.
-  The Hub would also need evidence of standing on both sides.
+  Signer, destination, post reference, the earlier contributions as the carrier passes them on, carrier stance, optional relay note, coarse date, and the signer's credit choice.
+  The signature is the destination team's ordinary signed commit.
+  If we ever offer proof to strangers, the Hub would also need evidence of standing on both sides.
   The third privacy principle applies to references to that evidence too.
   Raw reusable policy-basis digests would reveal correlation and changes across Bob's relays, so a future design must either document that limited leak or use scoped, blinded, or unlinkable presentations.
   This sketch does not choose that cryptographic mechanism yet.
-- `post`: Hedgerow-native authored content with an origin and continuation context, author signature, optional body/attachments/references, and Hedgerow-facing author/team profile references.
+- `post`: Hedgerow-native authored content with a random ID, optional body/attachments/references, and the author's credit choice.
 - `hedgerow_team_profile`: optional team presentation metadata for this
   semi-public medium: Hedgerow-facing name, short description, and maybe
   display image.
@@ -617,7 +654,8 @@ The unique data type is the relay; the thing carried is a Hedgerow post.
   this semi-public medium: display name, avatar, short bio, and maybe
   per-team presentation preferences.
   This is not a substitute for the signing key or continuation-scoped standing proof; it is the human-readable identity rendered for authors and carriers.
-- `path`: ordered relay entries, each signed by the relay actor and verifiable against the previous path hash.
+- `path`: the earlier contributions in order, each with the words, and a person and team only where that person took credit.
+  The last carrier vouches for all of it.
 - `local_moderation`: team-local hide, pin, annotate, quarantine, or block decisions.
   These are not global truth.
 - `receipt`: local record that a team saw a post/path, useful for dedupe and future sync.
@@ -639,8 +677,8 @@ For the earlier steps, a gardener has only the word of whoever carried them, unl
 
 When real code starts, the first micro tests should make the social/protocol boundary hard to blur:
 
-- A relay path verifies when each hop signs the previous path hash.
-- Tampering with a prior hop invalidates later path verification.
+- A name, team or key that someone asked to leave out appears nowhere in the outgoing copy.
+- Each person's credit choice applies from the next team onward.
 - A carry includes the selected path and leaves other paths and team-local annotations behind.
 - A recipient team can hide or quarantine a post without mutating the origin post or the signed relay path.
 - Receiver-side per-edge budgets correctly route over-budget relays into a review queue.

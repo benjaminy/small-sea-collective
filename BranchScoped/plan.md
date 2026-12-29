@@ -3,7 +3,7 @@
 Can an app author build both of these features without having to work out for themselves which keys belong to whom?
 
 - In The Hedgerow, Jo carries a post into Gardeners.
-  A reader who has never belonged to either of the earlier teams wants to know who said what.
+  A reader who has never belonged to either of the earlier teams wants to know who brought it, and who else is willing to be named.
 - In Rendezvous, Alice shares her location with Bob until they find each other.
   Next week Bob sets up a new computer.
   It should recover the team's files without also recovering Alice's movements.
@@ -23,7 +23,7 @@ The three examples ask different things of the same identities:
 | --- | --- |
 | Kept work | This device produced this work, and here is what I know about its authority. |
 | Rendezvous | I am talking to that device now, and until this time. |
-| The Hedgerow | Someone I can identify says this, and here is how far back I can check. |
+| The Hedgerow | Someone I can identify says this, and everything earlier is their word. |
 
 This is a big branch.
 Each numbered step ends with something worth merging, so we can stop after any of them.
@@ -210,7 +210,7 @@ We removed three of the checks one at a time (whose computer it is, removal, and
 - **An invitation gets less protection than a position.**
   Someone who saved Alice's file, and later takes Bob's disk, can read who invited whom, for which app, until when, and Alice's network addresses.
   We checked that this works.
-  It seems tolerable here, but a person should agree.
+  The project owner accepted this on December 29, 2026.
 - **Positions rest on TLS 1.3.**
   It makes fresh keys for each connection, and Iroh keeps them in memory.
   We found no trace of a message, an offer or an address on either disk afterwards.
@@ -281,47 +281,39 @@ Defer maps and real relay services too.
 Alice writes in School Parents.
 Bob and Dee independently carry her post into Book Club with different notes.
 Jo chooses Dee's path and carries it into Gardeners.
+Each of them has said whether to [leave their name out](../packages/the-hedgerow/two-arrivals.md#leave-my-name-out) beyond the team they said it in.
 Take School Parents and Book Club offline before a Gardeners reader opens the copy.
 
 [Walking through the cards](../packages/the-hedgerow/two-arrivals.md#whose-word-is-it) showed that, on a single card, signatures on the earlier steps prove nothing to a reader who knows only Jo, because Jo could have made them.
-So build it in two rounds, and label the unproven steps without pausing anything.
+So build it on Jo's word, and label the unproven steps without pausing anything.
 
-**First, Jo's word.**
 Jo's copy quotes Alice's post and Dee's note inside an ordinary signed Gardeners commit.
 Today's Hub can already check that commit.
 The card says whose word each line rests on.
 
+- Try every combination of Alice and Dee taking credit or leaving their names out.
+  Gardeners always sees Jo.
+  Search everything that Jo's app publishes there for the name, team, key and IDs of anyone who asked to be left out.
+- Let Jo leave out more than was asked, including Dee's note.
+- Bring two copies with the same post ID and different words.
+  Jo's app should show both.
 - Deliver Dee's carry twice.
   Jo should still see two choices, Bob's and Dee's.
   Only Dee's note should travel with Jo's copy.
-- Have Dee invent an Alice who doesn't exist, and a post by her.
+- Have Dee invent an Alice who doesn't exist, and a post that she takes credit for.
   No reader outside School Parents can tell.
 - Put a different Alice in Gardeners.
   Nothing connects her to the Alice on the card, and the card shouldn't let anyone think so.
 
 Show the card to someone who hasn't followed this work, and ask what they think it proves.
 
-**Then let the original signatures travel too**, for readers who also belong to an earlier team.
-Each carry is signed by its carrier, and names the source, the destination and the path before it.
-The Hub needs [two new calls](hub-calls.md#the-hedgerow), to sign a small statement and to say whose signature one is.
-
-- Have Dee put invented words in the real Alice's mouth.
-  Give them to two Gardeners readers, one of whom also belongs to School Parents, unknown to Jo.
-  That reader's app asks through its School Parents session, so each session still answers only for its own team.
-  Can it explain why it knows more than the other reader's?
-- Attach Bob's path to Jo's carry of Dee's by mistake.
-  Any reader's app should notice, because Jo's signature names Dee's path.
-- Have Jo change Dee's note on purpose and sign the result.
-  A reader from Book Club can tell.
-  One who knows only Jo can't.
-- Copy Dee's carry into a team she didn't name.
-  Any reader's app should see that it names another destination.
+**We've put off letting the original signatures travel.**
+A signature names its author, so none can travel for someone who asked to be left out.
+For someone who took credit, it helps only readers who share a team with them, and most of those could look for the original.
+It would still catch Dee putting false words under Alice's name.
+If the first version shows that this matters, the Hub needs [two new calls](hub-calls.md#the-hedgerow), to sign a small statement and to say whose signature one is.
 
 Leave out proof for strangers, and proof that Dee is one person in both teams.
-Only a reader who is in both teams could check the second, and nobody has needed it yet.
-The signatures may still be worth something to strangers.
-If three carriers who don't know each other bring posts signed by the same key, one author probably wrote them all.
-That would also let people link what an author says in different places, so weigh both before building on it.
 
 ## 5. Decide what earns a place in the framework
 

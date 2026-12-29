@@ -50,7 +50,8 @@ With only Jo's word, nothing here is new:
 | Fetch and publish through each session (exists) | Commits |
 | `POST /session/verify` on the Gardeners session (exists) | Jo signed this commit |
 
-If the original signatures travel too, two calls are missing:
+We've [put off](plan.md#4-carry-one-post-across-three-teams) letting the original signatures travel.
+If they ever do, two calls are missing:
 
 | The app asks | The Hub answers |
 | --- | --- |

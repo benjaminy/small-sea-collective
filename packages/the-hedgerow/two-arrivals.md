@@ -4,6 +4,9 @@ Can a reader tell whose advice they are passing along?
 Try this with three teams, one text post and two people who disagree.
 The first experiment can use paper cards and a person playing the Hub.
 
+The cards in the first two sections name everyone, as if they had all taken credit.
+[Leave my name out](#leave-my-name-out) then tries the usual case, where some haven't.
+
 ## What Jo sees
 
 Alice posts in School Parents.
@@ -60,15 +63,15 @@ For this trial, give each authored post and each deliberate carry its own stable
 Use letters on the cards.
 Two authors pasting the same words make two posts.
 
-| Record | What the person signs | Where the app first writes it |
+| Record | What it says | Where the app first writes it |
 | --- | --- | --- |
 | P | Alice's text and origin context | School Parents |
 | B | Bob's carry of P from School Parents to Book Club, with his stance and note | Book Club |
 | D | Dee's carry of P from School Parents to Book Club, with her stance and note | Book Club |
 | J | Jo's carry of P along path P → D from Book Club to Gardeners, with Jo's stance and note | Gardeners |
 
-Each carry binds the whole preceding path, including the earlier notes.
-Jo's app copies P and D into Gardeners along with J.
+Jo's app copies P and D into Gardeners along with J, leaving out any names it was asked to.
+Jo's signed commit there covers all three.
 A Gardeners reader can open the post while School Parents and Book Club are offline.
 The reader needs no session in either team.
 Jo writes nothing back into Book Club to announce the destination.
@@ -91,10 +94,74 @@ Run these variations with the same cards.
   Both Book Club carries disappear there.
   Gardeners still has P → D → J.
 - Replace D with B under J by mistake, leaving the signed bytes of J alone.
-  Even though the text and team names still match, J no longer names this path, and the reader's app or Hub should set it aside.
-  Jo could still sign a new carry that names any path at all.
+  Jo's commit covers the whole copy, so a swap made after Jo signed shows up as a bad signature.
+  A swap that Jo's own app made before signing doesn't, and only somebody from Book Club could notice.
+
+## Leave my name out
+
+People can answer to their teammates without being named to everyone else.
+So whoever writes or carries a post also [chooses](README.md#credit-beyond-your-own-team) what the next team is told: **leave my name out**, which is the default, or **give me credit**.
+
+Say that Alice leaves her name out, Bob takes credit and Dee leaves hers out.
+Book Club sees this.
+
+> **Someone, in another team**\
+> Free apple trees at the school gate on Saturday.
+> Bring a bag!
+>
+> **Bob · Opportunity** — We could plant these outside the library.\
+> **Dee · Question** — Does the school mean families only?
+> I'll ask.
+
+Everyone here knows Bob and Dee, so both are named whatever they chose.
+Their choices take effect when Jo carries one of them onward.
+Gardeners gets one of these.
+
+> **Someone, in another team**\
+> Free apple trees at the school gate on Saturday.
+> Bring a bag!
+>
+> **Bob · Book Club · Opportunity**\
+> We could plant these outside the library.
+>
+> **Jo · Question** — Does anyone here know the organiser?
+
+> **Someone, in another team**\
+> Free apple trees at the school gate on Saturday.
+> Bring a bag!
+>
+> **Someone, in another team · Question**\
+> Does the school mean families only?
+> I'll ask.
+>
+> **Jo · Question** — Does anyone here know the organiser?\
+> *To find out more, ask Jo.*
+
+What this turned up:
+
+- **A person and the team they spoke in go together.**
+  "Dee · School Parents → Book Club" would have told Gardeners which team Alice is in, after she asked to be left out.
+  So each line names one person and the team where they said it, or neither.
+- **One person's credit can say something about another.**
+  "Bob · Book Club" tells Gardeners that Jo is in Book Club.
+  Jo sees the outgoing card, and may leave out more than Bob asked.
+- **Notes can give people away, or stop making sense.**
+  "I'll ask" means little when nobody knows who said it.
+  Jo should be able to drop Dee's note, or say it in Jo's own words.
+- **Jo's app still has to see that Bob and Dee brought the same post.**
+  The post's ID does that.
+  It should be random, because one made from Alice's name or key would let someone test a guess.
+  Nothing proves that two copies with one ID match, so if the words differ, the app shows both.
+- **Everyone in School Parents still recognizes the post.**
+  A Gardeners reader who is also there knows that Alice wrote it.
+  That's fine, because Alice told that team herself.
+
+Ask someone playing Jo to predict each outgoing card before turning it over.
+Then ask a Gardeners reader whom they would go to with a question.
 
 ## Whose word is it?
+
+These cards name everyone again, because a name raises the harder question of whether to believe it.
 
 Jo was never in School Parents.
 Jo's Hub knows Dee, because Dee is in Book Club.
@@ -130,6 +197,7 @@ Today's Hub already checks that commit with `POST /session/verify`, so this need
 The path is Jo's claim.
 
 **The original signatures come too.**
+This is only possible for people who take credit, because a signature identifies its author.
 Alice's post and Dee's carry each keep their author's signature.
 That doesn't help a reader who knows only Jo.
 On this one card they would see good signatures by two keys that mean nothing to them, and a dishonest Jo could have made both.
@@ -138,7 +206,8 @@ It would also let readers link that author's posts, so we aren't building on it 
 It helps a reader who also belongs to School Parents or Book Club, because their Hub can say whose key it is.
 It also catches an honest mistake, such as one path's note landing on another, provided the reader's app checks.
 The Hub can't do this yet: it signs only whole Git commits, and checks them only for the session's own team and berth.
-Signing the source and the destination together would stop someone lifting Dee's carry into a third team.
+Signing the source and the destination together would stop someone lifting Dee's carry into a third team, but would also name both teams.
+We've put this off until the first version shows a need for it.
 
 **Evidence for strangers.**
 Something would have to convince a Gardeners reader that Dee belonged to School Parents, without Jo's word for it.
