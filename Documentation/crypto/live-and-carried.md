@@ -43,6 +43,19 @@ The project owner accepted that.
   We don't use one yet.
   It would see the same key each time a computer connects, so it could follow that computer around.
 
+## Known gaps
+
+- Alice's laptop can't show her that her phone is sharing.
+- Bob can't move a session from his phone to his laptop.
+  If the phone dies, Alice has to invite him again.
+- Bob's laptop lists an invitation that his phone has already answered.
+- If Alice's Hub crashes, its last invitations stay in her storage until she next shares with that team.
+- If Bob's removal is disputed, sharing with him continues, and nothing tells Alice.
+- Iroh briefly opens an extra network port when it starts, probably to ask a home router for access.
+  We saw no traffic on it, and the Python package can't turn it off.
+- The time of each carry goes along to the second, and the number of people who passed a post on is visible.
+- Two computers that belong to one person can't both post in The Hedgerow yet.
+
 ## Who decides what
 
 | The Hub | The app |
