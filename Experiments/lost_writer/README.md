@@ -23,7 +23,7 @@ Every one failed for the predicted reason.
 
 The rest of the story already works, and must keep working:
 
-- No folder is uploaded again for Bob's sake.
+- Nobody uploads any part of a folder for Bob's sake.
 - After the laptop edits `plans`, Bob can read every folder.
 - The laptop reads Bob's first edit.
 - Carol can read everything before and after, including both losing uploads.
@@ -32,7 +32,10 @@ The rest of the story already works, and must keep working:
 The test passes only while exactly these failures remain, each with its expected message.
 They are listed in `NOT_YET` in [the test](test_lost_writer.py).
 When one starts to work, the test fails until its line is deleted.
-**When the list is empty, the branch has done its job.**
+
+**An empty list won't prove everything.**
+The story checks who signed the commits, but nobody in it tries to upload something as somebody else.
+That needs a test of its own.
 
 ## What happened before, at `9fbf7e6`
 

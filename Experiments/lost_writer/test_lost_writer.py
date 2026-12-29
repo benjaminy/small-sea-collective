@@ -116,7 +116,10 @@ class Computer:
 
     def read_core_from(self, teammate):
         run(self.manager.fetch_teammate_core, TEAM, teammate)
-        return [o["outcome"] for o in self.manager.integrate_core_sources(TEAM)]
+        results = self.manager.integrate_core_sources(TEAM)
+        # A refusal is reported, not raised. No result means that there was nothing to take in.
+        if not results or any(r["outcome"] == "refused" or r["code"] for r in results):
+            raise RuntimeError(f"Core was not taken in: {results}")
 
     def teammate_store(self, teammate, niche):
         """Run one read of a teammate's folder through this computer's Hub."""
@@ -162,7 +165,7 @@ def outcome(call):
 def what_can_they_do(reader, writer_id, niche, cloud):
     """Fetch, open, check and use one folder (or the registry, if niche is None), each on its own."""
     prefix = sync.registry_path_prefix() if niche is None else sync.niche_path_prefix(niche)
-    row = {"fetch": "yes" if cloud.anyone_can_fetch(prefix) else "no"}
+    row = {"writer": writer_id, "fetch": "yes" if cloud.anyone_can_fetch(prefix) else "no"}
     in_store = reader.teammate_store(writer_id, niche)
 
     async def open_latest(store):
@@ -184,11 +187,12 @@ def what_can_they_do(reader, writer_id, niche, cloud):
     row["check"], fetched = outcome(lambda: in_store(fetch))
     if fetched is None:
         return row
+    git_dir = files._registry_git_dir(reader.device.files_root, reader.context) if niche is None else reader.git_dir(niche)
+    verdicts = run(signer.verify, git_dir, fetched.sha)["commits"]
+    row["commits"] = [(v["commit"], v["result"], v["teammate_id"]) for v in verdicts]
     if niche is None:
         row["use"], _ = outcome(lambda: run(files.merge_registry, *args, writer_id, signer=signer))
         return row
-    verdicts = run(signer.verify, reader.git_dir(niche), fetched.sha)["commits"]
-    row["commits"] = [(v["commit"], v["result"], v["teammate_id"]) for v in verdicts]
     if niche not in reader.folders:
         reader.check_out(niche)
     row["use"], _ = outcome(lambda: run(files.merge_niche, *args, niche, writer_id, signer=signer))
@@ -326,7 +330,7 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     (tmp_path / "device-a-files").rename(tmp_path / "lake-files")
 
     # 3. The laptop admits Bob, and he reads everything before anyone edits or pushes a folder.
-    before = cloud.etags()
+    puts_before = len(linked.spy.puts)
     bob = join("Bob", laptop, tmp_path, monkeypatch, minio_server_gen)
     for _ in range(2):
         laptop.device.watcher_pass()
@@ -334,8 +338,10 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     report["Bob reads Core"] = outcome(lambda: bob.read_core_from(alice_id))[0]
     report["Bob at once"] = {str(n): what_can_they_do(bob, alice_id, n, cloud) for n in folders}
     report["Bob at once"]["None"]["names"] = sorted(bob.niches())
-    after = cloud.etags()
-    report["folders uploaded again for Bob"] = sorted(k for k in before if k.count("/") > 1 and after[k] != before[k])
+    puts = sorted({key for _device, _bucket, key, _body in linked.spy.puts[puts_before:]})
+    of_folders = ("niches/", sync.registry_path_prefix())
+    report["folder uploads while Bob joined and read"] = [key for key in puts if key.startswith(of_folders)]
+    report["other uploads while Bob joined and read"] = [key for key in puts if not key.startswith(of_folders)]
 
     for who, reader in (("Bob", bob), ("Carol", carol)):
         for niche in RACES:
@@ -358,7 +364,7 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
 
     # 5. Bob publishes, and the laptop reads it.
     (bob_id,) = {t["id"] for t in laptop.manager.list_teammates(TEAM) if t["display_name"] == "Bob"}
-    bob.edit(LAPTOPS, "harvest: Bob's first edit\n")
+    bobs_commit = bob.edit(LAPTOPS, "harvest: Bob's first edit\n")
     bob.push(LAPTOPS)
     run(bob.manager.push_team, TEAM)
     for _ in range(2):
@@ -366,6 +372,9 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
         laptop.device.watcher_pass()
     report["laptop reads Bob's Core"] = outcome(lambda: laptop.read_core_from(bob_id))[0]
     report["laptop reads Bob's folder"] = outcome(lambda: laptop.files(sync.pull_via_hub, LAPTOPS, bob_id))[0]
+    report["who the laptop says wrote Bob's edit"] = [
+        (v["result"], v["teammate_id"]) for v in run(laptop.signer().verify, laptop.git_dir(LAPTOPS), bobs_commit)["commits"]
+        if v["commit"] == bobs_commit]
     report["laptop's copy"] = (laptop.folders[LAPTOPS] / "beds.txt").read_text()
 
     # 6. Carol still can.
@@ -394,8 +403,8 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
         for niche in folders[1:]:
             row = report[f"Bob {when}"][niche]
             check(f"Bob reads {niche} {when}", works(row) and row["text"] == words[niche], row)
-    again = report["folders uploaded again for Bob"]
-    check("no folder is uploaded again for Bob's sake", not again, again)
+    again = report["folder uploads while Bob joined and read"]
+    check("nobody uploads any part of a folder for Bob's sake", not again, again)
     for niche in RACES:
         for who in ("Bob", "Carol"):
             opened = report[f"{who} opens the losing upload in {niche}"]
@@ -406,6 +415,8 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     for claim in ("laptop reads Bob's Core", "laptop reads Bob's folder", "Carol reads Core"):
         check(claim, report[claim] == "yes", report[claim])
     check("the laptop has Bob's edit", report["laptop's copy"] == "harvest: Bob's first edit\n", report["laptop's copy"])
+    wrote = report["who the laptop says wrote Bob's edit"]
+    check("the laptop knows that Bob wrote it", wrote == [("authorized", bob_id)], wrote)
     for name, row in report["Carol after"].items():
         check(f"Carol reads {name} after", works(row), row)
 
@@ -415,6 +426,10 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
 
 
 def works(row):
-    """Every step succeeded, and the reader's Hub accepted every commit as Alice's."""
-    return ([row.get(k) for k in ("fetch", "open", "check", "use")] == ["yes"] * 4
-            and all(result == "authorized" for _commit, result, _who in row.get("commits", [])))
+    """Every step succeeded, and the reader's Hub says that the folder's owner wrote every commit.
+
+    That is who signed the commits. The Hub also checks who uploaded the files, and nobody
+    in this story tries to fool it, so passing here doesn't show that it would notice.
+    """
+    return ([row.get(k) for k in ("fetch", "open", "check", "use")] == ["yes"] * 4 and bool(row["commits"])
+            and all((result, who) == ("authorized", row["writer"]) for _commit, result, who in row["commits"]))
