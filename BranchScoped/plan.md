@@ -324,6 +324,15 @@ The last commit deletes the chain, the record of where each reader starts, the "
 - **A removal arrives during an upload.**
   Whichever happens first, the next upload uses the new key.
 
+**All of these now have tests, and all but one passed.**
+The removal cases are [a second story](../Experiments/lost_writer/README.md#what-happens-when-alice-removes-bob) with whole computers.
+
+**The one that failed: "Alice's computer can open his old uploads" isn't true of every computer.**
+Her laptop first heard of Bob after he had been removed, so it never got his keys.
+Her phone has them, but passes on only Alice's own keys.
+Linking already gives a new computer everything, teammates' keys included.
+Later deliveries between Alice's own computers could do the same, still marked as not hers to pass on.
+
 ### 6. Stop uploading everything again when someone joins
 
 The Manager and Files upload full history again so that newcomers can read it.

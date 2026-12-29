@@ -31,6 +31,7 @@ from small_sea_hub import backend as backend_module
 from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.server import app
 from small_sea_manager import provisioning as p
+from small_sea_manager import upload_key_delivery
 from small_sea_note_to_self.db import device_local_db_path
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_upload_key, link_device, publish_main
@@ -419,6 +420,25 @@ def test_the_first_upload_after_a_removal_uses_a_new_key(routed):
     assert key_of("three") == key_of("four") != before
     assert get(env, open_session(env, "Alice"), "/peer_cloud_file",
                path="bobs", teammate_id=env.bob_teammate.hex()).content == b"Bob's object"
+
+
+def test_a_removal_during_an_upload_counts_from_the_next_one(routed, monkeypatch):
+    env = routed
+    alice = open_session(env, "Alice", app_name="OtherApp")
+    seal = backend_module.uploads.seal
+    before = upload_key_delivery.current_key(env.root, env.alice, "ProjectX").label.hex()
+
+    def remove_then_seal(*args, **kwargs):
+        monkeypatch.setattr(backend_module.uploads, "seal", seal)
+        p.remove_teammate(env.root, env.alice, "ProjectX", env.bob_teammate.hex())
+        return seal(*args, **kwargs)
+
+    monkeypatch.setattr(backend_module.uploads, "seal", remove_then_seal)
+    keys = []
+    for path in ("during", "after", "later"):
+        assert put(env, alice, path, b"Alice's object").status_code == 200
+        keys.append(json.loads(env.stored[path].split(b"\n", 2)[1])["key"])
+    assert keys[0] == before != keys[1] == keys[2]
 
 
 # --- NoteToSelf (#270) ---

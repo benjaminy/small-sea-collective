@@ -74,6 +74,38 @@ Carol, who was there all along, could read everything before and after, includin
 - **The laptop could announce its own storage route after the phone was gone.**
   It had to do that before it could invite anyone.
 
+## What happens when Alice removes Bob?
+
+**Nothing uploaded by a computer that has heard about it opens for Bob, and a computer that hasn't heard goes on sharing with him.**
+A [second story](test_removal.py) ran on December 29, 2026, with the same kind of setup.
+Alice's laptop is asleep while her phone invites Bob and then removes him.
+I wrote down what I expected before each run.
+
+| What happens | Result |
+|---|---|
+| The phone uploads a folder's bundle, Alice removes Bob, and the phone uploads the link | Bob can't open the link; Carol opens both, though they have different keys |
+| The laptop uploads before it hears | Bob can open it |
+| The laptop uploads after it hears, though it never knew that Bob had joined | Bob can't open it, and Carol can |
+| Carol uploads before she hears, and again after | Bob opens the first and not the second |
+| Bob keeps working after his removal | the phone can open his new upload, but asks Alice before taking anything in |
+| The phone looks again at what Bob did while on the team | still accepted, without asking |
+
+This story can't show whether a computer that knows Bob, but hasn't heard that he is out, would pass him a new key.
+[A micro test](../../packages/small-sea-manager/tests/test_upload_key_delivery.py) shows that it doesn't.
+
+**Three things I hadn't expected:**
+
+- **Alice's laptop can't open anything in Bob's own storage, and her phone can.**
+  The laptop first heard of Bob after he was gone, so it never collected his keys.
+  The phone doesn't pass on a teammate's keys, even to the laptop.
+  The laptop still gets any of Bob's work that the phone took in and uploaded.
+- **The laptop couldn't finish a push until it had heard who Bob was.**
+  He had added a folder to the list that all of Alice's computers share, and the laptop couldn't tell whose signature that was.
+  The folder that it was pushing had already gone up.
+- **Then it asked Alice about that change, though her phone had already taken it in.**
+  Until she answers, the laptop can't finish a push.
+  [The design note](../../Documentation/removed-teammate-work.md#questions-this-leaves-open) had predicted the second question, but not that it would hold up her own work.
+
 ## What this doesn't show
 
 - Whether a dishonest laptop could mislead Bob about what the phone wrote.
@@ -86,7 +118,7 @@ So the losing uploads were encrypted with the same key chain that Bob later rece
 
 ## Run it
 
-It takes about 70 seconds and needs only the `minio` program.
+The two stories take about three minutes together, and need only the `minio` program.
 
 ```sh
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 .venv/bin/python -m pytest -q -s Experiments/lost_writer

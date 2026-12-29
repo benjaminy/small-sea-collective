@@ -96,6 +96,7 @@ The app should say so, because "accept" will otherwise sound like approval.
   If it is tiresome, D could apply when the person vouching is known to have taken in the removal.
 - **What about Carol's other computer?**
   It has its own list, so it may ask her again.
+  [A run on December 29](../Experiments/lost_writer/README.md#what-happens-when-alice-removes-bob) showed that this also stops the other computer from finishing a push, if the removed person had changed the list of folders.
   Sharing her answers between her devices would fix that.
 - **What does a new device do?**
   Its list is empty, so all of Alice's work is unseen.
@@ -108,7 +109,8 @@ The app should say so, because "accept" will otherwise sound like approval.
 - Putting the commits the remover had seen into the signed removal record, so that the whole team starts from one list.
   The Manager does not know what apps have fetched, and the record would show every teammate how far the remover had got.
 - Restoring Carol's ability to read Alice's old work from Alice's own storage.
-  Removal deletes the key, so Carol now needs another teammate's copy.
+  **Mostly done, December 29:** removal no longer deletes the key.
+  A computer that never had the key still needs another copy.
 - Removals that the team disputes.
 
 ## What would change our minds
