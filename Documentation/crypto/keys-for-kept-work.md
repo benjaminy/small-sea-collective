@@ -63,8 +63,8 @@ Everyone on the team holds the laptop's key, but only the laptop can sign as the
   A person's ID in the team is a fingerprint of their first key, and a computer that is linked later signs the link too.
   Without that, any teammate could have signed as Alice, or claimed her computer and so made her uploads unreadable.
 - **A computer accepts keys that someone left for it before they were removed.**
-  They open that person's old uploads and do nothing else.
-  Whether to accept the work is a separate question, and a person answers it.
+  Those keys open both earlier and later uploads made with them.
+  Opening isn't accepting: if this computer hadn't seen the work before, the Hub holds it back, and Files asks a person.
 - **Nobody uploads everything again when someone joins.**
   There is one exception.
   If Alice's removal of Bob comes into dispute, her Manager uploads all of Core once, because he never gets the key she used while he was out.

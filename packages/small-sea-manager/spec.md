@@ -1763,7 +1763,7 @@ The receiver uses those events only when called with `accept_introduction`, whic
 If it can't already trace the sender, it checks and projects them as Core integration would, and accepts the delivery only if, in the authority view rooted at the receiver's adopted anchor with removals applied, the sender is a device of the expected teammate and of no other.
 So a removed teammate cannot introduce another device.
 Otherwise it stores none of the events, so an introduction cannot undo a removal the receiver already holds.
-When the events are new, the receiver commits them to its Core; if that Git commit fails, the next receive with `accept_introduction` records the uncommitted `core.db` first.
+When the events are new, the receiver commits them to its Core; if that Git commit fails, the next Core integration or push records the uncommitted `core.db`, and so does the next receive with `accept_introduction` from a device it can trace.
 `fetch_teammate_core` uses this when a read fails with `upload_key_unavailable` or `device_ownership_unavailable`.
 The Hub's 409 names the device that signed the upload and the key that opens it.
 The Manager fetches that device's delivery through `/manager/upload_key_delivery`, then those of the teammate's other devices, because the first device may be gone.

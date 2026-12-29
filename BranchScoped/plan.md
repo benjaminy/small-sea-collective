@@ -4,7 +4,7 @@ This branch builds [the recommendation](../Documentation/crypto/keys-for-kept-wo
 
 Alice's phone is at the bottom of a lake.
 Her laptop invites Bob, and today he can't open a folder that the phone uploaded last until the laptop edits it.
-**When this branch is done, he opens it at once, and nobody edits or uploads anything again for his sake.**
+**When this branch is done, he opens it at once, and nobody edits or uploads a folder again for his sake.**
 
 Each computer gets one lasting key for everything it uploads, in place of a chain that steps forward with each upload.
 When a computer accepts someone, it sends them all of its keys, and those it holds from the same person's other computers.
@@ -198,7 +198,7 @@ We can still build most of it beforehand, so that **every commit passes its test
 
 **All seven pieces are done, so this is the place to stop for a review.**
 
-**Bob now opens everything at once**, and nobody uploads anything again for his sake.
+**Bob now opens everything at once**, and nobody uploads a folder again for his sake.
 The [lost-phone story](../Experiments/lost_writer/README.md) passes with nothing left on its list of failures.
 So do checks with real, separate processes: two people with two computers each, a key delivery that is blocked and later gets through, and a computer that loses power just after linking another.
 
@@ -391,6 +391,8 @@ The tablet couldn't tell whose upload that was, or read anything that builds on 
 Her other computers' deliveries already carried the records that say whose it was, and now the tablet uses them.
 It checks those records from its own anchor, just as it does when a new computer introduces itself.
 If none of her other computers knows the desktop either, the tablet still can't read past that upload.
+A review found that if Git failed while the tablet was recording this, trying the same delivery again didn't record it.
+Now it does; Core's next integration already did.
 
 ### 7. Bring the documents up to date
 

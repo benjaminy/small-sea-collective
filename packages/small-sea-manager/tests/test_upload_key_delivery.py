@@ -364,6 +364,48 @@ def test_a_computer_that_left_nothing_can_be_introduced_by_another(
     assert look({phone.id: left[phone.id]})[0] is False  # nothing more to learn
 
 
+@pytest.mark.parametrize("repair", ["the same delivery", "the next Core integration"])
+def test_an_introduction_that_git_failed_to_commit_is_recorded_later(team, monkeypatch, repair):
+    """The Hub had taken in the keys, so once the laptop is known no read fails and asks for a retry."""
+    phone, bob = team
+    laptop = phone.link_laptop()
+    phone.hear(laptop)
+    phone.receive(laptop.prepare()[phone.id], laptop)
+    left = {phone.id: phone.prepare()[bob.id].payload}
+    assert bob.receive(left[phone.id], phone)
+
+    def look():
+        return collect(bob, phone.teammate, left, laptop.id, laptop.key(), "device_ownership_unavailable")
+
+    def core_status():
+        return subprocess.run(
+            ["git", "-C", str(provisioning._team_sync_dir(*bob.me)), "status", "--porcelain", "core.db"],
+            capture_output=True, text=True, check=True).stdout
+
+    signed_repo = provisioning.core_signed_repo
+
+    def repo_that_cannot_commit(*args):
+        repo = signed_repo(*args)
+
+        def fail(message):
+            raise RuntimeError("git failed")
+        monkeypatch.setattr(repo, "commit", fail)
+        return repo
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provisioning, "core_signed_repo", repo_that_cannot_commit)
+        with pytest.raises(RuntimeError, match="git failed"):
+            look()
+    assert provisioning.has_heard_of_device(*bob.me, laptop.id)
+    assert core_status() != ""
+
+    if repair == "the same delivery":
+        assert look()[0] is False  # it teaches us nothing new
+    else:
+        bob.hear(phone)
+    assert core_status() == ""
+
+
 def test_a_known_computer_that_cannot_introduce_another_still_gives_its_keys(team):
     phone, bob = team
     left = {phone.id: phone.prepare()[bob.id].payload}

@@ -9,7 +9,8 @@ expired keys are deleted on every receive and runtime reconciliation, not only w
 and a distribution that expires unreceived is not retried (see the corrected question below).
 
 **Update (December 29):** these messages now carry [lasting upload keys](crypto/keys-for-kept-work.md) instead of Sender Keys, through `prepare_deliveries` and `receive_delivery`.
-A receiver now also accepts keys from a teammate who has since been removed, because they only open that person's old uploads.
+A receiver now also accepts keys from a teammate who has since been removed, because keys only open uploads.
+Whether to accept the work is decided separately.
 
 ## The case
 

@@ -297,6 +297,9 @@ def receive_delivery(
     if owners != {expected_teammate_id} and (owners or not accept_introduction):
         raise DeliveryRefused("The sender is not a computer of the expected teammate")
     sender_id = p.key_id_from_public(sender)
+    if owners and accept_introduction:
+        # An earlier introduction may have been stored but not recorded in Git.
+        p._record_uncommitted_core_database(root_dir, participant_hex, team_name)
     # The Hub may have kept this delivery's keys already and left the events to us.
     introduces = (owners and accept_introduction and looking_for is not None
                   and not p.has_heard_of_device(root_dir, participant_hex, team_name, looking_for))
@@ -315,9 +318,6 @@ def receive_delivery(
     if not owners:
         p._accept_device_introduction(
             root_dir, participant_hex, team_name, team_id, expected_teammate_id, sender_id, events)
-    elif accept_introduction:
-        # An earlier introduction may have been stored but not recorded in Git.
-        p._record_uncommitted_core_database(root_dir, participant_hex, team_name)
     if introduces:
         try:
             p._accept_device_introduction(
