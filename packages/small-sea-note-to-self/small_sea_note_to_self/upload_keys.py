@@ -1,0 +1,120 @@
+"""Storage for the lasting keys that encrypt uploads to a team.
+
+Nothing uses this yet. It will replace sender_keys.py.
+
+Each computer makes its own keys and uses one at a time. It holds the keys of
+everyone whose uploads it can open, filed by team and by the label that each
+key's secret produces. Holding a key says nothing about who made an upload:
+only the upload's signature does that.
+
+A computer passes on its own keys and those of the same person's other
+computers, because one of those may be gone when a newcomer arrives. It never
+passes on a teammate's key.
+
+Each of our own keys carries the removals that its maker knew about, by the ID
+of each removal's record. That answers two questions:
+
+- Does this computer need a new key? Yes, if it has heard of a removal that its
+  key doesn't list.
+- May it pass a key on? Not if the key lists a removal that it hasn't heard of,
+  because it might still be sending keys to the person who was removed.
+
+Experiments/keys_for_kept_work/REMOVALS.md tried these rules in a small model.
+
+Every function takes an open connection to the device-local database, and the
+caller owns the transaction. Nothing here deletes a key.
+"""
+
+import json
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from cuttlefish.uploads import label_for, new_secret
+
+
+@dataclass(frozen=True)
+class OwnKey:
+    """A key made by one of this person's computers."""
+
+    secret: bytes
+    removals_known: frozenset[bytes]
+
+    @property
+    def label(self) -> bytes:
+        return label_for(self.secret)
+
+
+def start_new_key(conn: sqlite3.Connection, team_id: bytes, removals_heard: Iterable[bytes]) -> OwnKey:
+    """Make a key and use it for uploads from now on. Older keys stay readable."""
+    key = OwnKey(new_secret(), frozenset(removals_heard))
+    save_own_keys(conn, team_id, [key])
+    conn.execute(
+        "INSERT INTO upload_key_in_use (team_id, label) VALUES (?, ?) "
+        "ON CONFLICT (team_id) DO UPDATE SET label = excluded.label",
+        (team_id, key.label),
+    )
+    return key
+
+
+def key_in_use(conn: sqlite3.Connection, team_id: bytes) -> OwnKey | None:
+    row = conn.execute(
+        "SELECT secret, removals_known FROM upload_key JOIN upload_key_in_use USING (team_id, label) "
+        "WHERE team_id = ?",
+        (team_id,),
+    ).fetchone()
+    return _own_key(*row) if row is not None else None
+
+
+def needs_new_key(conn: sqlite3.Connection, team_id: bytes, removals_heard: Iterable[bytes]) -> bool:
+    """Has this computer no key yet, or heard of a removal since it made the one in use?"""
+    current = key_in_use(conn, team_id)
+    return current is None or not frozenset(removals_heard) <= current.removals_known
+
+
+def find_secret(conn: sqlite3.Connection, team_id: bytes, label: bytes) -> bytes | None:
+    """Return the secret that an upload names, whoever made it."""
+    row = conn.execute(
+        "SELECT secret FROM upload_key WHERE team_id = ? AND label = ?", (team_id, label)
+    ).fetchone()
+    return row[0] if row is not None else None
+
+
+def save_own_keys(conn: sqlite3.Connection, team_id: bytes, keys: Iterable[OwnKey]) -> None:
+    """Keep keys from one of this person's own computers.
+
+    If a teammate sent one of them first, it now becomes ours to pass on.
+    """
+    conn.executemany(
+        "INSERT INTO upload_key (team_id, label, secret, removals_known) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (team_id, label) DO UPDATE "
+        "SET removals_known = COALESCE(removals_known, excluded.removals_known)",
+        [(team_id, key.label, key.secret, json.dumps(sorted(r.hex() for r in key.removals_known)))
+         for key in keys],
+    )
+
+
+def save_teammate_secrets(conn: sqlite3.Connection, team_id: bytes, secrets: Iterable[bytes]) -> None:
+    """Keep keys that a teammate sent. They never change a key that we already hold."""
+    conn.executemany(
+        "INSERT INTO upload_key (team_id, label, secret) VALUES (?, ?, ?) "
+        "ON CONFLICT (team_id, label) DO NOTHING",
+        [(team_id, label_for(secret), secret) for secret in secrets],
+    )
+
+
+def keys_to_pass_on(
+    conn: sqlite3.Connection, team_id: bytes, removals_heard: Iterable[bytes]
+) -> list[OwnKey]:
+    """Return this person's keys, except any whose maker had heard more than we have."""
+    heard = frozenset(removals_heard)
+    rows = conn.execute(
+        "SELECT secret, removals_known FROM upload_key "
+        "WHERE team_id = ? AND removals_known IS NOT NULL ORDER BY label",
+        (team_id,),
+    ).fetchall()
+    return [key for key in (_own_key(*row) for row in rows) if key.removals_known <= heard]
+
+
+def _own_key(secret: bytes, removals_known: str) -> OwnKey:
+    return OwnKey(secret, frozenset(bytes.fromhex(r) for r in json.loads(removals_known)))

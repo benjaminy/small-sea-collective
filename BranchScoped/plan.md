@@ -196,7 +196,13 @@ We can still build most of it beforehand, so that **every commit passes its test
 6. Show that the lost-phone story passes.
 7. Delete the old code in a commit of its own.
 
-**Pieces 1 and 2 are done.**
+**Pieces 1 to 3 are done.**
+
+The new storage is in [upload_keys.py](../packages/small-sea-note-to-self/small_sea_note_to_self/upload_keys.py), and nothing uses it yet.
+It records one thing the plan hadn't mentioned: whether a key was made by one of this person's own computers.
+Alice's laptop holds Carol's keys too, and must never pass those on.
+A teammate's delivery can't change how the laptop treats a key of Alice's.
+
 The rule is described [above](#2-comparing-lists-of-members-can-miss-a-removal).
 
 I searched this computer for teams, without changing any.

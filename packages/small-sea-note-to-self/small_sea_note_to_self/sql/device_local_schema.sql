@@ -60,6 +60,24 @@ CREATE TABLE IF NOT EXISTS peer_sender_key (
     PRIMARY KEY (team_id, sender_device_key_id, chain_id)
 );
 
+-- Keys that open uploads, ours and our teammates'. See upload_keys.py.
+CREATE TABLE IF NOT EXISTS upload_key (
+    team_id BLOB NOT NULL,
+    label BLOB NOT NULL,
+    secret BLOB NOT NULL,
+    -- For a key made by one of this person's computers: a JSON list of the
+    -- removals that computer knew about when it made the key.
+    -- NULL for a teammate's key, which is not ours to pass on.
+    removals_known TEXT,
+    PRIMARY KEY (team_id, label)
+);
+
+-- The key that this computer encrypts with now.
+CREATE TABLE IF NOT EXISTS upload_key_in_use (
+    team_id BLOB PRIMARY KEY,
+    label BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS linked_team_bootstrap_session (
     bootstrap_id BLOB PRIMARY KEY,
     team_id BLOB NOT NULL,

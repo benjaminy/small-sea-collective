@@ -34,9 +34,12 @@ def _stamp_future_version(db_path, version):
 
 
 def _mark_as_version(conn, version):
-    """Make a device-local database pass for an older one: take out what schema 24 added."""
-    for column in ("core_head", "sender_chain_id"):
-        conn.execute(f"ALTER TABLE pending_linked_team_bootstrap DROP COLUMN {column}")
+    """Make a device-local database pass for an older one: take out what later schemas added."""
+    for table in ("upload_key", "upload_key_in_use"):
+        conn.execute(f"DROP TABLE {table}")
+    if version < 24:
+        for column in ("core_head", "sender_chain_id"):
+            conn.execute(f"ALTER TABLE pending_linked_team_bootstrap DROP COLUMN {column}")
     conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -144,6 +147,7 @@ def test_schema_13_upgrade_preserves_keys_credentials_and_other_tables(tmp_path)
 
     db_path = tmp_path / "device_local.db"
     initialize_device_local_db(db_path)
+    tables_before = _table_names(db_path)
     _, distribution = create_sender_key(b"team", b"device")
     record = replace(
         receiver_record_from_distribution(distribution),
@@ -165,7 +169,6 @@ def test_schema_13_upgrade_preserves_keys_credentials_and_other_tables(tmp_path)
         conn.execute("INSERT INTO cloud_storage_credential (cloud_storage_id, secret_key) VALUES (?, ?)",
                      (b"cloud", "keep-this-secret"))
         _mark_as_version(conn, 13)
-    tables_before = _table_names(db_path)
 
     initialize_device_local_db(db_path)
     initialize_device_local_db(db_path)
@@ -270,3 +273,22 @@ def test_schema_23_upgrade_keeps_earlier_links_without_guessing_what_they_brough
         assert conn.execute(
             "SELECT bootstrap_bundle, core_head, sender_chain_id FROM pending_linked_team_bootstrap"
         ).fetchall() == [("bundle", None, None)]
+
+
+def test_schema_24_upgrade_adds_upload_keys_and_keeps_everything_else(tmp_path):
+    fresh, db_path = tmp_path / "fresh.db", tmp_path / "device_local.db"
+    initialize_device_local_db(fresh)
+    initialize_device_local_db(db_path)
+    link = (b"link", b"team", b"device", b"key", "bundle", "then", "head", b"chain")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO pending_linked_team_bootstrap VALUES (?, ?, ?, ?, ?, ?, ?, ?)", link)
+        _mark_as_version(conn, 24)
+    assert "upload_key" not in _table_names(db_path)
+
+    initialize_device_local_db(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == LOCAL_SCHEMA_VERSION
+        assert conn.execute("SELECT * FROM pending_linked_team_bootstrap").fetchall() == [link]
+    for table in _table_names(fresh):
+        assert _columns(db_path, table) == _columns(fresh, table)

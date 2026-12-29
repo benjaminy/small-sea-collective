@@ -102,6 +102,7 @@ Stores this participant's personal Small Sea metadata. The Hub reads it to know 
 | `team_device_key_secret` | Local private-key refs for this device's team keys |
 | `team_sender_key` | Local sender-chain runtime state |
 | `peer_sender_key` | Local receiver-chain runtime state |
+| `upload_key`, `upload_key_in_use` | Lasting keys for uploads, and which one this device encrypts with; nothing uses them yet |
 
 Schema versions are tracked independently via SQLite `PRAGMA user_version`.
 

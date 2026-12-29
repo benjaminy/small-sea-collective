@@ -6,7 +6,7 @@ from pathlib import Path
 SHARED_DB_FILENAME = "core.db"
 LOCAL_DB_FILENAME = "device_local.db"
 SHARED_SCHEMA_VERSION = 61
-LOCAL_SCHEMA_VERSION = 24
+LOCAL_SCHEMA_VERSION = 25
 
 
 class FutureNoteToSelfDatabaseVersionError(Exception):
@@ -103,7 +103,7 @@ def initialize_device_local_db(local_db_path: str | Path) -> None:
 
 def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> None:
     """Preserve local keys and credentials while upgrading the device's tables."""
-    if current_version not in (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23):
+    if current_version not in (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24):
         raise NotImplementedError(
             "Pre-alpha NoteToSelf device-local DB migrations are not supported "
             f"from schema {current_version} to {LOCAL_SCHEMA_VERSION}. "
@@ -153,9 +153,13 @@ def _migrate_device_local_db(conn: sqlite3.Connection, current_version: int) -> 
             "FROM redistribution_delivery WHERE first_iteration IS NOT NULL"
         )
         conn.execute("ALTER TABLE redistribution_delivery DROP COLUMN first_iteration")
-    # Earlier links don't say what their bundles brought.
-    conn.execute("ALTER TABLE pending_linked_team_bootstrap ADD COLUMN core_head TEXT")
-    conn.execute("ALTER TABLE pending_linked_team_bootstrap ADD COLUMN sender_chain_id BLOB")
+    if current_version < 24:
+        # Earlier links don't say what their bundles brought.
+        conn.execute("ALTER TABLE pending_linked_team_bootstrap ADD COLUMN core_head TEXT")
+        conn.execute("ALTER TABLE pending_linked_team_bootstrap ADD COLUMN sender_chain_id BLOB")
+    for table in ("upload_key", "upload_key_in_use"):
+        start = schema.index(f"CREATE TABLE IF NOT EXISTS {table} (")
+        conn.execute(schema[start:schema.index(";", start) + 1])
 
 
 def initialize_bootstrap_local_state(root_dir: str | Path, participant_hex: str) -> Path:
