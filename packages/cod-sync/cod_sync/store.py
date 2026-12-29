@@ -701,9 +701,6 @@ class ExplicitProxyStore(_HubStore):
 
     Used during invitation acceptance, when the inviter's repository must be
     read before any peer relationship exists. Requires a NoteToSelf session.
-    download_transform, when
-    given, receives each whole downloaded object, so a bundle is held in
-    memory rather than streamed to disk.
     """
 
     def __init__(
@@ -713,7 +710,6 @@ class ExplicitProxyStore(_HubStore):
         url: str,
         bucket: str,
         client: httpx.AsyncClient,
-        download_transform=None,
         read_url: str = "",
     ):
         super().__init__(session_hex, client)
@@ -721,7 +717,6 @@ class ExplicitProxyStore(_HubStore):
         self._url = url
         self._bucket = bucket
         self._read_url = read_url
-        self._download_transform = download_transform
 
     def _download_endpoint(self, cloud_path: str):
         params = {
@@ -736,21 +731,10 @@ class ExplicitProxyStore(_HubStore):
 
     _sends_expect_present = True
 
-    def _transform(self, data: bytes) -> bytes:
-        if self._download_transform is None:
-            return data
-        return self._download_transform(data)
-
-    async def _download(
-        self, cloud_path: str, expect_present: bool = False
-    ) -> Tuple[bytes, Optional[str]]:
-        data, etag = await super()._download(cloud_path, expect_present)
-        return self._transform(data), etag
-
-    async def download_bundle(self, bundle_uid: str, local_path) -> None:
-        data, _etag = await super()._download(bundle_path(bundle_uid), expect_present=True)
-        with open(local_path, "wb") as handle:
-            handle.write(self._transform(data))
+    async def get_object(self, cloud_path: str) -> bytes:
+        """Return one stored object that isn't part of a chain, and that should be there."""
+        data, _etag = await self._download(cloud_path, expect_present=True)
+        return data
 
 
 class BootstrapProxyStore(_HubStore):

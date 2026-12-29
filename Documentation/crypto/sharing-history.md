@@ -206,7 +206,7 @@ Keep Carol's copy offline as an independent check.
    Use the [bootstrap transcript](../bootstrap-trust.md#entry-path-invitation) as a proposed trust model.
    Bob supplies a fresh device key and the humans authenticate the exchange.
    Record exactly what Bob learns before the Manager authorizes release.
-   Today's [invitation](pairwise-key-delivery.md#the-invitation-token) already contains secrets.
+   Today's [invitation](pairwise-key-delivery.md#the-invitation-token) already contains a secret, the key to one copy of Core.
    A control using a manually authenticated, key-free offer must be labelled as such.
 3. **Give Bob the selected history.**
    Bind the team, berth, recipient device, attempt, selected head, and archive digest to Alice's signed response.

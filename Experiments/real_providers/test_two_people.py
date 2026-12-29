@@ -94,6 +94,7 @@ from test_support import (
     minio_server_gen,
     ntfy_server,  # noqa: F401  (pytest fixture, started on demand)
     reserve_ports,
+    upload_invitations,
 )
 
 
@@ -499,6 +500,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 invitee_label="Bob",
             )
             _push_core(alice_http, alice_root, alice_core, alice)
+            upload_invitations(alice_http, alice_root, alice, TEAM)
 
         with report.step("bob accepts the invitation"):
             bob_manager = TeamManager(bob_root, bob, _http_client=bob_http)
@@ -555,6 +557,8 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             # Bob must integrate Alice's Core authority events before his Hub
             # can authorize Alice's signed Files history.
             _push_core(alice_http, alice_root, alice_core, alice)
+            assert _wait_until(lambda: _device_local_rows(
+                alice_root, alice, "SELECT 1 FROM redistribution_delivery")), "Alice's Hub left Bob no sender key"
             anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
             outcomes = bob_manager.integrate_core_sources(TEAM)
             assert [o["outcome"] for o in outcomes] == ["integrated"], outcomes

@@ -234,6 +234,7 @@ def make_team(alice, bob):
     invitation = provisioning.create_invitation(
         alice.root, alice.id, TEAM, {"protocol": "s3", "url": alice.storage["endpoint"]}, invitee_label="Bob")
     alice.send_core()
+    anyio.run(alice.manager.upload_invitation_snapshots, TEAM)
 
     acceptance = accept_and_export(bob.manager, invitation)
     bob_teammate = acceptance_record_from_courier(acceptance)["author_teammate_id"]

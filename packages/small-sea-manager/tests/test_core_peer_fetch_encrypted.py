@@ -9,10 +9,9 @@ Both participant orderings are exercised against separately configured storage
 and Hub routes.
 They are staged as two invitations in opposite directions, in two teams, over
 one shared setup.
-Both reads are invitee-reads-inviter: reading a teammate the other way round
-inside a single team needs that teammate's sender key redistributed, and
-redistribution needs the membership certificate to travel back over the Core
-chain, which is the integration #185 deliberately does not perform.
+The first reads are invitee-reads-inviter. The invitee joins from the copy of
+Core that the invitation names, which gives them none of the inviter's keys, and
+collects those after the admission from what the inviter's Hub leaves for them.
 
 What is proved: a fetch through the encrypted Core session imports the peer's
 published head, parks it under that teammate's ref, and leaves local `main`
@@ -20,6 +19,7 @@ alone. What is not proved, here or anywhere in #185: that the head was authored
 by that teammate, or that it may be integrated.
 """
 
+import base64
 import json
 import pathlib
 import sqlite3
@@ -31,10 +31,15 @@ import small_sea_hub.backend as SmallSea
 import small_sea_manager.provisioning as Provisioning
 from botocore.config import Config as BotoConfig
 from cod_sync.repo import Repo
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cuttlefish import envelope, group
 from fastapi.testclient import TestClient
 from small_sea_hub.server import _register_session_peers, _watcher_pass
 from small_sea_hub.server import app as hub_app
+from small_sea_manager import invitation_snapshot
 from small_sea_manager.manager import (
+    InvitationNotUploadedError,
     PeerSenderKeyUnavailableError,
     TeamManager,
     core_peer_latest_ref,
@@ -94,9 +99,8 @@ def _core_berth_id_hex(root, participant_hex, team_name):
 def _invite(root, inviter, inviter_hex, invitee, team_name, inviter_minio):
     """Run one whole invitation and return (inviter_teammate_id, admission_package_token).
 
-    Publication is encrypted throughout, which is what the invitee's clone of
-    the inviter's chain has to decrypt with the sender key carried in the
-    token.
+    Publication is encrypted throughout. No Hub watcher runs here, so the
+    invitee has none of the inviter's keys yet.
     """
     team = Provisioning.create_team(root, inviter_hex, team_name)
     allocation = Provisioning.get_berth_cloud_allocation_for_berth(
@@ -166,12 +170,45 @@ def teams(playground_dir, minios):
     )
 
 
+def _hub_pass(*watching, team_name):
+    """Run one pass of the Hub's watcher for these people's sessions in one team."""
+    backend = hub_app.state.backend
+    hub_app.state.watched_sessions = {}
+    hub_app.state.watched_peers = {}
+    hub_app.state.peer_counts = {}
+    hub_app.state.peer_signal_events = {}
+    hub_app.state.ntfy_listener_berths = set()
+    hub_app.state.logger = backend.logger
+    for nickname in watching:
+        token = backend.open_session(
+            nickname, "SmallSeaCollectiveCore", team_name, "Smoke Tests", mode="encrypted")
+        _register_session_peers(token.hex())
+    anyio.run(_watcher_pass, hub_app)
+
+
+def _publish_something_new(teams, writer, team_name):
+    manager = teams[writer]
+    repo = manager._signing_team_repo(team_name)
+    (repo.work_tree / "note.txt").write_text("Something new.\n")
+    repo.stage(["note.txt"])
+    head = repo.commit("Something new")
+    anyio.run(manager.push_team, team_name)
+    return head
+
+
 def _probe(teams, *, team_name, reader, writer, teammate_id):
     """Fetch the inviter's Core chain as the invitee, and check what landed."""
     reader_manager = teams[reader]
     published_head = _team_repo(teams["root"], teams[f"{writer}_hex"], team_name).resolve_ref(_MAIN)
     repo = _team_repo(teams["root"], teams[f"{reader}_hex"], team_name)
     main_before = repo.resolve_ref(_MAIN)
+
+    # The invitation gave the reader a copy of Core and no keys.
+    with pytest.raises(PeerSenderKeyUnavailableError):
+        anyio.run(reader_manager.fetch_teammate_core, team_name, teammate_id)
+    # The writer's Hub knows the reader's prekey from the acceptance, and leaves
+    # a delivery. The reader's Manager collects it when its read fails.
+    _hub_pass(writer.capitalize(), team_name=team_name)
 
     result = anyio.run(reader_manager.fetch_teammate_core, team_name, teammate_id)
 
@@ -196,6 +233,10 @@ def _probe(teams, *, team_name, reader, writer, teammate_id):
     assert parked[0].is_maximal
     assert parked[0].head_sha == published_head
 
+    newer = _publish_something_new(teams, writer, team_name)
+    result = anyio.run(reader_manager.fetch_teammate_core, team_name, teammate_id)
+    assert result.current_head_sha == newer
+
 
 def test_the_invitee_fetches_the_inviters_core_chain(teams):
     _probe(
@@ -217,6 +258,109 @@ def test_the_same_fetch_works_with_the_invitation_direction_reversed(teams):
     )
 
 
+def _every_object(minio, bucket):
+    s3 = _s3(minio)
+    return {
+        entry["Key"]: s3.get_object(Bucket=bucket, Key=entry["Key"])["Body"].read()
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+        for entry in page.get("Contents", [])
+    }
+
+
+def test_someone_with_a_leaked_invitation_can_open_only_its_copy_of_the_team(teams, minios):
+    """Mallory gets the invitation meant for Carol, and Alice never completes it."""
+    root, alice = teams["root"], teams["alice"]
+    leaked = alice.create_invitation(_ALICE_TEAM, invitee_label="Carol")
+    anyio.run(alice.push_team, _ALICE_TEAM)
+    token = json.loads(base64.b64decode(leaked))
+    proposal_id = bytes.fromhex(token["proposal_id"])
+
+    # The key to that copy is the only secret in the invitation.
+    assert set(token) == {
+        "payload_version", "spine_origin", "proposal_id", "nonce", "team_name", "team_id",
+        "inviter_teammate_id", "inviter_display_name", "inviter_cloud", "inviter_bucket",
+        "invitation_id", "invitee_label",
+        "invitee_teammate_id", "inviter_device_key_id", "snapshot",
+        "authority_anchor", "authority_anchor_signature",
+    }
+    assert set(token["snapshot"]) == {"key", "head", "sha256"}
+    assert set(token["inviter_cloud"]) == {"protocol", "url", "read_url"}
+
+    # It opens that copy, and nothing else in Alice's storage.
+    objects = _every_object(minios[0], token["inviter_bucket"])
+    path = Provisioning.invitation_snapshot_path(proposal_id)
+    assert len([name for name in objects if name.startswith("invitations/")]) == 2
+    invitation_snapshot.open_sealed(token["snapshot"], objects.pop(path), proposal_id)
+    key = AESGCM(bytes.fromhex(token["snapshot"]["key"]))
+    published = 0
+    for data in objects.values():
+        with pytest.raises(invitation_snapshot.SnapshotRefused):
+            invitation_snapshot.open_sealed(token["snapshot"], data, proposal_id)
+        if data.startswith(envelope.GROUP_FORMAT.encode()):
+            message = envelope.deserialize_group_message(data)
+            with pytest.raises(InvalidTag):
+                key.decrypt(message.iv, message.ciphertext, group._associated_data(
+                    bytes.fromhex(token["team_id"]), message.context,
+                    message.sender_device_key_id, message.sender_chain_id, message.iteration))
+            published += 1
+    assert published > 0
+
+    # Mallory can join as far as a newcomer can alone. Alice's Hub leaves no
+    # keys for someone she hasn't admitted, so her Core stays closed.
+    mallory_hex = Provisioning.create_new_participant(root, "Mallory")
+    Provisioning.add_cloud_storage(
+        root, mallory_hex, protocol="s3", url=minios[1]["endpoint"],
+        access_key=minios[1]["access_key"], secret_key=minios[1]["secret_key"])
+    mallory = TeamManager(root, mallory_hex, _http_client=TestClient(hub_app))
+    accept_and_export(mallory, leaked)
+    _publish_something_new(teams, "alice", _ALICE_TEAM)
+    _hub_pass("Alice", team_name=_ALICE_TEAM)
+    with pytest.raises(PeerSenderKeyUnavailableError):
+        anyio.run(mallory.fetch_teammate_core, _ALICE_TEAM, teams["alice_teammate_id"])
+
+
+def test_an_invitation_is_refused_if_its_copy_of_the_team_was_exchanged(teams, minios):
+    """Whoever holds the invitation has the key, and so could lock other contents with it."""
+    root, alice = teams["root"], teams["alice"]
+    genuine = alice.create_invitation(_ALICE_TEAM, invitee_label="Carol")
+    anyio.run(alice.push_team, _ALICE_TEAM)
+    token = json.loads(base64.b64decode(genuine))
+    proposal_id = bytes.fromhex(token["proposal_id"])
+    carol_hex = Provisioning.create_new_participant(root, "Carol")
+    carol = TeamManager(root, carol_hex, _http_client=TestClient(hub_app))
+
+    key, nonce = bytes.fromhex(token["snapshot"]["key"]), b"n" * 12
+    other = b"another history"
+    forged = envelope.pack(
+        envelope.INVITATION_SNAPSHOT_FORMAT, {"nonce": nonce.hex()},
+        AESGCM(key).encrypt(nonce, other, invitation_snapshot._bound_to(proposal_id)))
+    path = Provisioning.invitation_snapshot_path(proposal_id)
+    s3, bucket = _s3(minios[0]), token["inviter_bucket"]
+    s3.put_object(Bucket=bucket, Key=path, Body=forged)
+    with pytest.raises(invitation_snapshot.SnapshotRefused, match="not the one this invitation names"):
+        anyio.run(carol.accept_invitation, genuine)
+
+    # A real later copy of the same team, with an invitation altered to name it.
+    _publish_something_new(teams, "alice", _ALICE_TEAM)
+    repo = _team_repo(root, teams["alice_hex"], _ALICE_TEAM)
+    token["snapshot"], sealed = invitation_snapshot.seal(repo, repo.head(), proposal_id)
+    s3.put_object(Bucket=bucket, Key=path, Body=sealed)
+    altered = base64.b64encode(json.dumps(token).encode()).decode()
+    with pytest.raises(ValueError, match="anchor signature is invalid"):
+        anyio.run(carol.accept_invitation, altered)
+    assert not (root / "Participants" / carol_hex / _ALICE_TEAM / "Sync").exists()
+
+
+def test_accepting_before_the_copy_is_uploaded_says_what_to_do(teams):
+    root, alice = teams["root"], teams["alice"]
+    token = alice.create_invitation(_ALICE_TEAM, invitee_label="Carol")
+    carol_hex = Provisioning.create_new_participant(root, "Carol")
+    carol = TeamManager(root, carol_hex, _http_client=TestClient(hub_app))
+    with pytest.raises(InvitationNotUploadedError, match="Ask them to push the team"):
+        anyio.run(carol.accept_invitation, token)
+
+    anyio.run(alice.push_team, _ALICE_TEAM)
+    assert anyio.run(carol.accept_invitation, token)["join"] == "complete"
 
 
 def test_admission_import_alone_does_not_let_the_inviter_read_the_invitee(teams):

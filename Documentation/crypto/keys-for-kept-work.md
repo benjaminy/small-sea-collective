@@ -165,10 +165,10 @@ What this leaves open:
   Bob can then read what the phone uploads next, before the phone itself has accepted him.
   I'd allow it, because both computers belong to Alice and she chose to invite him.
 - **What should an invitation carry?**
-  Today's [invitation token](pairwise-key-delivery.md#the-invitation-token) holds the inviter's keys in readable form.
+  Until December 28, 2026, the [invitation token](pairwise-key-delivery.md#the-invitation-token) held the inviter's keys in readable form.
   With lasting keys, anyone who saw a token could open all of the inviter's past uploads, and future ones until the key changed.
-  I'd send the keys only in a sealed message, after Bob's computer has proved which key is his.
-  That changes how Bob gets his first copy of Core, so it needs its own test.
+  Now it holds only a key to one copy of Core, made for that invitation.
+  Alice's lasting keys reach Bob in a sealed message, after his computer has proved which key is his.
 
 ## What would change our minds
 

@@ -564,16 +564,26 @@ See §Invitation Protocol for the full step-by-step.
 
 #### Create invitation
 
-Initiates an invitation proposal: allocates a fresh UUIDv7 `teammate_id` for the prospective invitee, records the inviter's signed proposal in team DB, commits and pushes, and returns a proposal token for out-of-band delivery to the invitee.
+Initiates an invitation proposal: allocates a fresh UUIDv7 `teammate_id` for the prospective invitee, records the inviter's signed proposal in team DB, commits, and returns a token for out-of-band delivery to the invitee.
+
+The invitee has none of the team's keys yet, so provisioning also packs the committed Core into one bundle, the **snapshot**, and locks it with a new key that is used for nothing else.
+The Manager asks the Hub to store it (`POST /manager/invitation_snapshot`) when the person creates the invitation.
+If that fails, the locked copy waits in the team's `InvitationSnapshots` folder and goes with the next push, and the web page and command line say so.
+Until then the invitation can't be accepted.
 The current implementation uses a team-history commit hash plus a governance digest as a single-snapshot anchor.
 The future core event envelope uses parent event IDs; the admission extension decides what those parents mean for proposal eligibility.
 
 Current inputs: `team_name`, optional `invitee_label`, `role` (default: steward).
 
 Token contents: proposal ID, nonce, team name, inviter teammate ID, inviter display
-name, inviter cloud endpoint (protocol + URL only — no credentials), and the
-pre-allocated invitee `teammate_id`. Privacy is provided by E2E encryption
-(issue #0008), not by access control.
+name, inviter cloud endpoint (protocol + URL only — no credentials), the
+pre-allocated invitee `teammate_id`, the ID of the inviter's device key, the
+invitee label, and the snapshot's key, head and SHA-256.
+The inviter's device signs the IDs, the snapshot fields and the authority anchor.
+
+The token holds none of the inviter's lasting keys.
+Someone who sees it, and can download from the inviter's storage, can read the whole history of Core up to the invitation, and nothing the inviter uploads later.
+Nothing deletes a snapshot yet, so that stays true after the invitation is accepted or revoked.
 
 The proposal shell can become visible to other participants as soon as it is pushed — before the invitee is contacted.
 
@@ -595,10 +605,11 @@ and one-shot; route preparation is a separate, retryable Manager step.
 Phase 1, `provisioning.accept_invitation(...)`. All cloud I/O goes through the
 Hub:
 
-1. Opens a NoteToSelf Hub session, calls `GET /cloud_proxy` to download the
-   inviter's team bundle chain. The Hub proxies the bytes — the Manager never
-   contacts cloud storage directly.
-2. Clones the team repo locally, installs the splice-sqlite merge driver, and
+1. Opens a NoteToSelf Hub session and calls `GET /cloud_proxy` to download the
+   snapshot that the token names. The Hub proxies the bytes — the Manager never
+   contacts cloud storage directly. The Manager unlocks it with the token's key
+   and refuses it if its SHA-256 differs. It reads nothing else of the inviter's.
+2. Clones the team repo from the snapshot, installs the splice-sqlite merge driver, and
    adds a Team pointer to NoteToSelf DB. (All local DB/git ops; no network.)
 3. Generates a fresh team device keypair (bootstrap-encryption key + signing
    key).
@@ -674,10 +685,9 @@ added.
   `_require_own_storage_announcement` runs, so route readiness and the Hub's
   own-storage gate cannot disagree
 
-Nothing reads `admission_proposal`. Invitation creation commits the proposal but
-never pushes it, so whether the invitee's clone holds their own proposal is
-incidental, and depending on it would strand an invitee whose inviter forgot to
-push.
+The derivation doesn't read `admission_proposal`. Acceptance does: the snapshot is
+made after the proposal is committed, so a copy of the team without the proposal
+is not the one the invitation names, and acceptance refuses it.
 
 ##### The device-local acceptance artifact
 
@@ -837,7 +847,7 @@ After the inviter publishes the completed transcript, the new teammate publishes
 When the new teammate imports the admission package, their device also publishes its signed prekey bundle in their Core.
 It does so even if Core integration delivered the admission events first; importing the package again changes nothing once both the events and the bundle are present.
 It is the same prekey that the acceptance courier carried.
-Without either, no teammate's device can send them a sender key, so they could read only the inviter's key from the invitation.
+Without either, no teammate's device can send them a sender key, and they could read nothing published after their invitation.
 The general post-admission storage-configuration flow (B7) — a teammate adding storage later, or changing providers — is not implemented.
 Whether a peer accepts those publications or distributes future key material depends on that peer's admission and encryption policy.
 
@@ -1493,7 +1503,8 @@ Alice (inviter)                    Bob (invitee)         Other Core integrators
 
 **Token contents:** proposal ID, nonce, team name, inviter teammate ID, inviter
 display name, inviter cloud endpoint (protocol + URL only — no credentials),
-pre-allocated invitee `teammate_id`.
+pre-allocated invitee `teammate_id`, inviter device key ID, and the key, head and
+SHA-256 of the copy of Core to start from.
 
 **Acceptance blob contents:** proposal ID, nonce, the invitee's concrete device
 bootstrap-encryption key and signing key, confirmation of the inviter-allocated

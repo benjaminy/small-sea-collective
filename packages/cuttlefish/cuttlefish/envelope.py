@@ -13,6 +13,7 @@ import json
 from cuttlefish.group import GroupMessage
 
 GROUP_FORMAT = "small-sea/group-publication/2"
+INVITATION_SNAPSHOT_FORMAT = "small-sea/invitation-snapshot/1"
 
 
 def pack(format: str, header: dict, ciphertext: bytes) -> bytes:

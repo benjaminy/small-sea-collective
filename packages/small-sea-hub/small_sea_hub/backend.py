@@ -2133,6 +2133,14 @@ class SmallSeaBackend:
             return False, None, "stored, but its push count could not be raised"
         return result
 
+    def upload_invitation_snapshot(self, session_hex, path, data):
+        """Store a copy of Core that the Manager locked for one invitation.
+
+        No teammate is waiting for it, so it raises no signal.
+        """
+        core_view = self._core_berth_view(self._lookup_session(session_hex))
+        return self._make_storage_adapter(core_view).upload_overwrite(path, data)
+
     def download_runtime_artifact_from_cloud(self, session_hex, path):
         """Download a raw runtime-control artifact from this team's own Core location."""
         core_view = self._core_berth_view(self._lookup_session(session_hex))

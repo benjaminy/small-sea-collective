@@ -36,6 +36,7 @@ from cod_sync.protocol import (
     PinIntegrationRequiredError as _PinIntegrationRequiredError,
 )
 from cod_sync.store import (
+    ObjectNotFoundError as _ObjectNotFoundError,
     PeerSenderKeyUnavailableError as _StorePeerSenderKeyUnavailableError,
     PeerStorageUnknownError as _StorePeerStorageUnknownError,
     PublicationNotAuthenticError as _StorePublicationNotAuthenticError,
@@ -52,6 +53,7 @@ from small_sea_manager.git_verification import core_history_verifier
 from small_sea_manager import admission_events
 from small_sea_manager import berth_source_decision
 from small_sea_manager import git_signing
+from small_sea_manager import invitation_snapshot
 from small_sea_manager import note_to_self_sync
 from small_sea_manager import own_devices
 from small_sea_manager import provisioning
@@ -135,6 +137,10 @@ def berth_source_observation_ref(candidate_key: str, link_uid: str) -> str:
     head stay two observations rather than one.
     """
     return f"{BERTH_SOURCE_REF_PREFIX}/{candidate_key}/observations/{link_uid}"
+
+
+class InvitationNotUploadedError(RuntimeError):
+    """The inviter's storage doesn't hold the copy of Core that the invitation names."""
 
 
 class CoreFetchError(Exception):
@@ -944,6 +950,20 @@ class TeamManager:
             mode_plan=provisioning.mode_plan_for_preset(role),
         )
 
+    async def upload_invitation_snapshots(self, team_name) -> None:
+        """Upload the locked copy of Core for each invitation that is still waiting for it."""
+        folder = provisioning.invitation_snapshots_to_upload(
+            self.root_dir, self.participant_hex, team_name)
+        waiting = sorted(folder.iterdir()) if folder.exists() else []
+        if not waiting:
+            return
+        async with self._hub_http() as http:
+            session = await self._hub_session(http, team_name)
+            await session.ensure_cloud_ready()
+            for path in waiting:
+                await session.upload_invitation_snapshot(path.name, path.read_bytes())
+                path.unlink(missing_ok=True)
+
     def identity_join_auth_string(self, join_request_artifact_b64):
         """The auth string to show the person before they authorize a join request."""
         return provisioning.identity_join_auth_string(join_request_artifact_b64)
@@ -1177,18 +1197,9 @@ class TeamManager:
         token = _json.loads(_b64.b64decode(token_b64))
         inviter_cloud = token["inviter_cloud"]
         inviter_bucket = token["inviter_bucket"]
-        inviter_sender_key_state = provisioning.deserialize_sender_key_record(
-            token["inviter_sender_key"]
-        )
-
-        def _decrypt_payload(payload):
-            nonlocal inviter_sender_key_state
-            inviter_sender_key_state, plaintext = (
-                provisioning.decrypt_invitation_bootstrap_payload(
-                    inviter_sender_key_state, payload
-                )
-            )
-            return plaintext
+        if token["payload_version"] != provisioning.INVITATION_VERSION:
+            raise ValueError("Unsupported invitation payload version")
+        proposal_id = bytes.fromhex(token["proposal_id"])
 
         # NoteToSelf session to access /cloud_proxy for the inviter's bucket.
         # The acceptor doesn't have a team session yet — NoteToSelf provides auth.
@@ -1200,16 +1211,26 @@ class TeamManager:
                 inviter_cloud["url"],
                 inviter_bucket,
                 http,
-                download_transform=_decrypt_payload,
                 read_url=inviter_cloud["read_url"],
             )
+            try:
+                sealed = await proxy_store.get_object(
+                    provisioning.invitation_snapshot_path(proposal_id))
+            except _ObjectNotFoundError as exc:
+                raise InvitationNotUploadedError(
+                    f"The copy of '{token['team_name']}' for this invitation isn't in "
+                    f"{token['inviter_display_name'] or 'the inviter'}'s storage. "
+                    "Ask them to push the team from their Manager, then accept again."
+                ) from exc
+            snapshot = token["snapshot"]
+            bundle = invitation_snapshot.open_sealed(snapshot, sealed, proposal_id)
 
             # Clone + local DB writes. No cloud push and no route publication
             # happen here; the low-level token return is deliberately discarded
             # so only the export gate can produce a courier token.
             await provisioning.accept_invitation(
                 self.root_dir, self.participant_hex, token_b64,
-                inviter_store=proxy_store,
+                inviter_store=invitation_snapshot.SnapshotStore(snapshot["head"], bundle),
             )
         return await self.prepare_team_route(token["team_name"])
 
@@ -1958,7 +1979,8 @@ class TeamManager:
         the index. Unifying the two idioms is follow-up work.
 
         Sends the full history if a device has joined or our sender key was
-        replaced since we last did, and otherwise only what is new.
+        replaced since we last did, and otherwise only what is new. Uploads any
+        invitation snapshots that are still waiting, too.
 
         Returns Cod Sync's disposition, 'published' or 'already_present'; the
         latter also covers this installation's marker already confirming the
@@ -1966,6 +1988,7 @@ class TeamManager:
         mode without a PIN provider. The three publication states that need
         attention propagate as their typed Cod Sync errors.
         """
+        await self.upload_invitation_snapshots(team_name)
         async with self._team_lock(team_name):
             return await self._push_team_locked(team_name)
 

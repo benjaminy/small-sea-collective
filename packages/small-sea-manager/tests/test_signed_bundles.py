@@ -24,6 +24,7 @@ from test_support import (
     acceptance_record_from_courier,
     async_hub_client,
     publish_main,
+    upload_invitations,
     publish_storage_announcement_for_session,
 )
 
@@ -172,6 +173,7 @@ def test_signed_bundle_roundtrip(playground_dir, minio_server_gen):
         http, alice_team_token, alice_team_sync,
         signing_key=alice_priv, teammate_id=alice_teammate_id_hex, device_public_key=alice_pub,
     )
+    upload_invitations(http, root, alice_hex, "ProjectX")
 
     # -- Bob: accept via Manager --
     bob_manager = TeamManager(root, bob_hex, _http_client=http)

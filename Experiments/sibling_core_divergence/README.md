@@ -12,6 +12,11 @@ The [Drive two-device experiment](../drive_two_devices/README.md) found that aft
 Its Core chain had diverged from its sibling's, and nothing joined them.
 This experiment asks whether that needs a storage dispute at all.
 
+**Run this at `4cfd113`.**
+All 41 tests pass there.
+Later changes to Core exchange broke 12 of them.
+On December 28, 2026, the Manager adopted the third round's idea of inviting from a snapshot, and invitations stopped carrying the inviter's sender key, which 25 tests read.
+
 **Setup update, December 25, 2026.**
 Bob's Manager now sends his signed prekey bundle alongside his acceptance.
 Alice can pass it to her other device through Core before Bob publishes.

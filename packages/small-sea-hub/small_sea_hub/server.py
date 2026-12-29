@@ -39,6 +39,7 @@ from small_sea_manager.berth_authority import AuthorityDecision, AuthorityResult
 from cod_sync.repo import Repo, RepoError
 from cod_sync.verify import (
     ACCEPTED_STATUS, SignatureEvidence, SignatureEvidenceKind, SshCommitVerifier, VerificationUnavailableError)
+from cuttlefish import envelope
 from cod_sync.work_context import WorkContextError, context_from_commit
 from small_sea_hub.cloud_errors import CloudStorageRequiredExn
 from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
@@ -1690,6 +1691,38 @@ async def download_peer_cloud_file(
     if not ok:
         return _download_failure_response(path, etag)
     return _object_response(data, etag)
+
+
+class InvitationSnapshotReq(pydantic.BaseModel):
+    proposal_id: str
+    data: str
+
+
+@app.post("/manager/invitation_snapshot")
+async def upload_invitation_snapshot(
+    req: InvitationSnapshotReq, session_hex: str = Depends(_require_manager_session_hex)
+):
+    """Store the copy of Core that an invitation points to, which the Manager has already locked.
+
+    The newcomer holds no team key, so the Hub can't encrypt this as it does
+    the team's other uploads. It accepts only an object in that format, at the
+    one path for the invitation.
+    """
+    try:
+        proposal_id = bytes.fromhex(req.proposal_id)
+        if len(proposal_id) != 16:
+            raise ValueError("Proposal ID must be 16 bytes of hex")
+        data = base64.b64decode(req.data, validate=True)
+        envelope.unpack(envelope.INVITATION_SNAPSHOT_FORMAT, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    ok, _etag, msg = await _in_thread(
+        app.state.backend.upload_invitation_snapshot, session_hex,
+        Provisioning.invitation_snapshot_path(proposal_id), data,
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"Could not store the invitation: {msg}")
+    return {"ok": True}
 
 
 @app.get("/manager/peer_sender_key_distribution")

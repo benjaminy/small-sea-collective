@@ -37,7 +37,7 @@ from small_sea_note_to_self.sender_keys import (
     save_peer_sender_key,
 )
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
-from test_support import announce_core_route, async_hub_client, fetch_main, publish_main
+from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_sender_key, publish_main
 
 OBJECT_PATH = "chains/latest-link.yaml"
 OTHER_PATH = "chains/other-link.yaml"
@@ -95,6 +95,7 @@ def team(tmp_path):
         )
     )
     p.complete_invitation_acceptance(tmp_path, alice, "ProjectX", acceptance)
+    hand_over_sender_key(tmp_path, alice, tmp_path, bob, "ProjectX")
 
     backend = SmallSeaBackend(root_dir=tmp_path)
     team_id = bytes.fromhex(created["team_id_hex"])

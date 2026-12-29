@@ -655,7 +655,7 @@ Do not describe transport success on any of them as authenticated publication.
 | Route | Contract | Who validates the contents |
 |---|---|---|
 | Any passthrough-mode own/peer/inspection read | Returns the bytes the provider holds, including any legacy plaintext NoteToSelf objects | The accepting app |
-| `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | Manager's `decrypt_invitation_bootstrap_payload`, using the invitation token's sender key. It has no team session and no Core, so it cannot check an expected context or device ownership — bootstrap trust is #262 |
+| `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | The Manager, which unlocks the one object with the invitation's key, compares its SHA-256, and then checks that the inviter signed both. What the invitee can't check is whether the invitation itself came from the right person — bootstrap trust is #262 |
 | `GET /bootstrap/cloud_file` with a descriptor-bound token | Raw bytes from the bound location | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
 | Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check and requires the sender to be a device of the expected teammate under the adopted anchor |
 | Notification signals | Hints, not authenticated object bodies | — |
@@ -953,6 +953,17 @@ Response: the object bytes as `application/octet-stream`, with the object's
 etag in the `ETag` header.
 
 Errors: `404` if peer not found or file not found.
+
+---
+
+**`POST /manager/invitation_snapshot`** — Manager sessions only.
+Body: `{ "proposal_id": "<hex>", "data": "<base64>" }`.
+Store the copy of Core that an invitation points to, at `invitations/<proposal_id>` in the team's Core storage.
+The invitee holds no team key, so the Manager locks this copy itself, with a key that only the invitation carries.
+The Hub accepts only an object in the `small-sea/invitation-snapshot/1` format, and can't check more than that.
+It raises no signal, because no teammate is waiting for it.
+
+Errors: `400` for a malformed ID or object; `502` if storage refused it.
 
 ---
 

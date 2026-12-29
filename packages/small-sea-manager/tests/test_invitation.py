@@ -13,14 +13,7 @@ import small_sea_manager.provisioning as provisioning
 from small_sea_note_to_self.db import device_local_db_path
 from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore, SmallSeaStore
 from cod_sync.repo import Repo
-from cryptography.exceptions import InvalidSignature
-from cuttlefish.group import (
-    create_sender_key,
-    group_encrypt,
-    process_sender_key_distribution,
-)
 from fastapi.testclient import TestClient
-from cuttlefish.envelope import serialize_group_message
 from small_sea_hub.server import app
 from small_sea_manager.manager import (
     TeamManager,
@@ -41,6 +34,7 @@ from test_support import (
     acceptance_record_from_courier,
     async_hub_client,
     publish_main,
+    upload_invitations,
     publish_storage_announcement_for_session,
     route_sidecar_from_courier,
 )
@@ -210,11 +204,11 @@ def test_create_invitation_includes_bucket(playground_dir):
     assert token["inviter_bucket"].startswith("ss-")
     assert len(token["inviter_bucket"]) == 3 + 32  # "ss-" + UUIDv7 hex
     assert len(token["team_id"]) == 32
-    assert token["inviter_sender_key"]["group_id"] == token["team_id"]
+    assert "inviter_sender_key" not in token
     _alice_team_private_key, alice_team_public_key = get_current_team_device_key(
         root, alice_hex, "ProjectX"
     )
-    assert token["inviter_sender_key"]["sender_device_key_id"] == key_id_from_public(
+    assert token["inviter_device_key_id"] == key_id_from_public(
         alice_team_public_key
     ).hex()
 
@@ -420,6 +414,7 @@ def _run_full_invitation_flow(playground_dir, minio_server_gen, *, link_invitee_
     assert "secret_key" not in token_data.get("inviter_cloud", {})
 
     _push_via_hub(http, alice_team_token, alice_team_sync)
+    upload_invitations(http, root, alice_hex, "ProjectX")
 
     # -- Bob: accept via Manager --
     # Route preparation materializes Bob's Core bucket through his Hub and
@@ -633,14 +628,11 @@ def _run_full_invitation_flow(playground_dir, minio_server_gen, *, link_invitee_
             (bytes.fromhex(token_data["team_id"]), alice_sender_device_key_id),
         ).fetchone()
 
-    alice_peer_sender_key = bulconn.execute(
-        "SELECT sender_device_key_id, signing_private_key "
-        "FROM peer_sender_key WHERE team_id = ? AND sender_device_key_id = ?",
-        (bytes.fromhex(token_data["team_id"]), alice_sender_device_key_id),
-    ).fetchone()
-    assert alice_peer_sender_key is not None
-    assert alice_peer_sender_key[0] == alice_sender_device_key_id
-    assert alice_peer_sender_key[1] is None
+    # The invitation gave Bob a copy of Core, and none of Alice's keys.
+    assert bulconn.execute(
+        "SELECT COUNT(*) FROM peer_sender_key WHERE sender_device_key_id = ?",
+        (alice_sender_device_key_id,),
+    ).fetchone()[0] == 0
 
     bob_team_sender_key = bulconn.execute(
         "SELECT sender_device_key_id, signing_private_key "
@@ -816,6 +808,7 @@ def test_double_accept_rejected(playground_dir, minio_server_gen):
         {"protocol": "s3", "url": alice_minio["endpoint"]},
     )
     _push_via_hub(http, alice_team_token, alice_team_sync)
+    upload_invitations(http, root, alice_hex, "ProjectX")
 
     # -- Bob: accept --
     bob_manager = TeamManager(root, bob_hex, _http_client=http)
@@ -831,33 +824,3 @@ def test_double_accept_rejected(playground_dir, minio_server_gen):
 
     with pytest.raises(ValueError, match="already finalized"):
         complete_invitation_acceptance(root, alice_hex, "ProjectX", carol_acceptance_b64)
-
-
-def test_bootstrap_decrypt_does_not_walk_the_chain_for_a_forged_iteration(monkeypatch):
-    team_id = b"t" * 16
-    inviter_key, distribution = create_sender_key(team_id, b"d" * 32)
-    acceptor_has_inviter = process_sender_key_distribution(distribution)
-    _, message = group_encrypt(team_id, inviter_key, b"bootstrap", b"context")
-
-    advances = []
-    real_advance = provisioning._advance_chain_key
-    monkeypatch.setattr(
-        provisioning,
-        "_advance_chain_key",
-        lambda chain_key: advances.append(chain_key) or real_advance(chain_key),
-    )
-
-    forged = serialize_group_message(replace(message, iteration=1_000_000))
-    with pytest.raises(InvalidSignature):
-        provisioning.decrypt_invitation_bootstrap_payload(acceptor_has_inviter, forged)
-    assert advances == []
-
-    # Control: the genuine bytes still read, twice, from the retained key.
-    state, plaintext = provisioning.decrypt_invitation_bootstrap_payload(
-        acceptor_has_inviter, serialize_group_message(message)
-    )
-    assert plaintext == b"bootstrap"
-    _, plaintext = provisioning.decrypt_invitation_bootstrap_payload(
-        state, serialize_group_message(message)
-    )
-    assert plaintext == b"bootstrap"

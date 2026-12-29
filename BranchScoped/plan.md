@@ -101,6 +101,17 @@ The part I'm least sure of is whether his Hub collects Alice's delivery without 
 - The checks on the inviter still work.
   They use the name of Alice's computer, which the token's sender key carries today, so the token must name it separately.
 
+**Done on December 28, 2026.**
+All four hold in micro tests, in [test_core_peer_fetch_encrypted.py](../packages/small-sea-manager/tests/test_core_peer_fetch_encrypted.py) and [test_invitation.py](../packages/small-sea-manager/tests/test_invitation.py).
+
+- Bob's Manager does collect Alice's delivery without her key to start from: his first read of her Core fails, names the missing key, and the Manager fetches it.
+- He has to wait for that delivery, which Alice's Hub leaves after she admits him.
+  Until then he can read only the copy he joined from.
+- The weaker path is gone: Bob's computer now refuses a copy that doesn't hold Alice's signed proposal.
+- Creating an invitation now needs an upload.
+  If the Hub is away, the copy waits for the next push, and the Manager says so.
+- Nothing deletes a copy afterwards, so a leaked invitation still opens it after the invitation is used or revoked.
+
 ### 2. Build the new encryption by itself
 
 Add it to Cuttlefish with its own micro tests, used by nothing yet.

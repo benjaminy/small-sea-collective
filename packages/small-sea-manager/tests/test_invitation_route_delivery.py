@@ -560,11 +560,11 @@ def test_a_stale_artifact_is_never_exported(playground_dir, field):
     assert report["acceptance_token"] is None
 
 
-def test_export_works_without_the_proposal_row_in_the_invitee_clone(playground_dir):
+def test_an_invitee_refuses_a_copy_of_the_team_without_the_proposal(playground_dir):
     root = pathlib.Path(playground_dir)
     alice_hex, bob_hex, alice_cloud = _setup(root)
-    # `create_invitation` commits the proposal but never pushes, so an invitee
-    # whose inviter forgot to push holds no copy of their own proposal.
+    # Alice's folder still holds Core as it was before the invitation. The copy
+    # that an invitation names always holds the proposal.
     token = provisioning.create_invitation(
         root,
         alice_hex,
@@ -572,18 +572,9 @@ def test_export_works_without_the_proposal_row_in_the_invitee_clone(playground_d
         {"protocol": "localfolder", "url": str(alice_cloud)},
         invitee_label="Bob",
     )
-    _accept_locally(root, bob_hex, token, alice_cloud)
-
-    bob_db = _sync_dir(root, bob_hex) / "core.db"
-    conn = sqlite3.connect(str(bob_db))
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM admission_proposal").fetchone()[0] == 0
-    finally:
-        conn.close()
-
-    mgr = _manager(root, bob_hex, session=_FakeSession())
-    assert anyio.run(mgr.prepare_team_route, TEAM)["route"] == "ready"
-    assert mgr.export_admission_acceptance(TEAM)["acceptance_token"] is not None
+    with pytest.raises(ValueError, match="does not hold this invitation's proposal"):
+        _accept_locally(root, bob_hex, token, alice_cloud)
+    assert not _sync_dir(root, bob_hex).exists()
 
 
 # --------------------------------------------------------------------------- #

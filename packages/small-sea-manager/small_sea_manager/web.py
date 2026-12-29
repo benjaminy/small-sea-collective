@@ -896,6 +896,11 @@ def create_app(
         except Exception as e:
             token = None
             error = str(e)
+        if token is not None:
+            try:
+                await mgr.upload_invitation_snapshots(team_name)
+            except Exception as e:
+                error = f"This invitation won't work until you push the team. Uploading it now failed: {str(e) or 'the Hub did not answer'}"
         return templates.TemplateResponse(
             "fragments/invitation_token.html",
             {

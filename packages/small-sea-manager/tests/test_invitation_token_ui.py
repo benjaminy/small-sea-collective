@@ -22,6 +22,8 @@ from html.parser import HTMLParser
 import pytest
 import small_sea_manager.provisioning as provisioning
 from fastapi.testclient import TestClient
+from small_sea_client.client import SmallSeaHubUnavailable
+from small_sea_manager.manager import TeamManager
 from small_sea_manager.web import create_app
 from test_support import announce_core_route
 
@@ -66,6 +68,15 @@ def _without_allocation(root: pathlib.Path) -> str:
         root, bob_hex, protocol="localfolder", url=str(cloud)
     )
     return bob_hex
+
+
+@pytest.fixture(autouse=True)
+def no_hub(monkeypatch):
+    """Keep these tests away from any Hub that is running on this computer."""
+    async def unavailable(self, team_name):
+        raise SmallSeaHubUnavailable()
+
+    monkeypatch.setattr(TeamManager, "upload_invitation_snapshots", unavailable)
 
 
 def _create(client, label="Dana", role="steward"):
@@ -194,6 +205,9 @@ def test_create_invitation_response_carries_the_decodable_token(playground_dir):
     payload = json.loads(base64.b64decode(_token_from(response.text)))
     assert payload["team_name"] == TEAM
     assert payload["invitee_label"] == "Dana"
+    # No Hub answered, so the token is no use until the person pushes.
+    assert "This invitation won&#39;t work until you push the team." in response.text
+    assert "the Hub did not answer" in response.text
 
 
 def test_create_invitation_response_refreshes_the_invitations_list(playground_dir):

@@ -15,6 +15,7 @@ from test_support import (
     accept_and_export,
     async_hub_client,
     publish_main,
+    upload_invitations,
     publish_storage_announcement_for_session,
 )
 
@@ -135,6 +136,7 @@ def test_notification_roundtrip(playground_dir, ntfy_server, minio_server_gen):
         invitee_label="Bob",
     )
     _push_via_hub(http, alice_team_token, alice_team_sync)
+    upload_invitations(http, root, alice_hex, "ProjectX")
 
     # -- Bob: accept via Manager --
     bob_manager = TeamManager(root, bob_hex, _http_client=http)

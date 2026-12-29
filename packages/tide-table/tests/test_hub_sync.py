@@ -31,7 +31,7 @@ from cod_sync.async_repo import Repo
 from cod_sync.store import PeerSmallSeaStore
 from cod_sync.store import SmallSeaStore
 from small_sea_manager.manager import TeamManager, _CORE_APP
-from test_support import _shut_down, accept_and_export, acceptance_record_from_courier, reserve_ports
+from test_support import _shut_down, accept_and_export, acceptance_record_from_courier, hand_over_sender_key, reserve_ports
 
 from tide_table.calendar_repo import CalendarRepo, peer_ref
 from tide_table.hub_signer import HubSigner, UnauthorizedHistory
@@ -155,10 +155,12 @@ async def _setup_two_teammate_team(root, minio_server_gen, hub_gen):
         roots["Alice"], hexes["Alice"], TEAM, {"protocol": "s3", "url": minio["Alice"]["endpoint"]},
         invitee_label="Bob")
     await _publish_core(http["Alice"], alice_core, roots["Alice"], hexes["Alice"], managers["Alice"])
+    await managers["Alice"].upload_invitation_snapshots(TEAM)
 
     # Bob accepts; Alice completes the acceptance; Bob reads Alice's Core.
     # The helper starts its own event loop, so it cannot run on this one.
     acceptance = await anyio.to_thread.run_sync(accept_and_export, managers["Bob"], invitation)
+    hand_over_sender_key(roots["Alice"], hexes["Alice"], roots["Bob"], hexes["Bob"], TEAM)
     bob_teammate_id = acceptance_record_from_courier(acceptance)["author_teammate_id"]
     tokens["Bob"] = allocate_calendar_storage("Bob")
     Provisioning.complete_invitation_acceptance(roots["Alice"], hexes["Alice"], TEAM, acceptance)

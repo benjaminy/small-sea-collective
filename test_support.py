@@ -210,6 +210,31 @@ def route_sidecar_from_courier(courier_b64: str) -> dict | None:
     return payload.get("route")
 
 
+def upload_invitations(http, root, participant_hex, team_name):
+    """What the inviter's Manager does after creating an invitation, for tests that push Core themselves."""
+    from small_sea_manager.manager import TeamManager
+
+    anyio.run(TeamManager(root, participant_hex, _http_client=http).upload_invitation_snapshots, team_name)
+
+
+def hand_over_sender_key(from_root, from_hex, to_root, to_hex, team_name):
+    """Install one device's present sender key on another, as if its delivery had arrived.
+
+    For tests about something else. A real newcomer collects the key that the
+    teammate's Hub leaves after the admission.
+    """
+    import small_sea_manager.provisioning as provisioning
+    from small_sea_note_to_self import sender_keys
+
+    team_id, _teammate = provisioning._team_row(from_root, from_hex, team_name)
+    record = sender_keys.load_team_sender_key(
+        provisioning.device_local_db_path(from_root, from_hex), team_id)
+    sender_keys.install_peer_sender_key(
+        provisioning.device_local_db_path(to_root, to_hex), team_id,
+        sender_keys.receiver_record_from_distribution(
+            sender_keys.distribution_message_from_record(record)))
+
+
 def accept_and_export(manager, token_b64: str) -> str:
     """Accept an invitation and export the courier token in one step.
 

@@ -24,6 +24,7 @@ from test_support import (
     acceptance_record_from_courier,
     async_hub_client,
     publish_main,
+    upload_invitations,
     publish_storage_announcement_for_session,
 )
 
@@ -160,6 +161,7 @@ def test_invitation_flow_via_hub(playground_dir, minio_server_gen):
 
     # ---- Alice: re-push after invitation commit ----
     _push_via_hub(http, alice_team_token, alice_team_sync)
+    upload_invitations(http, root, alice_hex, "ProjectX")
 
     # ---- Bob: accept via Manager (all cloud I/O through Hub) ----
     bob_manager = TeamManager(root, bob_hex, _http_client=http)

@@ -4,6 +4,7 @@ import functools
 import json
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from test_support import (
     acceptance_record_from_courier,
     minio_server_gen,
     reserve_ports,
+    upload_invitations,
 )
 
 
@@ -69,6 +71,16 @@ def _session(client, participant, team, app_name=sync.HUB_APP_NAME, mode="encryp
     })
     response.raise_for_status()
     return response.json()["token"]
+
+
+def _wait_for_delivery(root, participant):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with sqlite3.connect(str(provisioning.device_local_db_path(root, participant))) as conn:
+            if conn.execute("SELECT 1 FROM redistribution_delivery").fetchone():
+                return
+        time.sleep(0.1)
+    raise AssertionError("The Hub left no sender key for the newcomer")
 
 
 def _berth(client, token):
@@ -155,6 +167,7 @@ def test_two_independent_homes_survive_bob_restart(tmp_path, minio_server_gen, m
             invitee_label="Bob",
         )
         _push_core(alice_http, alice_root, alice_core, alice)
+        upload_invitations(alice_http, alice_root, alice, TEAM)
 
         manager = TeamManager(bob_root, bob, _http_client=bob_http)
         acceptance = accept_and_export(manager, invitation)
@@ -193,7 +206,9 @@ def test_two_independent_homes_survive_bob_restart(tmp_path, minio_server_gen, m
         bob_context = files.materialization_context_from_session_info(bob_login.session_info)
         # Bob must integrate Alice's Core authority events before the Hub can
         # authorize Alice's signed Files history.
-        _push_core(alice_http, alice_root, alice_core, alice)
+        # Alice's Hub has to leave him her keys first. Her push tells it to.
+        anyio.run(TeamManager(alice_root, alice, _http_client=alice_http).push_team, TEAM)
+        _wait_for_delivery(alice_root, alice)
         bob_manager = TeamManager(bob_root, bob, _http_client=bob_http)
         anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
         outcomes = bob_manager.integrate_core_sources(TEAM)

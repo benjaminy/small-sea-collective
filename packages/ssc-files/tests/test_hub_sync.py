@@ -27,6 +27,7 @@ from test_support import (
     accept_and_export,
     acceptance_record_from_courier,
     async_hub_client,
+    hand_over_sender_key,
     publish_main,
 )
 
@@ -157,9 +158,11 @@ def _setup_two_teammate_team(playground_dir, minio_server_gen):
         invitee_label="Bob",
     )
     _push_team_repo_via_hub(http, alice_core_team_token, alice_team_sync, alice_manager, "ProjectX")
+    anyio.run(alice_manager.upload_invitation_snapshots, "ProjectX")
 
     bob_manager = TeamManager(root, bob_hex, _http_client=http)
     acceptance_b64 = accept_and_export(bob_manager, token_b64)
+    hand_over_sender_key(root, alice_hex, root, bob_hex, "ProjectX")
     acceptance = acceptance_record_from_courier(acceptance_b64)
     bob_teammate_id_hex = acceptance["author_teammate_id"]
     bob_team_token = _open_session(http, "Bob", "ProjectX")

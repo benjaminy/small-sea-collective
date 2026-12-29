@@ -294,6 +294,11 @@ class SmallSeaSession:
             return None
         return result["distribution_payload"]
 
+    async def upload_invitation_snapshot(self, proposal_id_hex: str, sealed: bytes) -> None:
+        """Manager sessions only: store the locked copy of Core that an invitation points to."""
+        await self._post("/manager/invitation_snapshot", {
+            "proposal_id": proposal_id_hex, "data": base64.b64encode(sealed).decode("ascii")})
+
     async def session_info(self) -> dict:
         """Return metadata for this session, such as team_name, berth_id and the user's own teammate_id."""
         return await self._get("/session/info")

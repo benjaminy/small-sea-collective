@@ -159,6 +159,11 @@ def invite(ctx, team_name, label, role):
     """Create an invitation token for a team. Prints the token to stdout."""
     manager = _make_manager(ctx)
     token = manager.create_invitation(team_name, invitee_label=label, role=role)
+    try:
+        anyio.run(manager.upload_invitation_snapshots, team_name)
+    except Exception as exc:
+        click.echo("This invitation won't work until you push the team. "
+                   f"Uploading it now failed: {str(exc) or 'the Hub did not answer'}", err=True)
     click.echo(token)
 
 

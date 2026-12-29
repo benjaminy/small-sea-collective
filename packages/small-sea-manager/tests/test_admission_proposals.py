@@ -167,6 +167,7 @@ def test_governance_drift_invalidates_proposal(playground_dir):
         {"protocol": "localfolder", "url": str(alice_cloud)},
         invitee_label="Bob",
     )
+    _push_to_localfolder(alice_sync, alice_cloud)
     acceptance = anyio.run(
         functools.partial(
             provisioning.accept_invitation,
@@ -221,6 +222,7 @@ def test_contributor_role_finalizes_as_proposal_only_on_core(playground_dir):
         invitee_label="Bob",
         mode_plan=provisioning.mode_plan_for_preset("contributor"),
     )
+    _push_to_localfolder(alice_sync, alice_cloud)
     provisioning.set_team_admission_policy(root, alice_hex, "ProjectX", quorum=2)
     acceptance = anyio.run(
         functools.partial(

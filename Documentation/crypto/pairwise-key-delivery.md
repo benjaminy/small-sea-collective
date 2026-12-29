@@ -31,7 +31,7 @@ Only the first two use X3DH and the ratchet.
 | Sender-key redistribution, `redistribute_sender_key` | X3DH with the signed prekey alone, then one ratchet message | Team-device signature over the whole artifact |
 | Linked-device bootstrap, `create_linked_device_bootstrap` | X3DH with a one-time prekey, then one ratchet message | Team-device signature over the whole response |
 | Identity bootstrap, `seal_welcome_bundle` | X25519, HKDF, and ChaCha20-Poly1305 to the joining device's key | Device signature inside the encryption, plus a comparison by the person |
-| Invitation token | None; the token is encoded, not encrypted | Whoever carries the token; see below |
+| Invitation token (one copy of Core, not lasting keys) | None; the token is encoded, not encrypted | Whoever carries the token; see below |
 
 The first three are in [provisioning.py](../../packages/small-sea-manager/small_sea_manager/provisioning.py), built on [Cuttlefish](../../packages/cuttlefish/README.md).
 
@@ -147,17 +147,25 @@ If we later let devices forget old keys, forward secrecy for deliveries starts t
 
 ## The invitation token
 
-The token carries the inviter's sender key and its saved message keys in readable form.
-Anyone who sees the token can extract them, and can read the matching objects if they can also download them.
-The inviter signs the Constitution anchor and the sender's key ID.
-That signature doesn't cover the chain key or the key that verifies the inviter's publications.
-We haven't checked whether a later step catches a substituted verification key.
+The token carries one secret: a key that opens one copy of Core, made for that invitation.
+Anyone who sees the token, and can download from the inviter's storage, can read Core's history up to that point.
+The inviter's signature covers the key and the copy's SHA-256.
+Bob gets Alice's real keys through an ordinary delivery, after her Manager admits him.
+
+Micro tests in `packages/small-sea-manager/tests/test_core_peer_fetch_encrypted.py` show that:
+
+- Bob's Manager collects that delivery without having any of Alice's keys first, and then reads her later updates.
+- Someone with a leaked token opens only that copy of everything in Alice's storage, and Alice's Hub leaves no keys for them.
+- An exchanged copy, or a token altered to name another one, is refused.
+
+Until December 28, 2026, the token carried the inviter's sender key and its saved message keys in readable form, so a leaked token opened later uploads too.
 
 **Open experiment for [#264](https://github.com/benjaminy/small-sea-collective/issues/264).**
 Give Bob an empty store and copies of the provider's encrypted objects.
 Save the bytes he receives at invitation, acceptance, final admission and first sync separately.
 At each step, check which objects he can decrypt with those bytes, including fields the importer ignores.
-Repeat with an expired invitation, a revoked invitation and one Alice never finalizes.
+The tests above cover an invitation that Alice never finalizes.
+Repeat with an expired invitation and a revoked one.
 Compare the first readable object with the point where Alice's Manager authorizes access.
 
 ## What we know, and how

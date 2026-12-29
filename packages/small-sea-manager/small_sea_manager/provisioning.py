@@ -71,14 +71,7 @@ from cuttlefish import (
     sign_welcome_bundle,
     verify_welcome_bundle_signature,
 )
-from cuttlefish.envelope import deserialize_group_message
-from cuttlefish.group import (
-    GroupMessage,
-    _advance_chain_key,
-    _derive_message_key,
-    create_sender_key,
-    group_decrypt,
-)
+from cuttlefish.group import create_sender_key
 from cuttlefish.prekeys import (
     IdentityKeyPair,
     OneTimePrekey,
@@ -127,7 +120,7 @@ from small_sea_note_to_self.bootstrap import (
     welcome_bundle_confirmation_string,
     welcome_bundle_aad,
 )
-from small_sea_manager import berth_authority, berth_source_decision
+from small_sea_manager import berth_authority, berth_source_decision, invitation_snapshot
 from small_sea_manager.spine import bootstrap as spine_bootstrap
 from small_sea_manager.spine import encoding as spine_encoding
 from small_sea_manager import note_to_self_sync
@@ -4812,6 +4805,11 @@ def runtime_redistribution_artifact_path(target_device_key_id: bytes, sender_dev
     )
 
 
+def invitation_snapshot_path(proposal_id: bytes) -> str:
+    """Where the inviter's Core storage holds the copy of Core for one invitation."""
+    return f"invitations/{proposal_id.hex()}"
+
+
 def peek_redistribution_payload_metadata(distribution_payload: str) -> dict:
     payload = _untokenize(distribution_payload)
     return {
@@ -5805,70 +5803,6 @@ def _generate_initial_team_device_key(
     }
 
 
-def _message_key_for(message: GroupMessage, sender_key) -> bytes:
-    target_iteration = message.iteration
-
-    if target_iteration < sender_key.iteration:
-        message_key = sender_key.skipped_message_keys.get(target_iteration)
-        if message_key is None:
-            raise ValueError(
-                f"No skipped key for iteration {target_iteration} "
-                f"(current iteration: {sender_key.iteration})"
-            )
-        return message_key
-
-    if target_iteration == sender_key.iteration:
-        return _derive_message_key(sender_key.chain_key)
-
-    chain_key = sender_key.chain_key
-    for _ in range(sender_key.iteration, target_iteration):
-        chain_key = _advance_chain_key(chain_key)
-    return _derive_message_key(chain_key)
-
-
-def decrypt_invitation_bootstrap_payload(
-    inviter_sender_key, payload: bytes
-) -> tuple[object, bytes]:
-    """Decrypt invitation bootstrap bytes when they were published in team mode.
-
-    Some bootstrap artifacts may still be plaintext. In that case, return them
-    unchanged so the invitation flow can consume either representation.
-    """
-    try:
-        message = deserialize_group_message(payload)
-    except Exception:
-        return inviter_sender_key, payload
-
-    # Known gap, not an oversight: this is the explicit /cloud_proxy raw
-    # transport route. The acceptor has no team session, no Core, and so no
-    # expected object context or accepted device ownership for the remote team
-    # — bootstrap trust is #262's subject. The envelope's own context is used
-    # so the AEAD binding still holds, which authenticates nothing about
-    # *which* object these bytes are. The invitation token's sender key is the
-    # only evidence here, and the acceptance flow is the consumer that has to
-    # validate what it clones.
-    expected_context = message.context
-    next_sender_key, plaintext = group_decrypt(
-        message, inviter_sender_key, expected_context
-    )
-    # Only after group_decrypt has verified the signature over the iteration,
-    # so a forged iteration cannot make this walk the chain.
-    replay_message_key = _message_key_for(message, inviter_sender_key)
-    replayable_keys = dict(next_sender_key.skipped_message_keys)
-    replayable_keys[message.iteration] = replay_message_key
-    next_sender_key = next_sender_key.__class__(
-        group_id=next_sender_key.group_id,
-        sender_device_key_id=next_sender_key.sender_device_key_id,
-        chain_id=next_sender_key.chain_id,
-        chain_key=next_sender_key.chain_key,
-        iteration=next_sender_key.iteration,
-        signing_public_key=next_sender_key.signing_public_key,
-        signing_private_key=next_sender_key.signing_private_key,
-        skipped_message_keys=replayable_keys,
-    )
-    return next_sender_key, plaintext
-
-
 def get_current_team_device_key(root_dir, participant_hex, team_name):
     """Return the current device team key as (private_key_bytes, public_key_bytes)."""
     root_dir = pathlib.Path(root_dir)
@@ -6472,6 +6406,9 @@ def activate_app_for_team(root_dir, participant_hex, team_name, app_name):
     return app_id.hex()
 
 
+INVITATION_VERSION = 4
+
+
 def create_invitation(
     root_dir, participant_hex, team_name, inviter_cloud=None, invitee_label=None, mode_plan=None
 ):
@@ -6505,11 +6442,6 @@ def create_invitation(
     team_engine = _sqlite_engine(team_db_path)
     team_sync_dir = participant_dir / team_name / "Sync"
 
-    inviter_sender_key = load_team_sender_key(
-        device_local_db_path(root_dir, participant_hex), team_id
-    )
-    if inviter_sender_key is None:
-        raise ValueError(f"No sender key found for team '{team_name}'")
     inviter_private_key, inviter_device_public_key = get_current_team_device_key(
         root_dir, participant_hex, team_name
     )
@@ -6605,9 +6537,21 @@ def create_invitation(
             },
         )
 
+    repo = core_signed_repo(root_dir, participant_hex, team_name, _Repo(team_sync_dir / ".git", team_sync_dir))
+    repo.stage(["core.db"])
+    repo.commit("Created admission proposal")
+    snapshot, sealed = invitation_snapshot.seal(repo, repo.head(), proposal_id)
+    # The Manager uploads it, now if the Hub answers and otherwise when the
+    # person pushes the team.
+    waiting = invitation_snapshots_to_upload(root_dir, participant_hex, team_name)
+    waiting.mkdir(exist_ok=True)
+    (waiting / proposal_id.hex()).write_bytes(sealed)
+
     # Build token with only the material the invitee needs to author acceptance.
+    # It holds none of our lasting keys: anyone who sees it can open the
+    # snapshot and nothing else.
     token_data = {
-        "payload_version": 3,
+        "payload_version": INVITATION_VERSION,
         "spine_origin": origin,
         "proposal_id": proposal_id.hex(),
         "invitation_id": proposal_id.hex(),
@@ -6624,29 +6568,26 @@ def create_invitation(
             "read_url": inviter_core_cloud["read_url"] or "",
         },
         "inviter_bucket": inviter_core_cloud["location"],
-        "inviter_sender_key": serialize_sender_key_record(inviter_sender_key),
+        "inviter_device_key_id": inviter_device_key_id.hex(),
+        "snapshot": snapshot,
         "authority_anchor": inviter_anchor.hex(),
     }
     token_data["authority_anchor_signature"] = _sign_bytes(
-        inviter_private_key,
-        _json_bytes({
-            "payload_version": token_data["payload_version"],
-            "spine_origin": origin,
-            "proposal_id": token_data["proposal_id"],
-            "nonce": token_data["nonce"],
-            "team_id": token_data["team_id"],
-            "inviter_teammate_id": token_data["inviter_teammate_id"],
-            "inviter_sender_key_id": inviter_sender_key.sender_device_key_id.hex(),
-            "authority_anchor": token_data["authority_anchor"],
-        }),
+        inviter_private_key, _signed_invitation_fields(token_data)
     ).hex()
-    token_b64 = _tokenize(token_data)
+    return _tokenize(token_data)
 
-    repo = core_signed_repo(root_dir, participant_hex, team_name, _Repo(team_sync_dir / ".git", team_sync_dir))
-    repo.stage(["core.db"])
-    repo.commit("Created admission proposal")
 
-    return token_b64
+def _signed_invitation_fields(token: dict) -> bytes:
+    return _json_bytes({field: token[field] for field in (
+        "payload_version", "spine_origin", "proposal_id", "nonce", "team_id",
+        "inviter_teammate_id", "inviter_device_key_id", "snapshot", "authority_anchor",
+    )})
+
+
+def invitation_snapshots_to_upload(root_dir, participant_hex, team_name) -> pathlib.Path:
+    """Where the locked copies of Core for new invitations wait, one file for each proposal ID."""
+    return _team_sync_dir(root_dir, participant_hex, team_name).with_name("InvitationSnapshots")
 
 
 async def accept_invitation(
@@ -6680,11 +6621,11 @@ async def accept_invitation(
     inviter_cloud = token["inviter_cloud"]  # protocol + url only, no credentials
     inviter_bucket = token["inviter_bucket"]
     inviter_display_name = token.get("inviter_display_name") or None
-    inviter_sender_key = deserialize_distribution_message(token["inviter_sender_key"])
+    expected_inviter_key_id = bytes.fromhex(token["inviter_device_key_id"])
     proposal_id = bytes.fromhex(token["proposal_id"])
     nonce = bytes.fromhex(token["nonce"])
     invitee_teammate_id = bytes.fromhex(token["invitee_teammate_id"])
-    if token.get("payload_version") != 3:
+    if token.get("payload_version") != INVITATION_VERSION:
         raise ValueError("Unsupported invitation payload version")
     signed_anchor = bytes.fromhex(token["authority_anchor"])
 
@@ -6753,12 +6694,13 @@ async def accept_invitation(
                 ),
                 {"id": proposal_id},
             ).fetchone()
-            if proposal_row is not None:
-                _verify_proposal_row(core_conn, proposal_row)
-                if (proposal_row[7], proposal_row[8], proposal_row[9], proposal_row[1]) != (
-                    nonce, team_id, invitee_teammate_id, inviter_teammate_id
-                ):
-                    raise ValueError("Invitation proposal does not match the token")
+            if proposal_row is None:
+                raise ValueError("The copy of the team does not hold this invitation's proposal")
+            _verify_proposal_row(core_conn, proposal_row)
+            if (proposal_row[7], proposal_row[8], proposal_row[9], proposal_row[1]) != (
+                nonce, team_id, invitee_teammate_id, inviter_teammate_id
+            ):
+                raise ValueError("Invitation proposal does not match the token")
             certs = _load_team_certificates(core_conn, team_id)
             candidates = []
             for cert in certs:
@@ -6770,22 +6712,14 @@ async def accept_invitation(
                     continue
                 if cert.issuer_participant_id == genesis_teammate_id:
                     candidates.append(cert)
-            author_device = None
-            if proposal_row is not None:
-                author_device = core_conn.execute(
-                    text("SELECT public_key, teammate_id FROM team_device WHERE device_key_id = :id"),
-                    {"id": proposal_row[2]},
-                ).fetchone()
-                if author_device is None or author_device[1] != inviter_teammate_id:
-                    raise ValueError("Invitation proposal is not signed by its named inviter")
-                expected_inviter_key_id = proposal_row[2]
-            else:
-                # Some invite flows publish the signed proposal after acceptance.
-                # The invitation still names the sender key used for its encrypted
-                # bootstrap; require that key to be in the verified inviter chain.
-                expected_inviter_key_id = inviter_sender_key.sender_device_key_id
-            if expected_inviter_key_id != inviter_sender_key.sender_device_key_id:
-                raise ValueError("Invitation proposal author does not match its signed sender key")
+            author_device = core_conn.execute(
+                text("SELECT public_key, teammate_id FROM team_device WHERE device_key_id = :id"),
+                {"id": proposal_row[2]},
+            ).fetchone()
+            if author_device is None or author_device[1] != inviter_teammate_id:
+                raise ValueError("Invitation proposal is not signed by its named inviter")
+            if proposal_row[2] != expected_inviter_key_id:
+                raise ValueError("Invitation proposal is not signed by the computer that the token names")
             matched = []
             for genesis in candidates:
                 _anchor_teammate, trusted, _digests = berth_authority._anchored_trust(
@@ -6806,18 +6740,8 @@ async def accept_invitation(
                 key for key in adopted_trust.get(inviter_teammate_id, set())
                 if key_id_from_public(key) == expected_inviter_key_id
             )
-            signed_token_fields = {
-                "payload_version": token["payload_version"],
-                "spine_origin": token["spine_origin"],
-                "proposal_id": token["proposal_id"],
-                "nonce": token["nonce"],
-                "team_id": token["team_id"],
-                "inviter_teammate_id": token["inviter_teammate_id"],
-                "inviter_sender_key_id": inviter_sender_key.sender_device_key_id.hex(),
-                "authority_anchor": token["authority_anchor"],
-            }
             if not _verify_signature(
-                inviter_key, _json_bytes(signed_token_fields),
+                inviter_key, _signed_invitation_fields(token),
                 bytes.fromhex(token["authority_anchor_signature"]),
             ):
                 raise ValueError("Invitation authority anchor signature is invalid")
@@ -6889,11 +6813,6 @@ async def accept_invitation(
         # is TeamManager's separate, retryable step.
         _allocate_unless_drive(root_dir, acceptor_participant_hex, core_berth_id)
     # Team sender state is local-only and does not publish admission.
-    install_peer_sender_key(
-        device_local_db_path(root_dir, acceptor_participant_hex),
-        team_id,
-        receiver_record_from_distribution(inviter_sender_key),
-    )
     _initialize_team_sender_key_state(
         device_local_db_path(root_dir, acceptor_participant_hex),
         team_id,
