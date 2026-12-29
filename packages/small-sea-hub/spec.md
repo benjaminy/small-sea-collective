@@ -533,7 +533,22 @@ most remaining services without individual implementations. Planned for the futu
 
 ## Real-Time Connectivity
 
-Not yet implemented. The Hub will negotiate VPN connections between devices.
+An app can send small messages straight to one teammate's computer until an end time.
+So far this works only between Hubs on the same computer: there are no relays and no way through a home router yet.
+The code is in [`live.py`](small_sea_hub/live.py), and [`link.py`](../small-sea-live/small_sea_live/link.py) wraps [Iroh](https://github.com/n0-computer/iroh-ffi), which makes the connection.
+
+The app opens a WebSocket at `/live` with its session token, and says whom to share with and until when, or which offer it accepts.
+The live session lasts as long as that WebSocket, so an app that crashes ends it.
+`GET /live` lists open sessions and unanswered offers, and `/notifications/watch` wakes when either changes.
+
+The sender's Hub writes its open offers to `runtime/live-offers/<sender>.json` in the team's Core storage, [sealed to each of the recipient's computers](../small-sea-manager/small_sea_manager/live_offers.py), and rewrites the file when a session ends.
+One of those computers connects with its team-device key.
+The sender's Hub lets it in only if that key belongs to the invited teammate, by its own view of the team, and nobody has answered yet.
+It then says how many seconds are left, so the two needn't agree on what time it is.
+
+Before each message, the sender's Hub checks the clock and whether the team has changed.
+It ends the session if the teammate has been removed.
+A removal that is only disputed doesn't end it.
 
 ## Encryption Layer
 

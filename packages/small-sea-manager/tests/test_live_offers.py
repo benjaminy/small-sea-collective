@@ -1,0 +1,96 @@
+"""Micro tests for sealing offers of live sessions."""
+
+import dataclasses
+import json
+
+import pytest
+from small_sea_manager import live_offers, provisioning
+from small_sea_manager.live_offers import Offer, OffersRefused
+from test_upload_key_delivery import replace_prekey, team  # noqa: F401  (pytest fixture)
+
+pytestmark = pytest.mark.usefixtures("note_to_self_passthrough")
+
+
+def _device(computer):
+    return provisioning.get_current_team_device_key(*computer.me)
+
+
+def _offer(sender, recipient, **changes):
+    return dataclasses.replace(Offer(
+        id="ab" * 32, berth_id="cd" * 16, from_teammate_id=sender.teammate.hex(),
+        to_teammate_id=recipient.teammate.hex(), until=1000.5, addresses=["127.0.0.1:1"]), **changes)
+
+
+def _seal(sender, *offers):
+    _path, payload, unsent = live_offers.seal_offers(*sender.me, list(offers))
+    assert unsent == set()
+    return payload
+
+
+def _open(reader, payload, sender):
+    return live_offers.open_offers(
+        *reader.me, payload, sender=_device(sender)[1], sender_teammate_id=sender.teammate)
+
+
+def _resign(payload, computer, **changes):
+    """Sign a changed file as this computer."""
+    body = {**json.loads(payload)["body"], **changes}
+    secret, _public = _device(computer)
+    return provisioning._json_bytes(
+        {"body": body, "signature": provisioning._sign_bytes(secret, provisioning._json_bytes(body)).hex()})
+
+
+def test_every_computer_of_the_recipient_can_read_an_offer_and_the_sender_cannot(team):
+    alice, bob = team
+    bob.hear(alice)
+    alice.hear(bob)
+    laptop = bob.link_laptop()
+    bob.hear(laptop)
+    alice.hear(bob)
+    offer = _offer(alice, bob)
+    payload = _seal(alice, offer)
+    assert len(json.loads(payload)["body"]["envelopes"]) == 2
+    assert _open(bob, payload, alice) == _open(laptop, payload, alice) == [offer]
+    assert _open(alice, payload, alice) == []
+
+
+def test_an_offer_sealed_with_a_replaced_prekey_still_opens(team):
+    alice, bob = team
+    alice.hear(bob)
+    payload = _seal(alice, _offer(alice, bob))
+    replace_prekey(bob)
+    assert len(_open(bob, payload, alice)) == 1
+
+
+def test_a_changed_or_misattributed_file_is_refused(team):
+    alice, bob = team
+    alice.hear(bob)
+    payload = _seal(alice, _offer(alice, bob))
+    changed = json.loads(payload)
+    changed["body"]["envelopes"] *= 2
+    for bad in (b"not json", b"[]", provisioning._json_bytes(changed),
+                _resign(payload, alice, team_id="00" * 16),
+                _resign(payload, alice, purpose="small-sea/upload-key-delivery/1"),
+                _resign(payload, bob)):  # names Alice's computer, signed by another
+        with pytest.raises(OffersRefused):
+            _open(bob, bad, alice)
+
+
+def test_an_offer_must_agree_with_the_file_that_holds_it(team):
+    alice, bob = team
+    alice.hear(bob)
+    with pytest.raises(OffersRefused):
+        _open(bob, _seal(alice, _offer(alice, bob, from_teammate_id="00" * 16)), alice)
+    for broken in ({"id": "ab"}, {"until": "soon"}, {"addresses": "127.0.0.1:1"}):
+        with pytest.raises(OffersRefused):
+            _open(bob, _seal(alice, _offer(alice, bob, **broken)), alice)
+
+
+def test_an_envelope_copied_into_another_computers_file_does_not_open(team):
+    alice, bob = team
+    alice.hear(bob)
+    laptop = alice.link_laptop()
+    alice.hear(laptop)
+    bob.hear(alice)
+    copied = _resign(_seal(alice, _offer(alice, bob)), laptop, sender_public_key=_device(laptop)[1].hex())
+    assert _open(bob, copied, laptop) == []

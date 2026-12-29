@@ -13,6 +13,7 @@ dependencies = [
     "plyer>=2.1.0",
     "pydantic-settings[toml]>=2.11.0",
     "pyobjus>=1.2.3",
+    "small-sea-live",
     "small-sea-manager",
     "small-sea-note-to-self",
     "sqlalchemy>=2.0.44",
@@ -31,6 +32,7 @@ build-backend = "hatchling.build"
 [tool.uv.sources]
 cod-sync = { workspace = true }
 cuttlefish = { workspace = true }
+small-sea-live = { workspace = true }
 small-sea-manager = { workspace = true }
 small-sea-note-to-self = { workspace = true }
 wrasse-trust = { workspace = true }

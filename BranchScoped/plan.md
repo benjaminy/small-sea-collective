@@ -119,8 +119,8 @@ About Rendezvous, with answers the owner agreed to that day:
   Sharing resumes by itself until the end time.
   Once someone stops or the time runs out, it takes a new invitation.
 - Can Carol see that Alice invited Bob?
-  Not from her app, and she can't read the invitation.
-  If she inspects Alice's storage she may be able to tell; [step 2](#2-let-two-hubs-talk) says how.
+  No.
+  If she looks through Alice's storage she can tell that Alice invited somebody; [step 2](#2-let-two-hubs-talk) says more.
 - Is Bob told when Alice adds Carol?
   No, it's Alice's position to share.
 - If Alice's app crashes, does her Hub keep sharing?
@@ -165,7 +165,7 @@ If either matters, make a fresh key for each session and sign it with the device
 A Hub that learns of a removal checks its open sessions and ends any with that person.
 Nobody can make Bob's Hub forget what it received.
 
-Each Hub ends the session by its own clock, so two Hubs can disagree about whether it's over.
+If each Hub ends the session by its own clock, they can disagree about whether it's over.
 Try three cases, and find out what the app needs from its Hub to explain each one:
 
 - Bob's clock is five minutes behind and he is still connected.
@@ -191,6 +191,51 @@ Micro tests use loopback only.
 - an invitation or a connection from a stranger or a removed teammate
 - a real answer to one session, replayed in another
 - an invitation meant for Carol, answered by Bob
+
+### What we found
+
+We built this on December 29, 2026, and it does what the list above asks.
+The [Hub spec](../packages/small-sea-hub/spec.md#real-time-connectivity) describes it.
+[Two Hub processes](../packages/small-sea-hub/tests/test_live.py) pass a test app's bytes over loopback, with MinIO as storage.
+We removed three of the checks one at a time (whose computer it is, removal, and time left), and each time a test failed.
+
+- **The version with nothing new in it was enough.**
+  Bob's Hub connects with its existing device key.
+  Nothing that key signs elsewhere could pass for a connection's signature, or the reverse: a TLS 1.3 handshake signs bytes that start with 64 spaces, and ours start with JSON, a length or a named prefix.
+  A relay would still see the same key each time, so ask again when we add relays.
+- **The cheap fix for invitations worked.**
+  Each computer keeps one file of sealed envelopes that don't say whom they are for, and Bob's Hub tries them all.
+  The file is rewritten when a session ends.
+  Someone who looks at the right moment learns that Alice's computer is offering something, and to how many computers, which may hint at whom.
+- **An invitation gets less protection than a position.**
+  Someone who saved Alice's file, and later takes Bob's disk, can read who invited whom, for which app, until when, and Alice's network addresses.
+  We checked that this works.
+  It seems tolerable here, but a person should agree.
+- **Positions rest on TLS 1.3.**
+  It makes fresh keys for each connection, and Iroh keeps them in memory.
+  We found no trace of a message, an offer or an address on either disk afterwards.
+  We did not try to break a recording.
+- **Clocks needn't agree.**
+  Alice's Hub says how many seconds are left when Bob's connects, and both count down.
+  That settled all three cases, so the app has nothing to explain.
+  A computer that sleeps, or a clock that is corrected during a session, could still make them differ.
+- **The app's open WebSocket is the session.**
+  If the app dies, the operating system closes it and the Hub stops.
+  A busy app stays connected.
+  A frozen one does too, but then it has no new positions to send.
+- **Iroh listens only locally if we give it both loopback addresses.**
+  It also opens another port for a moment at the start, which is probably its code for asking a home router to open ports.
+  The port was gone a second later and we saw no traffic.
+  The Python package offers no way to turn it off.
+
+Still missing:
+
+- A dropped connection ends the session, and it takes about 30 seconds to notice.
+  Step 3 needs it to resume.
+- Two Hubs on different computers can't connect, because each listens only on loopback.
+- If Alice's Hub crashes, its last offers stay in storage until she next shares something with that team.
+- A disputed removal doesn't end a session.
+  That matches how the team treats disputes, but Alice may want to be told.
 
 ## 3. Find each other at a festival
 

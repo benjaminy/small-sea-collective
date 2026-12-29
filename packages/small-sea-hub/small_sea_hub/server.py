@@ -18,12 +18,13 @@ import sqlite3
 
 import anyio
 import pydantic
-from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
+from fastapi import (Depends, FastAPI, Form, Header, HTTPException, Request, WebSocket,
+                     WebSocketDisconnect)
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from small_sea_manager import admission_events as AdmissionEvents
 import small_sea_manager.provisioning as Provisioning
-from small_sea_manager import upload_key_delivery
+from small_sea_manager import live_offers, upload_key_delivery
 from small_sea_note_to_self import upload_keys
 from small_sea_hub.adapters.ntfy import SmallSeaNtfyAdapter
 from small_sea_hub.backend import (
@@ -48,6 +49,7 @@ from small_sea_hub.cloud_errors import CloudStorageRequiredExn
 from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
                                   PublicationPendingExn)
 from small_sea_hub.config import Settings
+from small_sea_hub.live import LiveRefused, LiveSessions
 
 _templates = Jinja2Templates(directory=str(pathlib.Path(__file__).parent / "templates"))
 
@@ -405,6 +407,35 @@ async def _process_runtime_inbox_from_teammate(
             app.state.logger.warning(
                 "Did not accept the upload keys from %s: %s", sender_device_key_id.hex()[:8], exc
             )
+    if not use_local_bucket:
+        return await _look_for_live_offers(app, session_hex, teammate_id) and complete
+    return complete
+
+
+async def _look_for_live_offers(app: FastAPI, session_hex: str, teammate_id: bytes) -> bool:
+    """Read what live sessions this teammate's computers are offering. Return False to try again later."""
+    live = getattr(app.state, "live", None)
+    if live is None:
+        return True  # the lifespan is not running (e.g. tests that skip it)
+    ss_session = app.state.backend._lookup_session(session_hex)
+    team = (app.state.backend.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
+    complete = True
+    for public_key in live_offers.trusted_devices(*team).get(teammate_id, ()):
+        ok, data, failure = await _in_thread(
+            app.state.backend.download_runtime_artifact_from_peer, session_hex, teammate_id.hex(),
+            live_offers.offers_path(Provisioning.key_id_from_public(public_key)))
+        offers = []
+        if ok:
+            try:
+                offers = live_offers.open_offers(
+                    *team, data, sender=public_key, sender_teammate_id=teammate_id)
+            except ValueError as exc:
+                app.state.logger.warning(
+                    "Did not accept the live offers from %s: %s", public_key.hex()[:8], exc)
+        elif not failure.absent:
+            complete = False
+            continue
+        live.took_in(ss_session, public_key, offers)
     return complete
 
 
@@ -581,6 +612,10 @@ async def _watcher_pass(app: FastAPI):
         except Exception as exc:
             logger.warning(f"Peer watcher error for {teammate_id_hex[:8]}: {exc}")
 
+    live = getattr(app.state, "live", None)
+    if live is not None:
+        live.check_all()  # someone may have been removed
+
     # The pass may have received keys, and the Manager may have changed the
     # team meanwhile.
     _pulse_all_berths(app)
@@ -755,6 +790,7 @@ async def lifespan(app: FastAPI):
     app.state.watcher_lock = anyio.Lock()
     app.state.watcher_passes_started = 0
     app.state.retrying_pushes = False
+    app.state.live = LiveSessions(app.state.backend, lambda berth: _pulse_berth_event(app, berth))
     app.state.logger = app.state.backend.logger
     logger = app.state.backend.logger
     logger.info("Starting up...")
@@ -1794,6 +1830,7 @@ def _watch_marker(ss_session, keep_open: list) -> str:
         getattr(app.state, "own_counts", {}).get(_own_count_key(ss_session), 0),
         app.state.backend.team_facts(ss_session),
         keep_open,
+        [(s["id"], s["state"]) for s in _live_listing(ss_session)],
         _looks()[0],
     ]).encode()).hexdigest()
 
@@ -1830,6 +1867,90 @@ async def watch_notifications(
         "own_count": getattr(app.state, "own_counts", {}).get(_own_count_key(ss_session), 0),
         "keep_open": keep_open,
     }
+
+
+# ---- Live sessions ----
+
+
+def _live_listing(ss_session) -> list:
+    live = getattr(app.state, "live", None)
+    return live.listing(ss_session) if live is not None else []
+
+
+@app.get("/live")
+async def list_live_sessions(session_hex: str = Depends(_require_session)):
+    """List this berth's open live sessions, and offers waiting for an answer."""
+    return {"live": _live_listing(app.state.backend._lookup_session(session_hex))}
+
+
+@app.websocket("/live")
+async def live_session(ws: WebSocket):
+    """Hold one live session. It lasts until either side closes, or the time runs out.
+
+    The app's first message is {"to": teammate ID, "until": seconds since 1970}
+    to offer a session, or {"accept": ID}. After that, each binary message is
+    one piece of the app's data, and each JSON message from the Hub says how the
+    session is doing, or that something could not be sent.
+    """
+    scheme, _, session_hex = ws.headers.get("authorization", "").partition(" ")
+    try:
+        if scheme != "Bearer":
+            raise SmallSeaSessionNotFoundExn("Missing or invalid Authorization header")
+        app.state.backend._lookup_session(session_hex)
+    except SmallSeaSessionNotFoundExn:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+
+    async def attach(session, incoming=None):
+        async def from_app():
+            try:
+                while True:
+                    message = await ws.receive()
+                    if message["type"] == "websocket.disconnect":
+                        break
+                    data = message.get("bytes")
+                    problem = "not_bytes" if data is None else (
+                        live.send(session, data) if session.outgoing else "receiving_only")
+                    if problem:
+                        await ws.send_json({"not_sent": problem})
+            except (WebSocketDisconnect, RuntimeError):
+                pass  # it closed while we were answering
+            session.end("stopped_here")
+
+        async def to_app():
+            async for data in incoming:
+                await ws.send_bytes(data)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(from_app)
+            if incoming is not None:
+                tasks.start_soon(to_app)
+            while session.ended_because is None:  # the last state is sent below
+                changed = session.changed
+                await ws.send_json(live.describe(session))
+                await changed.wait()
+
+    live = app.state.live
+    try:
+        request = await ws.receive_json()
+        if "accept" in request:
+            last = await live.accept(session_hex, str(request["accept"]), attach)
+        else:
+            to = bytes.fromhex(request["to"]).hex()
+            last = await live.offer(session_hex, to, float(request["until"]), attach)
+    except WebSocketDisconnect:
+        return
+    except (KeyError, TypeError, ValueError):
+        last = {"state": "ended", "ended_because": "malformed_request"}
+    except (LiveRefused, CloudStorageRequiredExn) as exn:
+        because = str(exn) if isinstance(exn, LiveRefused) else "cloud_storage_required"
+        last = {"state": "ended", "ended_because": because}
+    try:
+        await ws.send_json(last)
+        await ws.close()
+    except (WebSocketDisconnect, RuntimeError):
+        pass  # the app has gone
 
 
 @app.post("/manager/team_changed")

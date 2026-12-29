@@ -86,30 +86,29 @@ The first screen says so.
 Each position carries a number that goes up and its age when it was sent, as her phone measured it.
 Bob's phone adds the time since it arrived.
 Then the age on his screen is right even if their clocks disagree, give or take the delay on the way.
-The end time does need clocks that roughly agree.
-Each phone goes by its own.
-If Bob's is five minutes slow and he is cut off, his app says that sharing is active for five minutes after Alice's stopped.
-If it is five minutes fast, he might refuse an invitation that is still good.
+The end time works the same way.
+When Bob's phone connects, Alice's says how many seconds are left, and each counts down for itself.
+Both stopped on time in our tests with Bob's clock five minutes slow and five minutes fast, and also when he was cut off.
+Until he connects, his app knows only the end time by Alice's clock, so it shouldn't call an invitation expired.
 
 Sharing runs one way.
 If each direction is its own session, "who can see me?" is the list of sessions going out, and Alice can't share back by accident.
 
 ## Where today's Hub falls short
 
-We read the Hub's code for these on December 29, 2026.
-We haven't built or tried any of them.
+We read the Hub's code for these on December 29, 2026, and built the first two that day.
 
-1. **Hubs can't talk to each other directly.**
-   Step 2 of the branch builds the least that will do.
+1. **Hubs couldn't talk to each other directly.**
+   Now they can, but only on the same computer.
 2. **An ordinary upload is the wrong envelope for the offer.**
    The whole team can open it, and so can anyone who joins later and is given our old keys.
    So Carol could see that Alice invited Bob, and somebody who joins next year could too.
    The Hub has no call that deletes an upload.
    We already seal one kind of message to a single computer, the [delivery of upload keys](../../Documentation/crypto/pairwise-key-delivery.md).
-   We'll seal the offer the same way.
-   That keeps the team from reading it, and Carol's app would never show it.
-   But the delivery's address and header name the two computers and its purpose, so Carol could learn of it by looking through Alice's storage.
-   So could the storage provider.
+   We seal the offer the same way, but leave Bob's name off the outside, and clear it from Alice's storage when sharing ends.
+   Carol can't read it, and her app doesn't show it.
+   If she looks through Alice's storage during the trip, she sees that Alice is offering something to somebody, and to how many computers.
+   So does the storage provider, and either could keep a copy.
 3. **Alice can't be told which of Bob's computers answered.**
    The team's records hold a key for each computer, but no name.
    "One of his computers" is all her Hub knows, though it can say whether it is the same one as last time.
@@ -129,6 +128,6 @@ Ask before showing the answers we expect.
 2. Can Alice always see who is receiving her position? *(Yes, by person. By which computer only as far as "one of his".)*
 3. Carol wants in. Does Alice have to start again? *(No.)*
 4. Bob's connection drops for a minute. Does anyone have to do anything? *(No, until the end time or until someone stops.)*
-5. Should Carol be able to see that Alice invited Bob? *(Not in her app. She could tell by looking through Alice's storage.)*
+5. Should Carol be able to see that Alice invited Bob? *(No. By looking through Alice's storage she could tell that Alice invited somebody.)*
 6. When Alice adds Carol, should Bob be told? *(No. It is Alice's position to share.)*
 7. Alice's app crashes. Does her Hub keep sharing? *(No. Nobody is left to press Stop.)*

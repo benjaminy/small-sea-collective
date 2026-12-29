@@ -27,6 +27,10 @@ The local Hub answers those questions from the participant's current view, just 
 
 [Alice and Bob find each other at a festival](find-each-other.md) walks through one app that needs this.
 
+Only a first slice exists: one app's messages, one way, to one of a teammate's computers, between Hubs on the same machine.
+The [Hub spec](../small-sea-hub/spec.md#real-time-connectivity) says how it works.
+The rest of this document describes where we'd like to go.
+
 ## Scope
 
 Small Sea Live owns transport and the thin information layer immediately above it.

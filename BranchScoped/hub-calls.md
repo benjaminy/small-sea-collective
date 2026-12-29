@@ -1,7 +1,8 @@
 # What each app would ask its Hub
 
-These are guesses made on December 29, 2026, before building anything.
-Come back and correct both after Rendezvous works, and again after The Hedgerow does.
+The Rendezvous calls exist, and were corrected on December 29, 2026, after two Hubs first talked.
+The Hedgerow's are still guesses.
+Come back to both after each works as an app.
 Every call carries the app's session token, which already fixes the person, team and app.
 
 ## Rendezvous
@@ -12,29 +13,32 @@ The Hub never looks inside them.
 | The app asks | The Hub answers |
 | --- | --- |
 | `GET /session/peers` (exists) | The teammates, by name |
-| `POST /live` `{to: <teammate>, until}` | An ID, state `offered` |
-| `POST /live/{id}/accept` | State `connecting` |
-| `POST /live/{id}/send` `{data}` | `sent` or `not_connected`; never "delivered" |
-| `POST /live/{id}/receive` | Waits, then returns bytes that arrived, or the session's new state |
-| `POST /live/{id}/stop` | State `ended` |
-| `GET /live` | Every session that this app has open, both ways |
+| Open a WebSocket at `/live`, send `{to: <teammate>, until}` | State `offered`, then `connected`, then `ended` |
+| Open a WebSocket at `/live`, send `{accept: <id>}` | State `connecting`, then `connected`, then `ended` |
+| Send bytes on it | Nothing if sent, or `not_sent` with a reason; never "delivered" |
+| Read from it | Bytes that arrived, or the session's new state |
+| Close it | The session ends |
+| `GET /live` | This app's open sessions, and offers waiting for an answer |
 | `POST /notifications/watch` (exists) | Also wakes when an offer arrives or a session changes |
 
-Each entry in `GET /live`:
+We guessed six separate calls.
+One WebSocket replaced them, because holding it open also tells the Hub that the app is alive.
 
-- `with`: the teammate, and whether this is the same computer of theirs as before
+What the Hub says about a session:
+
+- `with`: the teammate's ID
 - `direction`: `outgoing` or `incoming`
-- `state`: `offered`, `connecting`, `connected`, `interrupted` or `ended`
-- `ended_because`: `stopped_here`, `stopped_there`, `time_ran_out`, `removed` or `answered_elsewhere`
-- `until`
+- `state`: `offered`, `connecting`, `connected` or `ended`.
+  Step 3 will need `interrupted`.
+- `ended_because`: `stopped_here`, `stopped_there`, `time_ran_out`, `removed`, `answered_elsewhere`, `refused`, `unreachable`, `connection_lost`, or why it couldn't start
+- `until`, by the sender's clock, and `seconds_left`, which is the one to show
 
-**The Hub decides** whose device it is, whether they're still a teammate, when time is up, and when to reconnect.
+**The Hub decides** whose device it is, whether they're still a teammate, when time is up, and (from step 3) when to reconnect.
 **The app decides** what a position is, which one is newer, and what to show.
 The app author never sees a key, a device certificate or an address.
 
 If the app forgets the end time, the Hub still stops.
-If the app crashes, the Hub stops too, since nobody is left to press Stop.
-How it can tell is a question for step 2: an app with no call waiting may have crashed, or may only be busy.
+If the app crashes, its WebSocket closes and the Hub stops too.
 
 ## The Hedgerow
 
