@@ -21,7 +21,7 @@ from cod_sync.async_repo import Repo
 from cod_sync.protocol import CodSync, NoPublishedHeadError
 from cod_sync.store import PeerSmallSeaStore, SmallSeaStore
 from small_sea_client.client import SmallSeaSession
-from ssc_files.files import CommitSigner  # nothing in it is about Files, so it belongs somewhere shared
+from small_sea_client.signing import HubSigner
 
 ID = re.compile(r"[0-9a-f]{32}")
 FETCHED = "refs/fetched/main"
@@ -137,7 +137,7 @@ class Team:
     async def open(self) -> "Team":
         self.info = await self.session.session_info()
         self.name = self.info["team_name"]
-        self.signer = await CommitSigner.from_session(self.session, self.hub_url, self.session.verify_history)
+        self.signer = await HubSigner.open(self.session, self.hub_url, f"{self.info['app_name']}/card")
         # Git would otherwise put this computer's idea of my name and address in every commit.
         for who in ("AUTHOR", "COMMITTER"):
             self.signer.env.update({f"GIT_{who}_NAME": "The Hedgerow", f"GIT_{who}_EMAIL": ""})
@@ -155,7 +155,7 @@ class Team:
         """Sign a card and put it where this team can get it."""
         (self.mine.work_tree / f"{card.id}.json").write_text(card.to_json())
         await self.mine.stage()
-        await self.mine.commit(self.signer.message("Card", f"{self.info['app_name']}/card"))
+        await self.mine.commit(await self.signer.message("Card"))
         await self.upload()
 
     async def upload(self):

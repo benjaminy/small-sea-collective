@@ -173,6 +173,8 @@ Each account names the source, the departures we found, and the alternatives.
 | Sender Keys | Adapted from Signal's design; our cited specification doesn't exist | No longer used: [Encrypting for the team](sender-keys.md) |
 | Lasting keys for uploads | Adapted from Keybase and p2panda, with our own list of removals in each key | [How to encrypt work that people keep](keys-for-kept-work.md) |
 | Keeping message keys for rereading | Our own addition, no longer used | [Encrypting for the team](sender-keys.md#the-hub-keeps-what-the-ratchet-discards) |
+| Live connections between two computers | Iroh, with our existing device keys | [Live sessions and carried posts](live-and-carried.md) |
+| Invitations to a live session | Adapted from our key delivery; the envelope doesn't say whom it is for | [Live sessions and carried posts](live-and-carried.md) |
 | Identity, device linking, and team admission | Not yet traced | |
 | NoteToSelf epochs | Not yet traced | |
 | Constitution events and the evidence for team authority | Small Sea spine, with a proposed use of HPKE for delivery | [Who can read the Constitution?](constitution.md), [Settling a disagreement](settling-disagreements.md), and the direction we're testing next, [a simpler Constitution](simplest-constitution.md) |

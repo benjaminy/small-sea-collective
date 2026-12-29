@@ -13,7 +13,7 @@ cannot be merged, `merge` changes nothing and raises `EventConflict`; the
 teammate's history stays in its ref for later. Merging again with a person's
 choices for those conflicts settles them.
 
-With a signer (see hub_signer.py), every commit is signed and Cod Sync
+With a signer (see small_sea_client/signing.py), every commit is signed and Cod Sync
 accepts a fetched or published history only if the signer approves it.
 Without one, commits are unsigned and nothing is checked.
 
@@ -38,6 +38,7 @@ from cod_sync.repo import RepoError
 
 DB = "calendar.sqlite"
 SCHEMA = "CREATE TABLE IF NOT EXISTS events (id BLOB PRIMARY KEY, name TEXT NOT NULL, uid TEXT, ics BLOB NOT NULL)"
+PURPOSE = "TideTable/calendar"  # what the Hub signs our commits for
 
 
 class EventConflict(Exception):

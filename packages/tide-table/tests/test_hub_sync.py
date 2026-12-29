@@ -30,11 +30,12 @@ from cod_sync.protocol import CodSync
 from cod_sync.async_repo import Repo
 from cod_sync.store import PeerSmallSeaStore
 from cod_sync.store import SmallSeaStore
+from small_sea_client.client import SmallSeaSession
+from small_sea_client.signing import HubSigner, UnauthorizedHistory
 from small_sea_manager.manager import TeamManager, _CORE_APP
 from test_support import _shut_down, accept_and_export, acceptance_record_from_courier, hand_over_upload_key, reserve_ports
 
-from tide_table.calendar_repo import CalendarRepo, peer_ref
-from tide_table.hub_signer import HubSigner, UnauthorizedHistory
+from tide_table.calendar_repo import PURPOSE, CalendarRepo, peer_ref
 
 APP = "TideTable"
 TEAM = "ProjectX"
@@ -206,7 +207,7 @@ async def test_move_and_location_merge_through_two_hubs(tmp_path, minio_server_g
 async def _move_and_location(tmp_path, team, http):
     cals = {}
     for name in team:
-        signer = await HubSigner.open(team[name]["hub"], team[name]["token"], http[name])
+        signer = await HubSigner.open(SmallSeaSession(http[name], team[name]["token"]), team[name]["hub"], PURPOSE)
         cals[name] = await CalendarRepo.create(tmp_path / name.lower() / "calendar", name, signer)
 
     async def publish(me):

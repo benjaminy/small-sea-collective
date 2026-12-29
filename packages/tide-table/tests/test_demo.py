@@ -233,7 +233,8 @@ async def test_a_slow_authority_view_stalls_only_its_own_teammate(tmp_path, spik
     import two_teammates_demo as demo
     from caldav_spike import Store
 
-    from tide_table.hub_signer import HubSigner
+    from small_sea_client.client import SmallSeaSession
+    from small_sea_client.signing import HubSigner
 
     alice = await Store.open(tmp_path / "alice", author="Alice")
     bob = await Store.open(tmp_path / "bob", author="Bob")
@@ -251,7 +252,7 @@ async def test_a_slow_authority_view_stalls_only_its_own_teammate(tmp_path, spik
     hub = _hub_with_slow_authority_view(release)
     url = f"http://127.0.0.1:{hub.server_address[1]}"
     async with httpx.AsyncClient(base_url=url) as http:
-        signer = await HubSigner.open(url, "token", http)
+        signer = await HubSigner.open(SmallSeaSession(http, "token"), url, "TideTable/calendar")
         signer.env = None  # commits unsigned: this test is about the authority-view request
         alice = await Store.open(tmp_path / "alice", author="Alice", signer=signer)
 

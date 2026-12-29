@@ -48,13 +48,14 @@ REPO_ROOT = HERE.parents[2]
 sys.path[:0] = [str(REPO_ROOT), str(HERE.parent / "tests"), str(HERE), str(REPO_ROOT / "devtools" / "sandbox")]
 
 from cod_sync.repo import RepoError  # noqa: E402
+from small_sea_client.client import SmallSeaSession  # noqa: E402
+from small_sea_client.signing import HubSigner  # noqa: E402
 from sandbox.workspace import SandboxWorkspace, is_port_in_use  # noqa: E402
 from test_support import _shut_down  # noqa: E402
 
 from caldav_spike import make_server  # noqa: E402
 from test_hub_sync import _setup_two_teammate_team  # noqa: E402
-from tide_table.calendar_repo import EventConflict  # noqa: E402
-from tide_table.hub_signer import HubSigner  # noqa: E402
+from tide_table.calendar_repo import PURPOSE, EventConflict  # noqa: E402
 from tide_table.sync_agent import WATCH_TIMEOUT, SyncAgent, SyncFailed  # noqa: E402
 
 DATA = REPO_ROOT / "Scratch" / "tide-table-demo"
@@ -217,7 +218,8 @@ async def run_teammates(team, data):
             clients.append(http)
             # Not inside the participant's root: the Hub verifies no git directory under its own root.
             server = await make_server(port, name.lower(), PASSWORD, str(data / "tide-table" / name.lower()),
-                                       signer=await HubSigner.open(hub, token, http))
+                                       signer=await HubSigner.open(
+                                           SmallSeaSession(http, token), hub, PURPOSE))
             agent = SyncAgent(server.store.cal, http, token)
             server.store.on_commit = agent.request_publish
             server.store.teammate_names = names

@@ -54,6 +54,7 @@ That field may be exposed in a future API or wrapped by an app-home helper, but 
 Each has a `status` of `active`, `removed` or `disputed`, which the Manager decides.
 
 `POST /session/verify` judges every commit reachable from a head, and names the teammate who signed each authorized one.
+Any teammate's signature passes, so an app that credits one person must compare the names.
 The Hub checks each valid signature once and remembers, until it restarts, which key signed the commit and the scope it names.
 It judges the authority of that key afresh on every request, so a change in the team takes effect at once.
 A commit signed by a removed teammate is still `authorized` if this Hub judged it so before it learned of the removal.

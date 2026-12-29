@@ -232,7 +232,7 @@ def test_a_post_crosses_three_teams(places):
             subprocess.run(["git", "-C", books.mine.work_tree, "fetch", "-q", dees, "refs/fetched/main:refs/dees"],
                            check=True)
             await books.mine._run_wt(["merge", "-q", "--allow-unrelated-histories", "-m",
-                                      books.signer.message("Merge", f"{APP}/card"), "refs/dees"])
+                                      await books.signer.message("Merge"), "refs/dees"])
             await books.upload()
         async with _in(places, "jo", BOOKS) as (books,):
             await _refused(books, "bob: somebody else signed part of this")

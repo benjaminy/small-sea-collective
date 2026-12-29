@@ -20,10 +20,11 @@ Each entry answers three questions:
 The third question carries the most weight.
 Small Sea deliberately gives up things many of these protocols rely on — an authoritative service operator, a global identity per person, a single agreed ordering — so the interesting content is usually what those protocols bought with what Small Sea has refused.
 
-The doc is split into two parts because "instructive" and "successful" are not the same property.
+The first two parts are separate because "instructive" and "successful" are not the same property.
 Part I covers protocols that ran at scale, where the costs are observed rather than predicted.
 Part II covers designs valued for their vocabulary, some of which were never widely deployed.
 SPKI/SDSI is the closest conceptual ancestor to Wrasse Trust's cert model and also a commercial non-event; both facts are worth knowing.
+Part III covers what two experiments borrowed or decided against.
 
 ## What Lives Elsewhere
 
@@ -415,6 +416,53 @@ Small Sea's "regular folks" stance means the Hub and Manager have to absorb comp
 Failing at that product translation is a real risk even when the underlying protocol is sound.
 
 ---
+
+# Part III — Between Computers and Between Groups
+
+Two small experiments in December 2026 needed these: [live sessions and carried posts](crypto/live-and-carried.md).
+
+## 10. ARC and DKIM2 — Email That Was Forwarded
+
+<https://www.rfc-editor.org/rfc/rfc8617>, the [draft that retires it](https://www.ietf.org/archive/id/draft-ietf-dmarc-arc-to-historic-01.html), and the [motivation for DKIM2](https://datatracker.ietf.org/doc/html/draft-ietf-dkim-dkim2-motivation).
+
+**What it is.** A mailing list changes a message, which breaks its author's signature.
+With ARC, each server that handles the message signs what it saw and checked, making a chain.
+
+**The lesson: a valid chain doesn't tell you whom to believe.**
+Anyone in the chain can vouch for a false start.
+Receivers had to decide which of countless forwarders to trust, and few built a way to.
+It did work between parties who already trusted each other.
+
+**Contrast.**
+A post in The Hedgerow is carried by a person whom the reader knows.
+So we skipped the chain: the reader checks who brought the post, and takes that person's word for the rest.
+A chain of signatures would also have named people who asked to be left out.
+
+**Mechanism worth borrowing if we ever need it.**
+DKIM2 signs where a message is going as well as where it came from, so nobody can replay the signature to another reader.
+
+## 11. Delta Chat, Signal Calls and Iroh — Two Devices on a Line
+
+The [realtime channel for Delta Chat's small apps](https://webxdc.org/docs/spec/joinRealtimeChannel.html), [Signal's calls to several devices](https://signal.org/blog/ice-forking/), and [Iroh](https://github.com/n0-computer/iroh-ffi).
+
+**Mechanism borrowed: use the slow, private channel to set up the fast one.**
+Delta Chat sends connection details in an ordinary encrypted message, and then the devices talk directly.
+Someone who joins late gets nothing that was sent earlier, which is what we want for a position.
+
+**Mechanism borrowed: offer to every device and talk to the one that accepts.**
+Signal also starts connecting before anyone answers, to save time.
+We can wait a second.
+
+**Contrast.**
+Everyone in a Delta Chat group may join a channel, while Alice chooses one person.
+Signal has a server to say that a call was answered elsewhere.
+We have none, so Alice's own computer says so when the second device tries.
+
+**A choice to revisit.**
+We dial each computer by its lasting key for the team, because the Hub already knows whose that is.
+With a relay in the middle, the relay could recognize that computer every time.
+[One report](https://alternativeto.net/news/2024/11/delta-chat-introduces-real-time-p2p-networking-with-hole-punching-and-forward-secret-e2ee) says that Delta Chat makes a new identity each time the app starts; we haven't checked that against its code.
+[WebRTC](https://www.rfc-editor.org/rfc/rfc8827) shows how to vouch for a temporary key with a lasting one, and an [attack on it](https://www.rfc-editor.org/rfc/rfc8844) shows why the session must be named in what is signed.
 
 ## Queued for Later Passes
 

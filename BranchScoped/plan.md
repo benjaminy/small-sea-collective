@@ -362,8 +362,8 @@ Everything on the list above works, except that nobody outside the project has s
 - **One check is easy to miss.**
   The Hub accepts a commit that any teammate signed, so the app must also check that it was the teammate whose storage it read.
   Step 5 should ask whether the Hub or a shared library can do that.
-- **A second app needs the signing code that lives in Files.**
-  That is the first thing we've found that plainly belongs somewhere shared.
+- **A third app needed the code that gets commits signed.**
+  Files and Tide Table each had a copy.
 
 ## 5. Decide what earns a place in the framework
 
@@ -388,3 +388,27 @@ A specialist should be able to start from that list.
 Finish with the smallest changes the examples justify and a recommendation for the next experiment.
 If a missing trust decision blocks one story, bring the concrete choice to a person and continue the other.
 We can finish this branch without a general protocol interface or two finished apps.
+
+### What we decided
+
+We wrote the conclusions in [Live sessions and carried posts](../Documentation/crypto/live-and-carried.md), because this file will be deleted.
+It holds the comparison, what we haven't proved, and what we borrowed, changed and invented.
+The prior art is in [Part III of the protocol notes](../Documentation/instructive-protocol-analysis.md).
+
+- **One thing moved:** the code that gets an app's commits signed.
+  Tide Table and The Hedgerow now share it.
+- **Three things stayed out:** the check that one particular person signed, signatures on small statements, and a group protocol.
+- **Next, try two real computers.**
+  Put Rendezvous on two laptops, first on one home network and then on different ones.
+  Close a lid during a session.
+  That tests most of what we simulated, and forces the decision about relays, including whether they may recognize a computer by its key.
+  Before that, show the Hedgerow cards to someone who has never heard of this.
+  It costs an evening, and could change the design more than any code.
+
+The repeatable commands:
+
+```
+.venv/bin/python -m pytest -q -s Experiments/rendezvous
+.venv/bin/python -m pytest -q -s Experiments/hedgerow
+.venv/bin/python -m pytest -q packages/small-sea-hub/tests/test_live.py packages/small-sea-hub/tests/test_live_interruptions.py
+```

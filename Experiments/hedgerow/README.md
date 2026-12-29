@@ -42,13 +42,15 @@ The function that makes the outgoing card is given Dee's arrival and nothing els
 The Hub accepts a commit if any teammate signed it.
 So Bob could publish Dee's signed work as part of his own, and an app that checked only that would say "bob brought this".
 The app has to compare the signer with the teammate whose storage it read.
-Every app that reads teammates' work this way needs the same check.
+Files and Tide Table don't need this, because there people merge each other's work.
+Any app that credits one person does.
 
 **Nobody can tell that Dee made Alice up.**
 We knew this, and the test records it.
 
-**The app had to borrow from Files.**
-Files has the code that gets commits signed by the Hub, and nothing in it is about Files.
+**The code that gets commits signed is now shared.**
+The app first borrowed it from Files, and Tide Table turned out to have its own copy.
+It now lives in [`small_sea_client/signing.py`](../../packages/small-sea-client/small_sea_client/signing.py).
 
 ## What we haven't tried
 

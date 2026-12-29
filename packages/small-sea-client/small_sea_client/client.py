@@ -248,7 +248,10 @@ class SmallSeaSession:
         return self._token
 
     async def verify_history(self, git_dir, head: str) -> dict:
-        """Ask the Hub to judge every commit reachable from head, and name who signed each authorized one."""
+        """Ask the Hub to judge every commit reachable from head, and name who signed each authorized one.
+
+        Any teammate's signature passes, so compare `teammate_id` before saying whose work it is.
+        """
         result = await self._post("/session/verify", {"git_dir": str(git_dir), "head": head})
         token = result["view_identifier"]
         result["view_identifier"] = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
