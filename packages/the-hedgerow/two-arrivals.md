@@ -90,50 +90,92 @@ Run these variations with the same cards.
 - Hide P in Book Club.
   Both Book Club carries disappear there.
   Gardeners still has P → D → J.
-- Replace D with B under J.
-  Even though the text and team names still match, the Hub should reject the altered path.
-  Keep the original P → B available in Book Club.
+- Replace D with B under J by mistake, leaving the signed bytes of J alone.
+  Even though the text and team names still match, J no longer names this path, and the reader's app or Hub should set it aside.
+  Jo could still sign a new carry that names any path at all.
 
-## What the Hub can tell Jo
+## Whose word is it?
+
+Jo was never in School Parents.
+Jo's Hub knows Dee, because Dee is in Book Club.
+It has no records of School Parents, so it can't check that Dee belongs there, or that Alice exists.
+The Gardeners reader is one step further away: their Hub knows Jo, and nobody else on the card.
+
+That's how word of mouth works.
+So the card should say whose word each line rests on.
+
+> **Jo brought this to Gardeners**\
+> *You know Jo. Your computer checked that Jo sent this.*
+>
+> **Dee · School Parents → Book Club · Question**\
+> Does the school mean families only?
+> I'll ask.\
+> *Jo says Dee wrote this.*
+>
+> **Alice · School Parents**\
+> Free apple trees at the school gate on Saturday.
+> Bring a bag!\
+> *Jo says that Dee says Alice wrote this.*
 
 [Hub sessions](../small-sea-hub/spec.md#sessions) cover one berth each.
 Jo's app reads through the Book Club session and publishes through the Gardeners session.
-It checks both sessions with `GET /session/info` before offering the carry.
+It checks both with `GET /session/info` before offering the carry.
 If the participant IDs differ, the app must not use one person's access to read and another's to carry.
-Matching IDs help Jo choose accounts locally.
-Gardeners needs evidence it can check independently.
 
-Start with a Gardeners reader who receives J in a commit signed by Jo.
-Ask two questions separately.
+### Three amounts of evidence
 
-1. **Can I accept this Gardeners commit?**
-   Today's Hub answers through `POST /session/verify`.
-   If it returns `needs_decision`, the reader can decide about that exact commit.
-   Accepting it says nothing about Dee.
-2. **Can I check the story inside it?**
-   The reader needs the Hub to check Alice's authorship, each signed link, and whether the same carrier had standing on both sides of each crossing under the relevant policies.
-   Even a perfectly good Gardeners commit could contain a made-up story about Book Club.
-   The Hub lacks this second operation.
+**Jo's word.**
+Jo's copy quotes the earlier lines inside an ordinary signed Gardeners commit.
+Today's Hub already checks that commit with `POST /session/verify`, so this needs nothing new.
+The path is Jo's claim.
 
-A [Constitution basis](../../architecture.md#constitution-bases) names a view that may have several heads.
-Signing a reference to that view tells us which view the signer claimed.
-It cannot establish that the view recognized the signer as a carrier.
-Sending the underlying team history to strangers would also expose bystanders.
-Leave the evidence format open and keep the app out of Core.
+**The original signatures come too.**
+Alice's post and Dee's carry each keep their author's signature.
+That doesn't help a reader who knows only Jo.
+They would see good signatures by two keys that mean nothing to them, and a dishonest Jo could have made both.
+It helps a reader who also belongs to School Parents or Book Club, because their Hub can say whose key it is.
+It also catches an honest mistake, such as one path's note landing on another, provided the reader's app checks.
+The Hub can't do this yet: it signs only whole Git commits, and checks them only for the session's own team and berth.
+Signing the source and the destination together would stop someone lifting Dee's carry into a third team.
 
-For the trial, have the person playing the Hub give three different answers about the same otherwise accepted commit.
-These are fixture choices, not claims about what the software verifies today.
+**Evidence for strangers.**
+Something would have to convince a Gardeners reader that Dee belonged to School Parents, without Jo's word for it.
+A [Constitution basis](../../architecture.md#constitution-bases) names the view a signer claimed, not whether that view recognized them.
+Sending the records behind it would expose everyone else in the team.
+We leave this alone until someone needs it.
 
-| Hub's answer about the path | What the reader can do in this trial |
-| --- | --- |
-| All links and standing check out | Read the card and carry it onward. |
-| Jo signed the carry, but I can't establish Dee's standing in School Parents | Inspect the copy in review with that explanation. Keep it out of the feed and pause onward carrying. |
-| Jo signed a different path | Set the damaged copy aside. Show which link failed in review. |
+The same limit applies to showing that Dee is one person in two teams.
+If she signs with her keys from both, Jo still has only her word that the School Parents key is hers there.
+Only a School Parents reader learns more.
 
-Ask the reader what they would do in the middle case.
-If they would read something Jo brought them on Jo's word alone, ask whether they would also put their name on the next crossing.
-Those are separate decisions.
-Neither decision supplies the missing evidence.
+### Try to fool a reader
+
+Give the same card to different people and ask what they think it proves.
+
+- **Dee made Alice up.**
+  Neither Jo nor the reader can tell.
+- **Alice is real, and Dee made up her words.**
+  One reader also belongs to School Parents, which Jo doesn't know.
+  With only quotes, that reader can look for the post there and not find it, which might only mean that it hasn't arrived.
+  With the original signatures, their Hub can say that the signature isn't Alice's.
+  Their app should ask through its School Parents session, so that each session answers only for its own team.
+- **Gardeners has its own Alice.**
+  Her card would show the same name.
+  Nothing we have connects the two, or says that they're different people.
+  Does "Alice · School Parents" stop a reader from assuming?
+- **Jo changed Dee's note.**
+  Only someone from Book Club can tell.
+
+### Two questions
+
+1. Would you read this on Jo's word?
+2. Would you put your own name on carrying it further?
+
+We're going ahead on yes to both, so the card labels an unproven earlier step and nothing pauses.
+That was the project owner's answer on December 29, 2026.
+Ask people who haven't heard any of this.
+If they say no to the second, every card like this one would have to stop for a decision, because no reader in this story can check the earlier steps.
+Then stronger evidence might be worth its cost.
 
 ## What to learn before building sync
 

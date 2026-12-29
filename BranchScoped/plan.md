@@ -49,13 +49,13 @@ Except where it says otherwise, we've read a description of the work, not studie
 | Do three people need a group protocol? | [WhatsApp's live location](https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf) (that section read) | It encrypts each position once for the whole group, and needed a special fast ratchet to cope with lost updates. | Its groups are large. Two or three separate connections may do for us. |
 | What can a reader learn from a chain of carriers? | Email's [ARC](https://www.rfc-editor.org/rfc/rfc8617) and the [draft that retires it](https://www.ietf.org/archive/id/draft-ietf-dmarc-arc-to-historic-01.html) (analysis read) | Each handler signs what it checked. A valid chain still leaves the reader to decide whether to trust each signer. | See below. |
 | How does a carrier say where a post is going? | The [DKIM2 proposal](https://datatracker.ietf.org/doc/html/draft-ietf-dkim-dkim2-motivation) | Sign the source and the destination, so nobody can redirect the same signature. | A draft, and about mail servers. |
-| How does Dee show that she is in both teams? | [OpenPGP's rule for signing subkeys](https://www.rfc-editor.org/rfc/rfc9580) | Each key signs for the other. With one signature, someone could claim a key that isn't theirs. | It links keys inside one public identity. Ours are in two teams that may not know of each other. |
+| How does Dee show that she is in both teams? (Not needed yet) | [OpenPGP's rule for signing subkeys](https://www.rfc-editor.org/rfc/rfc9580) | Each key signs for the other. With one signature, someone could claim a key that isn't theirs. | It links keys inside one public identity. Ours are in two teams that may not know of each other. |
 
 ARC is the closest thing to a Hedgerow path, and it failed on the open Internet.
 Receivers had to decide which of countless forwarders to trust, and few built a way to.
 It did work between parties who already trusted each other.
 Jo and the Gardeners reader do know each other.
-Whether that is enough is what step 4 finds out.
+We're betting that this is enough, and step 4 tries it.
 
 Put what we learn in the [prior art notes](../Documentation/instructive-protocol-analysis.md), because this file will be deleted.
 
@@ -92,24 +92,36 @@ Revisit both sketches after each working example, so that neither app's needs ge
 
 **Done when** both sketches exist and a person has answered these.
 
-About The Hedgerow's cards:
+About The Hedgerow's cards, with the project owner's answers from December 29, 2026:
 
 - Would you read a post on Jo's word?
+  Yes.
 - Would you put your own name on carrying it further?
+  Yes, if the card says plainly whose word each part rests on.
 - Gardeners has its own Alice.
   Is she the Alice on the card?
+  A reader will probably assume so, and nothing we have can tell them.
 
-About Rendezvous, with the answer we expect:
+Nobody outside the project has seen the cards yet.
+
+About Rendezvous, which the owner also agreed to:
 
 - Does accepting an invitation mean sharing back?
   No, that's a separate choice.
 - Can I see who receives my positions?
-  Yes, always, by person and device.
+  Yes, always, by person.
+  Our records don't name computers, so she sees only that it's one of his.
 - Can I add someone without starting again?
   Yes.
 - What happens if the connection drops and returns?
   Sharing resumes by itself until the end time.
   Once someone stops or the time runs out, it takes a new invitation.
+- Can Carol see that Alice invited Bob?
+  No.
+- Is Bob told when Alice adds Carol?
+  No, it's Alice's position to share.
+- If Alice's app crashes, does her Hub keep sharing?
+  No, because nobody is left to press Stop.
 
 ## 2. Let two Hubs talk
 
@@ -121,14 +133,15 @@ These must be true, however we do it:
 
 - Each Hub knows which device of which teammate it is talking to, by its own view of the team, before it sends anything.
 - Both sides agree on the team, the app, the two people and the end time.
-- The invitation travels the way everything else does today, through storage and a notification.
+- The invitation goes through storage and a notification, and only Bob can read it.
   No position ever goes that way.
 - Someone who records the traffic, and later takes everything a device kept, can't open it.
 
 First find out how much of this Iroh does for us.
 It names each device by an Ed25519 key, the kind our devices already have for each team.
 So try the version with nothing new in it:
-Bob's Hub connects with its existing team-device key, Alice's Hub looks that key up in its view of the team, and the invitation is an ordinary upload, which the Hub already signs and checks.
+Bob's Hub connects with its existing team-device key, Alice's Hub looks that key up in its view of the team, and the invitation is sealed to each of Bob's computers, the way we already deliver upload keys.
+(An ordinary upload would let the whole team read it, and people who join later.)
 
 Two things could rule that out.
 A relay would see the same device key every time, and one key would sign both our records and the connection.
@@ -200,42 +213,42 @@ Bob and Dee independently carry her post into Book Club with different notes.
 Jo chooses Dee's path and carries it into Gardeners.
 Take School Parents and Book Club offline before a Gardeners reader opens the copy.
 
-Try the modest version first, in which each person vouches for what their own Hub could check:
+[Walking through the cards](../packages/the-hedgerow/two-arrivals.md#whose-word-is-it) showed that signatures on the earlier steps prove nothing to a reader who knows only Jo.
+So build it in two rounds, and label the unproven steps without pausing anything.
 
-- Dee's Hub checks Alice's post against School Parents.
-  Dee signs that she checked it and is carrying it to Book Club, with her keys in both teams.
-- Jo's Hub checks Dee against Book Club, and Jo signs the same kind of statement for Gardeners.
-- The reader's Hub checks Jo against Gardeners.
-
-So the reader has Jo's word about Dee, and Dee's word about Alice.
-A dishonest Dee could have made Alice up, and the card must say so.
-Then ask whether stronger evidence would change what anyone does, and what it would reveal about uninvolved people.
-
-Show the reader separately what their Hub can establish about Jo's Gardeners commit, the words each person signed, and each carrier's standing in both teams at the crossing.
-For each claim, name what the reader's device already had reason to trust.
-A signature on a reference to a Constitution tells us which view the signer named, and no more.
+**First, Jo's word.**
+Jo's copy quotes Alice's post and Dee's note inside an ordinary signed Gardeners commit.
+Today's Hub can already check that commit.
+The card says whose word each line rests on.
 
 - Deliver Dee's carry twice.
   Jo should still see two choices, Bob's and Dee's.
   Only Dee's note should travel with Jo's copy.
-- Substitute Bob's path under Jo's signature.
-  The reader's Hub should reject the altered path even if the enclosing commit checks out.
-- Copy Dee's carry into a team she didn't name.
-  It should be rejected as hers.
-- Have someone else in Book Club claim Dee's School Parents key.
-  Without her signature from both sides, it should fail.
 - Have Dee invent an Alice who doesn't exist, and a post by her.
-  A reader who was never in School Parents can't tell.
-  Show them the card and ask what they think it proves.
-- Have Dee put invented words in the real Alice's mouth.
-  Give them to two Gardeners readers, one of whom also belongs to School Parents, unknown to Jo.
-  That reader's app can ask through its School Parents session, so each session still answers only for its own team.
-  Can it explain why it knows more than the other reader's?
+  No reader outside School Parents can tell.
 - Put a different Alice in Gardeners.
   Nothing connects her to the Alice on the card, and the card shouldn't let anyone think so.
 
-Step 1's answers decide whether an unproven earlier hop pauses onward carrying or only labels it.
-If it pauses, every carry like Jo's will stop for a decision, so count how often that happens.
+Show the card to someone who hasn't followed this work, and ask what they think it proves.
+
+**Then let the original signatures travel too**, for readers who also belong to an earlier team.
+Each carry is signed by its carrier, and names the source, the destination and the path before it.
+The Hub needs [two new calls](hub-calls.md#the-hedgerow), to sign a small statement and to say whose signature one is.
+
+- Have Dee put invented words in the real Alice's mouth.
+  Give them to two Gardeners readers, one of whom also belongs to School Parents, unknown to Jo.
+  That reader's app asks through its School Parents session, so each session still answers only for its own team.
+  Can it explain why it knows more than the other reader's?
+- Attach Bob's path to Jo's carry of Dee's by mistake.
+  Any reader's app should notice, because Jo's signature names Dee's path.
+- Have Jo change Dee's note on purpose and sign the result.
+  A reader from Book Club can tell.
+  One who knows only Jo can't.
+- Copy Dee's carry into a team she didn't name.
+  Any reader's app should see that it names another destination.
+
+Leave out proof for strangers, and proof that Dee is one person in both teams.
+Only a reader who is in both teams could check the second, and nobody has needed it yet.
 
 ## 5. Decide what earns a place in the framework
 

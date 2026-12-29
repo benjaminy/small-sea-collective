@@ -25,6 +25,8 @@ The Hub is responsible for live communication through both.
 Apps don't authenticate users, pair devices, or interpret team history.
 The local Hub answers those questions from the participant's current view, just as it does for storage and notifications.
 
+[Alice and Bob find each other at a festival](find-each-other.md) walks through one app that needs this.
+
 ## Scope
 
 Small Sea Live owns transport and the thin information layer immediately above it.

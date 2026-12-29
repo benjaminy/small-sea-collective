@@ -631,9 +631,9 @@ Bob and Dee carry the same offer with different advice.
 Jo wants to pass one of their notes on to Gardeners.
 Can Jo predict exactly what will travel, and can a gardener tell whose word they are taking?
 
-Start with cards and mocked Hub answers.
+Start with cards.
 The Hub can already tell a gardener who signed a Gardeners commit.
-Checking the standing of everyone along the path remains an open protocol question.
+For the earlier steps, a gardener has only the word of whoever carried them, unless they also belong to one of those teams.
 
 ## Micro Test Ideas
 
