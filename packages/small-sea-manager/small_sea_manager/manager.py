@@ -951,10 +951,25 @@ class TeamManager:
         )
 
     async def upload_invitation_snapshots(self, team_name) -> None:
-        """Upload the locked copy of Core for each invitation that is still waiting for it."""
+        """Upload the locked copy of Core for each open invitation that is still waiting for it.
+
+        If the invitation was revoked, has expired or can't be used for another
+        reason, delete the waiting copy instead.
+        """
         folder = provisioning.invitation_snapshots_to_upload(
             self.root_dir, self.participant_hex, team_name)
         waiting = sorted(folder.iterdir()) if folder.exists() else []
+        if not waiting:
+            return
+        still_open = {
+            invitation["id"]
+            for invitation in provisioning.list_invitations(self.root_dir, self.participant_hex, team_name)
+            if invitation["status"] in ("awaiting_invitee", "awaiting_quorum")
+        }
+        for path in waiting:
+            if path.name not in still_open:
+                path.unlink(missing_ok=True)
+        waiting = [path for path in waiting if path.name in still_open]
         if not waiting:
             return
         async with self._hub_http() as http:

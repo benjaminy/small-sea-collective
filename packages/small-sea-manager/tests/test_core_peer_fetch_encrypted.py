@@ -363,6 +363,32 @@ def test_accepting_before_the_copy_is_uploaded_says_what_to_do(teams):
     assert anyio.run(carol.accept_invitation, token)["join"] == "complete"
 
 
+@pytest.mark.parametrize("ended", ["revoked", "expired"])
+def test_an_invitation_that_ended_before_its_copy_was_uploaded_never_uploads_it(
+    teams, minios, monkeypatch, ended
+):
+    root, alice, alice_hex = teams["root"], teams["alice"], teams["alice_hex"]
+    tokens = [json.loads(base64.b64decode(alice.create_invitation(_ALICE_TEAM, invitee_label=name)))
+              for name in ("Carol", "Dave")]
+    ended_id, open_id = (t["proposal_id"] for t in tokens)
+    waiting = Provisioning.invitation_snapshots_to_upload(root, alice_hex, _ALICE_TEAM)
+    assert {p.name for p in waiting.iterdir()} == {ended_id, open_id}
+
+    if ended == "revoked":
+        alice.revoke_invitation(_ALICE_TEAM, ended_id)
+    else:
+        listed = Provisioning.list_invitations
+        monkeypatch.setattr(Provisioning, "list_invitations", lambda *args: [
+            {**i, "status": "expired"} if i["id"] == ended_id else i for i in listed(*args)])
+    anyio.run(alice.push_team, _ALICE_TEAM)
+
+    stored = {o["Key"] for o in _s3(minios[0]).list_objects_v2(
+        Bucket=tokens[0]["inviter_bucket"])["Contents"]}
+    assert Provisioning.invitation_snapshot_path(bytes.fromhex(open_id)) in stored
+    assert Provisioning.invitation_snapshot_path(bytes.fromhex(ended_id)) not in stored
+    assert not list(waiting.iterdir())
+
+
 def test_admission_import_alone_does_not_let_the_inviter_read_the_invitee(teams):
     """The admission package fixes the invitee's side but not the inviter's read (#228, task 99).
 

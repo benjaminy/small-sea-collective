@@ -583,7 +583,8 @@ The inviter's device signs the IDs, the snapshot fields and the authority anchor
 
 The token holds none of the inviter's lasting keys.
 Someone who sees it, and can download from the inviter's storage, can read the whole history of Core up to the invitation, and nothing the inviter uploads later.
-Nothing deletes a snapshot yet, so that stays true after the invitation is accepted or revoked.
+Nothing deletes an uploaded snapshot yet, so that stays true after the invitation is accepted or revoked.
+If the snapshot is still waiting to be uploaded when the invitation is revoked or expires, the Manager deletes it instead of uploading it.
 
 The proposal shell can become visible to other participants as soon as it is pushed — before the invitee is contacted.
 
