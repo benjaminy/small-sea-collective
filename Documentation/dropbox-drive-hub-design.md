@@ -18,11 +18,11 @@ But peers read more than one chain's links and bundles:
 - **Several chains per berth.**
   ssc-files keeps a registry chain and one chain per niche, each under its own path prefix, so a berth has one `latest-link.yaml` per chain, and new niches appear over time.
 - **`signals.yaml`**, which the owner's Hub overwrites with compare-and-swap and teammates poll.
-- **Runtime artifacts in Core**, such as `runtime/redistribution/{target}/{sender}.json`, which the reader finds by computing the path.
+- **Runtime artifacts in Core**, such as `runtime/upload-keys/{target}/{sender}.json`, which the reader finds by computing the path.
   No chain names them.
 
 Chain-carried links cover none of these.
-A teammate polling `signals.yaml` or the Manager computing a redistribution path already knows the path it wants; only the Hub, which resolves paths for all three callers, is in a position to turn it into a URL.
+A teammate polling `signals.yaml` or the Manager computing a delivery path already knows the path it wants; only the Hub, which resolves paths for all three callers, is in a position to turn it into a URL.
 
 ## Option A: a per-berth path index (recommended)
 
@@ -106,7 +106,7 @@ The owner's Hub can use the index for its own reads and writes too, instead of f
   Passthrough reads have no path binding at all, from any provider.
 - **Path disclosure.**
   Anyone who gets the index's URL can list every path in the berth.
-  Bundle and link names are random, but redistribution paths carry the target's and sender's device key IDs.
+  Bundle and link names are random, but delivery paths carry the target's and sender's device key IDs.
   Teammates can compute those paths anyway; the risk is an outsider who obtains the URL, through a leaked invitation, a provider's logs, or a link scanner.
   One remedy to consider later: key the index by an HMAC of each path, with a key only teammates hold, so a reader can look up a path it knows but no one can list them.
 - The timing experiment doesn't sign or hide the index.

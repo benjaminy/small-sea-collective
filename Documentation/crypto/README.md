@@ -88,7 +88,7 @@ What counts as history depends on the purpose of the data (D7).
 If the team keeps the minutes of a meeting, Bob should be able to read them even after the secretary loses her laptop.
 That gives us no reason to record the call or keep its session keys.
 The [team's readership rule](../../architecture.md#security-under-radical-decentralization) covers retained shared work.
-It leaves a concrete question for [#264](https://github.com/benjaminy/small-sea-collective/issues/264) about an upload that lost the race to publish and never entered the shared history.
+A newcomer can also open an upload that lost the race to publish and never entered the shared history, which [we accept](keys-for-kept-work.md#what-it-doesnt-promise).
 
 In one [MinIO run](../../Experiments/sibling_core_divergence/README.md#ninth-round-a-start-that-outlives-a-lost-record-and-checks-before-core-changes-december-16-2026), the sender replaced a key distribution before Bob collected it.
 Bob needed the old chain to read an earlier link.
@@ -170,18 +170,19 @@ Each account names the source, the departures we found, and the alternatives.
 | --- | --- | --- |
 | X3DH key derivation | Adopted from Signal's specification | [Delivering a key to one device](pairwise-key-delivery.md) |
 | X3DH and Double Ratchet as used for key delivery | Adapted; we send one message and never reply, so the ratchet never heals | [Delivering a key to one device](pairwise-key-delivery.md) |
-| Sender Keys | Adapted from Signal's design; our cited specification doesn't exist | [Encrypting for the team](sender-keys.md), and [what we recommend instead](keys-for-kept-work.md) |
-| Keeping message keys for rereading | Our own addition | [Encrypting for the team](sender-keys.md#the-hub-keeps-what-the-ratchet-discards) |
+| Sender Keys | Adapted from Signal's design; our cited specification doesn't exist | No longer used: [Encrypting for the team](sender-keys.md) |
+| Lasting keys for uploads | Adapted from Keybase and p2panda, with our own list of removals in each key | [How to encrypt work that people keep](keys-for-kept-work.md) |
+| Keeping message keys for rereading | Our own addition, no longer used | [Encrypting for the team](sender-keys.md#the-hub-keeps-what-the-ratchet-discards) |
 | Identity, device linking, and team admission | Not yet traced | |
 | NoteToSelf epochs | Not yet traced | |
 | Constitution events and the evidence for team authority | Small Sea spine, with a proposed use of HPKE for delivery | [Who can read the Constitution?](constitution.md), [Settling a disagreement](settling-disagreements.md), and the direction we're testing next, [a simpler Constitution](simplest-constitution.md) |
 | Signed Git history and application records | Not yet traced | |
 
 One finding runs through both accounts.
-We borrowed tools that protect conversations by forgetting keys, and we use them for shared work that people expect to keep.
+We borrowed tools that protect conversations by forgetting keys, and used them for shared work that people expect to keep.
 The [history-sharing comparison](sharing-history.md) asks whether Bob needs the old publication keys at all.
 It includes two experiments with Git ancestry and the first fetch after a snapshot.
-[How to encrypt work that people keep](keys-for-kept-work.md) recommends a replacement for Sender Keys.
+[How to encrypt work that people keep](keys-for-kept-work.md) says what replaced Sender Keys, and what is still missing.
 
 ## How to explain a protocol choice
 

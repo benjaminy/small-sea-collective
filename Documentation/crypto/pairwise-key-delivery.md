@@ -9,6 +9,10 @@ This account describes commit `488cd8c` (December 19, 2026).
 It records what the code does, where it came from, and which choices look worth reopening.
 It changes nothing.
 
+**Update, December 29, 2026:** the message now carries [lasting upload keys](keys-for-kept-work.md) in place of a Sender Key.
+The way it is sealed and signed is the same.
+The parts below that describe its contents, and what a thief gains from it, have been brought up to date.
+
 ## Sources
 
 | Source | Revision read |
@@ -28,23 +32,23 @@ Only the first two use X3DH and the ratchet.
 
 | Path | Protection | Authenticated by |
 | --- | --- | --- |
-| Sender-key redistribution, `redistribute_sender_key` | X3DH with the signed prekey alone, then one ratchet message | Team-device signature over the whole artifact |
+| Upload key delivery, `prepare_deliveries` | X3DH with the signed prekey alone, then one ratchet message | Team-device signature over the whole artifact |
 | Linked-device bootstrap, `create_linked_device_bootstrap` | X3DH with a one-time prekey, then one ratchet message | Team-device signature over the whole response |
 | Identity bootstrap, `seal_welcome_bundle` | X25519, HKDF, and ChaCha20-Poly1305 to the joining device's key | Device signature inside the encryption, plus a comparison by the person |
 | Invitation token (one copy of Core, not lasting keys) | None; the token is encoded, not encrypted | Whoever carries the token; see below |
 
-The first three are in [provisioning.py](../../packages/small-sea-manager/small_sea_manager/provisioning.py), built on [Cuttlefish](../../packages/cuttlefish/README.md).
+The first is in [upload_key_delivery.py](../../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py), and the next two are in [provisioning.py](../../packages/small-sea-manager/small_sea_manager/provisioning.py), all built on [Cuttlefish](../../packages/cuttlefish/README.md).
 
-### One redistribution, step by step
+### One delivery, step by step
 
 1. Bob's phone publishes a prekey bundle in the team's Core, signed by its team-device key.
 2. Alice's laptop generates a new X3DH identity for this delivery alone.
    It runs X3DH against Bob's signed prekey and ignores any one-time prekeys.
 3. The laptop starts a ratchet and encrypts one message.
-   The message holds its sender key, any message keys a resend must carry, and the Constitution events it knows.
+   The message holds all of its upload keys, those it has from Alice's other computers, and the Constitution events it knows.
 4. The laptop signs the result with its team-device key and uploads it.
    It doesn't save the ratchet state.
-5. Bob's phone checks the signature, decrypts, checks that the contents match the envelope, and installs the sender key.
+5. Bob's phone checks the signature, decrypts, checks that the contents match the envelope, and keeps the upload keys.
    It discards the ratchet state.
 
 Linked-device bootstrap follows the same shape.
@@ -120,7 +124,6 @@ A storage provider can keep all of them.
 
 Every exchange uses X25519 alone.
 A provider could store deliveries now and open them if X25519 is ever broken.
-[Open architecture questions](../open-architecture-questions.md) still lists PQXDH among the settled decisions, which is wrong about the code.
 
 ## Forward secrecy protects little here (D4)
 
@@ -128,20 +131,15 @@ This changes how much the departures above matter.
 
 Forward secrecy for a delivery means that copying Bob's phone later doesn't open the old envelope.
 But Bob's phone keeps the contents of the envelope.
-[The Hub retains message keys](sender-keys.md#the-hub-keeps-what-the-ratchet-discards) so that Bob can read stored work again.
+It has to, so that Bob can read stored work again.
 They sit in the same local database as the keys that open the envelope.
 
 So a thief who copies that database usually gains nothing more from the recorded delivery.
-The installed record already opens what the delivery would have opened.
+The keys he kept already open what the delivery would have opened.
 One-time prekeys, prompt prekey rotation, and a running ratchet would all guard a door beside an open window.
 
 We argued this from the code and haven't tested it.
-We know of three cases where the delivery could still reveal more:
-
-- `remove_teammate` deletes the removed devices' records on the device that runs it.
-  A recorded delivery could bring those keys back while its prekey survives.
-- The phone hasn't collected the delivery yet.
-- The phone already held the chain at a later position from another source, so the delivery installed nothing.
+We know of one case where the delivery could still reveal more: the phone hasn't collected it yet.
 
 If we later let devices forget old keys, forward secrecy for deliveries starts to matter again.
 
@@ -192,12 +190,12 @@ We already maintain a homemade construction of this kind for identity bootstrap,
 **Keep a real session between devices.**
 This could restore security after a compromise, which an envelope can't do.
 It costs state for every pair of devices, regular replies, and a rule for devices restored from backup.
-It is hard to justify while each device keeps every message key it has used.
+It is hard to justify while each device keeps every upload key it has received.
 
 **Stop delivering one key per sender.**
 Keybase and p2panda's data scheme [share keys for a whole group](../history-access-prior-art.md#shared-stores).
 There would be fewer deliveries, and we would need another way to show who wrote what.
-The choice belongs with the [Sender Keys questions](sender-keys.md#choices-worth-reopening).
+We chose [a key for each computer](keys-for-kept-work.md) instead, because we have no server to keep one team key in order.
 
 **Leave it alone for now.**
 The outer signature does the work we depend on.

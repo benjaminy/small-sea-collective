@@ -2,7 +2,7 @@
 
 **Yes, since the switch to lasting keys.**
 Bob reads every folder as soon as his Hub collects the laptop's delivery, including the one that only the phone had uploaded.
-[The plan](../../BranchScoped/plan.md) says how, and [an earlier run](#what-happened-before-at-9fbf7e6) shows what he couldn't read before.
+[Our account of the design](../../Documentation/crypto/keys-for-kept-work.md) says how, and [an earlier run](#what-happened-before-at-9fbf7e6) shows what he couldn't read before.
 
 This is part of the evidence behind [our recommendation](../../Documentation/crypto/keys-for-kept-work.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
 Each computer has its own Hub, Manager and Files in one test process, and storage is local MinIO.

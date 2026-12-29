@@ -1,6 +1,8 @@
 # What does Alice share when she invites Bob?
 
 **Update, December 28, 2026:** [a later recommendation](keys-for-kept-work.md) compared this idea with one lasting key for each computer, and prefers the lasting key.
+That has since been built.
+What follows was written while uploads used Sender Keys.
 
 **Working recommendation for [#264](https://github.com/benjaminy/small-sea-collective/issues/264).**
 Try separating the history Alice offers Bob from the keys her devices use to publish tomorrow.

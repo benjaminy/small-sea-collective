@@ -20,14 +20,14 @@ After device B refreshes NoteToSelf, it knows the team exists but has not joined
 
 Cloud credentials do not travel.
 They live in the device-local database (`NoteToSelf/Local/device_local.db`), so B must enroll its own credentials for the synced account with `connect_cloud_storage_credentials`.
-Each device keeps its own private signing keys and sender chain locally.
-When B joins, its Manager records where A's access to that chain begins.
-B's Hub can then upload a distribution for A even after B has started publishing.
+Each device keeps its own private signing keys and makes its own upload key.
+When B joins, A gives it every upload key that A holds.
+B's Hub leaves its own keys for A, and A can then open everything B has uploaded, before or since.
 See the [Manager spec](../../small-sea-manager/spec.md) for the full table lists.
 
 ## How the team baseline reaches device B
 
-B cannot decrypt Core history that was published before B was authorized (#280).
+B starts with no keys and no Core.
 So device A sends the baseline directly.
 A's signed, encrypted bootstrap response names the Core berth and Core head, and carries a git bundle of Core `main` at that head.
 B checks the signer against the team-device keys in NoteToSelf, imports the bundle into a fresh clone, and discards the clone if its head, berth, or certificates disagree with what A signed.
@@ -59,7 +59,7 @@ The restart run checks three stages of the handoff.
 
 | What B has published | What A can do |
 | --- | --- |
-| Files folder and registry only | Fetch the registry, then stop at the folder's encrypted link because A lacks B's sender key. |
+| Files folder and registry only | Fetch the registry, then stop at the folder's encrypted link because A lacks B's upload key. |
 | Files and the distribution for A | Decrypt the change, then refuse the exact commit with `missing_authority`. A lacks the delegation for B's Files signing key. |
 | Files, the distribution and the Core history containing that delegation | Collect the evidence from storage, verify the commit, merge the edit and publish a reply with B offline. |
 

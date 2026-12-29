@@ -420,7 +420,9 @@ Returns all `user_device` rows for this participant.
 The target operation appends a signed device-revocation record and triggers key rotation so the removed device cannot decrypt future data.
 The device and its historical standing remain inspectable.
 The current implementation deletes the `user_device` projection row.
-Key rotation mechanics and the append-only revocation path are TBD pending Cuttlefish and teammate-history work.
+Teammates go on accepting the device: whoever has it can open the team's new work, and publish as its owner.
+The signed revocation record is still to be designed (#329).
+Once Core can record one, the Hub's rule for [choosing a key](../small-sea-hub/spec.md#choosing-the-key-for-an-upload) should cover it.
 
 ---
 

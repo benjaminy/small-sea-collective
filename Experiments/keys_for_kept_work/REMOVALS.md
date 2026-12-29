@@ -8,13 +8,13 @@ In this model that caught every removal, including one that came and went while 
 A second computer that hasn't heard yet can pass the new key straight to the person who was removed.
 So the list of removals has to travel with the key, and a computer should keep back a key that is ahead of its own news.
 
-This experiment ran on December 28, 2026, for [step 4 of the plan](../../BranchScoped/plan.md).
+This experiment ran on December 28, 2026, before we built [the rule](../../Documentation/crypto/keys-for-kept-work.md#what-building-it-added).
 It uses real encryption and signatures, but no Hub, network or Git.
 
 ## Three rules for noticing a removal
 
 - **Compare members:** make a new key if someone accepted at the last look isn't accepted now.
-  Our Manager does this today.
+  Our Manager did this at the time.
 - **Remember people:** each key lists the people who were out when it was made.
 - **Remember removals:** each key lists the removals themselves.
 

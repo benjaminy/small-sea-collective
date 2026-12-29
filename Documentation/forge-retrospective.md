@@ -67,16 +67,15 @@ Those measurements give us no basis for prescribing full uploads for large folde
 The framework now does several things that the early experiments had to arrange by hand.
 
 - An invitee supplies a prekey with the acceptance.
-  The Hub records where each known recipient’s sender key needs to start before an encrypted team upload, and retries failed distribution uploads.
+  The Hub leaves each accepted device [every key it has used](crypto/keys-for-kept-work.md), and retries failed deliveries.
 - Cod Sync can publish full history in place while retaining the conditional write that protects a competing publication.
   To refresh an unchanged head, the caller identifies the exact stored link it intends to replace.
-- The Manager and Files use the same readers marker to notice a change in recipient devices or the sender key.
-  The Manager sends full history on its next Core publication.
-  Files checks on push and can refresh unchanged folders this device published.
-  It skips other folders with local changes and leaves a sibling device’s replacement link alone.
+- Because newcomers get the older keys too, the Manager and Files no longer upload full history when someone joins.
+  They did until December 29, 2026.
+  The Manager still does it once when a removal comes into dispute.
 
-The marker tells the sender when to reconsider old uploads.
-It cannot say whether Bob collected a key, accepted a signature or used the result.
+Leaving a key tells the sender nothing about the recipient.
+It cannot say whether Bob collected the key, accepted a signature or used the result.
 
 ## Where we stop
 

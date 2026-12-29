@@ -112,7 +112,7 @@ Revisit that bridge when the adapter changes.
 Keeping a thread long term would need a compelling reason specific to that call.
 
 Before introducing an await, check what another task could change during the wait.
-Two encrypted uploads that share a sender key must stay in order from reading its iteration through saving the advanced key.
+While uploads used Sender Keys, for example, two that shared a key had to stay in order from reading its position through saving the advanced key.
 If a caller releases a lock on cancellation while a write is still in flight, the next caller can start too soon.
 Sometimes keeping a short section synchronous protects the experiment.
 The Manager's NoteToSelf push holds a SQLite writer reservation while Git reads the live database.

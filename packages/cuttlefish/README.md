@@ -13,7 +13,7 @@ Cuttlefish currently owns:
 
 - X3DH-style prekey bundles and session bootstrap
 - Double Ratchet for pairwise channels
-- Lasting keys for the work that people upload and keep
+- Lasting keys for the work that people upload and keep, as [this account](../../Documentation/crypto/keys-for-kept-work.md) explains
 
 Cuttlefish does **not** own the BURIED/GUARDED/DAILY identity hierarchy or the
 web-of-trust model. Those live in `wrasse-trust`.

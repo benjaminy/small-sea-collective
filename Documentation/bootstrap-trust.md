@@ -354,10 +354,10 @@ A human should not be able to grant this without a recognized recipient, because
 
 The Team Constitution states the principle directly: an extension that releases fresh key material needs a stronger and more explicit authorization policy than one that merely displays an unfamiliar signed event.
 This is also where the past-versus-future line from B8 becomes operational.
-Accepting a removed teammate's old commits is a statement about history; sending them a new sender key is a statement about the future, and B10 must never inherit its answer from B8.
+Accepting a removed teammate's old commits is a statement about history; sending them a new upload key is a statement about the future, and B10 must never inherit its answer from B8.
 
 **Status: Partly implemented; berth-scoped authority remains unenforced.**
-`redistribute_sender_key` selects a device key from the current certificate graph.
+`prepare_deliveries` selects device keys from the current certificate graph.
 `_load_device_prekey_bundle` verifies a versioned, domain-separated signature under that selected key over the team id, target device id, and complete X3DH bundle before encryption.
 The team-device and X3DH identity signing keys remain distinct; the outer signature binds them without requiring equality.
 Unsigned or substituted rows are rejected.

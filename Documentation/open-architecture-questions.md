@@ -17,7 +17,7 @@ The Hub-as-chokepoint architecture exists to enable transparent E2E encryption, 
 - **Hub is the transparent crypto proxy** — apps interact with the Hub using plaintext (file upload/download, notifications, VPN send/receive). The Hub transparently negotiates session keys and encrypts/decrypts at the boundary. Apps are crypto-naive; they never touch key material or the Cuttlefish library.
 - **Hub = user's crypto identity on this device** — the existing session context (team/app/berth) already tells the Hub which team's keys to use for any operation. No additional routing information is needed.
 - **Cloud storage sees only ciphertext** — link blobs and git bundles are encrypted before leaving the Hub. Service providers can affect availability but nothing else. Security comes from E2E encryption, not access control (consistent with Section 2).
-- **Cuttlefish is a Hub-internal library** — the protocol stack is PQXDH → Double Ratchet (1:1) / Sender Keys (group). See `packages/cuttlefish/README.md` for primitives and PQC choices.
+- **Cuttlefish is a Hub-internal library** — the protocol stack is X3DH → Double Ratchet for sending a key to one device, and [lasting keys](crypto/keys-for-kept-work.md) for uploads. See `packages/cuttlefish/README.md`. Nothing here is post-quantum yet; PQXDH, the candidate, isn't built.
 - **Operational keys are per-team and per-device** — one device never copies or impersonates another device's private key.
   OS-backed storage, user-presence requirements for high-amplification signing, and separately prepared recovery capability are protection mechanisms rather than a permanent BURIED/GUARDED/DAILY key hierarchy.
 - **App ↔ Hub channel is localhost plaintext** — acceptable given OS process isolation on a single-user device. A process on the same device already has equivalent trust to the Hub. This is a conscious decision, not an oversight.
@@ -201,10 +201,10 @@ and `packages/small-sea-manager/spec.md` for the full descriptions.
 
 - **Linked-device admission is a unilateral identity-owner act (sibling
   handoff).** The existing sibling bootstraps the new device by handing off
-  current team state and the sibling's peer sender keys, and publishes a
+  current team state and every upload key the sibling holds, and publishes a
   `device_link` cert over the new device's concrete public keys. The new
-  device's access is join-time-forward from the bootstrap snapshot. No
-  per-sender redistribution ceremony is required for admission.
+  device can open whatever those keys open, including earlier uploads. No
+  teammate has to send it keys again.
 
 - **The current teammate-admission extension is inviter-orchestrated and transcript-bound.** Its current safety properties are:
   - The inviter allocates the invitee's `teammate_id` at proposal creation; the invitee does not choose it.

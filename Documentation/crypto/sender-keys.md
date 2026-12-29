@@ -1,5 +1,10 @@
 # Encrypting for the team with Sender Keys
 
+**This is history.**
+The project stopped using Sender Keys on December 29, 2026, in favor of [one lasting key for each computer](keys-for-kept-work.md).
+Everything below describes the old code, in the words we used then.
+The Hub's half of it last ran at `9fbf7e6`, and the chain itself lives on in [a small model](../../Experiments/keys_for_kept_work/sender_keys.py).
+
 Signal built Sender Keys for messages that each phone receives once and then forgets how to decrypt.
 Small Sea uses them for stored work that people read again, sometimes years later and on new devices.
 To make that possible, our Hub saves the very keys the design exists to discard.
@@ -7,7 +12,6 @@ To make that possible, our Hub saves the very keys the design exists to discard.
 This account describes commit `488cd8c` (December 19, 2026).
 It records what the code does, where it came from, and which choices look worth reopening.
 It changes nothing.
-[A later recommendation](keys-for-kept-work.md) proposes a replacement.
 
 ## Sources
 

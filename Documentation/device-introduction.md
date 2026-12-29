@@ -9,6 +9,11 @@ the Manager reads one through a Manager-only endpoint that takes the teammate an
 Micro tests: `packages/small-sea-manager/tests/test_device_introduction.py` and `packages/small-sea-hub/tests/test_runtime_watch.py`.
 Not addressed: caching hints that lead nowhere, and a distribution path that names the chain, so a sender's older chain stays reachable after it rotates.
 
+**Update (December 29):** [lasting upload keys](crypto/keys-for-kept-work.md) replaced Sender Keys, and the introduction now travels with them, at `runtime/upload-keys/<bob device>/<laptop device>.json`.
+A computer that Bob already knows can now introduce another of Alice's in the same way.
+The path no longer names a chain, so that problem is gone.
+The rest of this note describes the older code.
+
 ## The problem
 
 Bob trusts Alice's first device, then goes offline.

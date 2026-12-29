@@ -29,9 +29,8 @@ The [handoff demo](../Experiments/files_sync/files-handoff-demo.md) separated th
 
 The [sibling Core experiment](../Experiments/sibling_core_divergence/README.md) shows why the order also matters for teammates.
 Bob's acceptance now carries the prekey Alice needs to send him a key.
-That alone cannot open an older upload.
-The Hub records where later key delivery should start for existing readers.
-When Alice admits Bob, the Manager sends full history so he can start with the new copy.
+When she admits him, her Hub leaves him [every key it has used](crypto/keys-for-kept-work.md), so he can open her older uploads too.
+Until December 29, 2026, the Manager had to upload full history again for him.
 
 The Hub now [tells Files](../Experiments/files_sync/files-uploaded-warning.md) whether the Hub or Manager still has work to do for Alice's other devices.
 Files uses that answer to warn her after an upload and clear the warning when the work finishes.

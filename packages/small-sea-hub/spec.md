@@ -579,6 +579,7 @@ Each field has one accepted spelling, so any changed byte is refused.
 Before each team upload, the Hub compares the removals that Core records now with those that the device's key lists.
 If they differ, it makes a new key first.
 This works even if the upload comes before the next watcher round.
+Core can record the removal of a teammate, but not yet of a single device, so a stolen device goes on getting keys.
 Without an adopted anchor the Hub can't tell who has been removed, so it refuses the upload with 409 `authority_anchor_absent`.
 
 A key that the device already holds is never deleted, including the keys of someone since removed.

@@ -8,6 +8,9 @@ the receiver checks effective removals, because the retained prekey could otherw
 expired keys are deleted on every receive and runtime reconciliation, not only when an older key is looked up;
 and a distribution that expires unreceived is not retried (see the corrected question below).
 
+**Update (December 29):** these messages now carry [lasting upload keys](crypto/keys-for-kept-work.md) instead of Sender Keys, through `prepare_deliveries` and `receive_delivery`.
+A receiver now also accepts keys from a teammate who has since been removed, because they only open that person's old uploads.
+
 ## The case
 
 One recipient, Bob, publishes a prekey bundle and goes offline.

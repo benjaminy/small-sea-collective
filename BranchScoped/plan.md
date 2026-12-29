@@ -394,12 +394,16 @@ If none of her other computers knows the desktop either, the tablet still can't 
 
 ### 7. Bring the documents up to date
 
-Correct the recommendation with what we learned, and mark which parts now exist.
-Mark the [Sender Keys account](../Documentation/crypto/sender-keys.md) as history.
-Update the Hub and Manager specs, the Cuttlefish README, and issue 264.
-The two retrospectives, on [forges](../Documentation/forge-retrospective.md) and [sync](../Documentation/sync-retrospective.md), still say that the Manager and Files upload full history when someone joins.
+**Done, except that the update for issue 264 is a draft until someone approves it.**
+Eight other documents also described Sender Keys as current, and now they don't.
+The dated accounts of experiments still say what was true when they ran.
 
-Say near the top of the recommendation, not in a footnote:
+- The [recommendation](../Documentation/crypto/keys-for-kept-work.md) now says what is built, what isn't, and what building it taught us.
+- The [Sender Keys account](../Documentation/crypto/sender-keys.md) is marked as history.
+- The Hub and Manager specs now say that a stolen computer keeps its access.
+- The two retrospectives, on [forges](../Documentation/forge-retrospective.md) and [sync](../Documentation/sync-retrospective.md), no longer say that everything is uploaded again when someone joins.
+
+The recommendation now says near the top, not in a footnote:
 **this branch builds only the list of keys, so a newcomer can still be shown old work as if it were current.**
 
 ## What must stay true

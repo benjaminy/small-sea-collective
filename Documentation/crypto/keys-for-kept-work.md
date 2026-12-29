@@ -1,24 +1,30 @@
 # How to encrypt work that people keep
 
-**Recommendation for [#264](https://github.com/benjaminy/small-sea-collective/issues/264), December 28, 2026.**
-Stop using Sender Keys for stored work.
-Give each computer one lasting key for everything it uploads, and have it make a new key when it stops accepting someone.
-When it accepts a newcomer, it sends them its old keys and the newest commits it knows about.
+**Our answer to [#264](https://github.com/benjaminy/small-sea-collective/issues/264), recommended on December 28, 2026, and partly built by December 29.**
+Each computer has one lasting key for everything it uploads for a team, and makes a new key when it stops accepting someone.
+When it accepts a newcomer, it sends them its old keys.
+We used to use Sender Keys, which come from messaging.
 
-This is our leading candidate, not a finished protocol.
-It doesn't solve the problem of being shown an old copy as if it were new.
-[Three questions](#settle-these-before-building) matter most before we build it, and we have suggestions for the second and third.
-Only the second has been tried, and only in a small model.
+**A newcomer can still be shown old work as if it were current.**
+The recommendation had a second half: also tell newcomers the newest commits we know about.
+We haven't built that.
+[Three questions](#settle-these-before-building-the-reports) matter most before we do.
+
+**A stolen computer keeps its access.**
+Our records can remove a person, but not one of their computers.
+Until they can, whoever has the computer can open the team's new work, and publish as its owner.
+
 We are amateurs at this, and a specialist should review it before real people depend on it.
 
 ## Why change
 
-Sender Keys come from messaging, where each phone opens a message once and then forgets how.
-People reopen stored work for years, so our Hub [saves the keys that the design throws away](sender-keys.md#the-hub-keeps-what-the-ratchet-discards).
-We keep the machinery and cancel its main benefit.
+Messaging apps use Sender Keys because each phone opens a message once and then forgets how.
+People reopen stored work for years, so our Hub [saved the keys that the design throws away](sender-keys.md#the-hub-keeps-what-the-ratchet-discards).
+We kept the machinery and cancelled its main benefit.
 
-It also gets in the way.
-[When Alice's phone is lost](../../Experiments/lost_writer/README.md), Bob can't open a folder that the phone uploaded last until another of her computers edits and uploads that folder.
+It also got in the way.
+[When Alice's phone was lost](../../Experiments/lost_writer/README.md), Bob couldn't open a folder that the phone had uploaded last until another of her computers edited and uploaded that folder.
+Now he can open it at once.
 
 ## The design
 
@@ -27,19 +33,42 @@ It also gets in the way.
 2. **It encrypts everything it uploads for the team with that key.**
    It signs each upload with its own identity key, which it never shares.
    The signature covers the team, the app's storage area, the path, the writer and the key's label.
-3. **When it stops accepting a person or a computer, it makes a new random secret before its next upload.**
+3. **When it stops accepting a person, it makes a new random secret before its next upload.**
    It sends the new secret to each computer that it still accepts, and keeps the old ones.
 4. **When it accepts Bob's computer, it sends one sealed message.**
    The message holds all of the laptop's secrets, and those it has from Alice's other computers.
-   It also holds the newest signed upload that the laptop knows of in each folder.
+   It also holds the team's signed records, so Bob can check that the laptop is Alice's even if he hasn't heard of it.
 5. **Carol's computers do the same when they accept Bob.**
    Until they do, he can't open what they upload.
+
+**Not built:** step 3 for a single computer, and sending the newest signed upload in each folder along with step 4.
 
 Each computer decides for itself whom to send its keys to, and nobody waits for the others.
 Step 4 is what saves the lost phone's work: the laptop still has the phone's keys, so it can pass them on.
 
 Bob checks who wrote something by its signature, not by who gave him the key.
 Everyone on the team holds the laptop's key, but only the laptop can sign as the laptop.
+
+### What building it added
+
+- **Each key lists the removals that its computer knew about when it made the key.**
+  Before each upload, the Hub compares that list with the removals in force now, and makes a new key if they differ.
+  Comparing lists of members [misses someone who came and went](../../Experiments/keys_for_kept_work/REMOVALS.md) while the computer was off.
+- **The list travels with the key.**
+  A computer never sends a key to someone whose removal it lists.
+  If it hasn't heard of a removal that the key lists, it sends that key to nobody yet.
+- **The Hub traces the signer's key through the team's signed records, back to its first member.**
+  A row in a table isn't enough, because a teammate might have put it there.
+- **A computer proves that it belongs to someone.**
+  A person's ID in the team is a fingerprint of their first key, and a computer that is linked later signs the link too.
+  Without that, any teammate could have signed as Alice, or claimed her computer and so made her uploads unreadable.
+- **A computer accepts keys that someone left for it before they were removed.**
+  They open that person's old uploads and do nothing else.
+  Whether to accept the work is a separate question, and a person answers it.
+- **Nobody uploads everything again when someone joins.**
+  There is one exception.
+  If Alice's removal of Bob comes into dispute, her Manager uploads all of Core once, because he never gets the key she used while he was out.
+  Files doesn't do this for folders yet.
 
 ### Where the parts come from
 
@@ -48,7 +77,8 @@ Everyone on the team holds the laptop's key, but only the laptop can sign as the
 | Random secrets, with a separate derived key for each job | [Keybase](../history-access-prior-art.md#keybase-how-is-the-old-key-locked-inside-the-new-one) | Each computer has its own secrets, because we have no server to keep one team key in order |
 | Sending a newcomer the list of old keys | [p2panda](../history-access-prior-art.md#p2panda-where-is-the-line-between-data-and-messages-and-must-everyone-agree) | The list covers one person's computers, not the whole group |
 | Encrypting with a lasting key | Our own NoteToSelf encryption | Uploads for a team are signed, because several people hold the key |
-| Telling the newcomer the newest commits | Our own addition | |
+| A list of removals in each key | Our own addition | |
+| Telling the newcomer the newest commits | Our own addition, not built | |
 
 Keybase locks each old key inside the next one, and we first planned to copy that.
 A list does the same job for a few dozen more bytes per key.
@@ -59,14 +89,19 @@ It also avoids storing extra objects that a provider could withhold.
 - **A storage provider can't read our work.**
   It can see sizes, times, some names, and which uploads share a key.
 - **If your computer shows you Alice's work, one of her computers signed it.**
-- **When your computer stops accepting someone, they can't open what it uploads next.**
+- **When your computer stops accepting someone, they can't open what it encrypts from then on.**
+  They may open an upload that was already encrypted when the news arrived.
 - **Nobody who could read something loses access because someone else joined or left.**
+
+The stories and micro tests listed [below](#the-evidence) check these with real Hubs and local storage.
+They don't show that the design is secure.
 
 ## What it doesn't promise
 
 - **A thief can open everything the stolen computer could read.**
-  That includes old copies that a provider kept, and new work from any computer that hasn't yet stopped accepting the stolen one.
-  We accept this.
+  That includes old copies that a provider kept, and new work from any computer that still accepts the stolen one.
+  Today that is all of them, unless the team removes its owner, because no one can remove a single computer.
+  We accept the first part, and [the Constitution work](https://github.com/benjaminy/small-sea-collective/issues/329) should fix the second.
 - **A removed person may still see your new work through someone else.**
   If Carol's computer hasn't heard, it may merge your work and upload it with a key that they have.
 - **A newcomer can open uploads that lost a race**, even when the history leaves them out.
@@ -75,8 +110,11 @@ It also avoids storing extra objects that a provider could withhold.
   A computer notices only if it already knows of something newer.
   [Issue 265](https://github.com/benjaminy/small-sea-collective/issues/265) covers the rest.
 - **Nothing here stops a teammate from passing on what they can read.**
+- **A lost computer can leave a gap.**
+  If it left you no keys, and none of its owner's other computers knew it, you can't tell whose its uploads were.
+  You also can't read later uploads that build on them.
 
-## Settle these before building
+## Settle these before building the reports
 
 ### 1. When can Bob check what the inviter tells him?
 
@@ -161,12 +199,12 @@ What this leaves open:
 ## Two smaller choices
 
 - **Should the laptop hand over the keys of a phone that is still in use?**
-  In the model it always does.
+  It always does.
   Bob can then read what the phone uploads next, before the phone itself has accepted him.
   I'd allow it, because both computers belong to Alice and she chose to invite him.
 - **What should an invitation carry?**
   Until December 28, 2026, the [invitation token](pairwise-key-delivery.md#the-invitation-token) held the inviter's keys in readable form.
-  With lasting keys, anyone who saw a token could open all of the inviter's past uploads, and future ones until the key changed.
+  With lasting keys, anyone who saw such a token could have opened all of the inviter's past uploads, and future ones until the key changed.
   Now it holds only a key to one copy of Core, made for that invitation.
   Alice's lasting keys reach Bob in a sealed message, after his computer has proved which key is his.
 
@@ -182,27 +220,17 @@ What this leaves open:
   Then look again at [design E](../../Experiments/keys_for_kept_work/README.md), which sends the newcomer a signed snapshot of the history.
   E keeps those uploads closed.
   In return, its cost grows with the history, and Bob must trust the inviter about what the newest uploads hold.
-- **The lost-phone story fails on the real code.**
 
-## What to keep, replace and delete
+## Where it is in the code
 
-I worked this out by reading the code, and none of it has been tried.
+| | What it does |
+|---|---|
+| [Cuttlefish](../../packages/cuttlefish/cuttlefish/uploads.py) | Encrypts and signs an upload, and opens one |
+| [The Hub](../../packages/small-sea-hub/spec.md#encryption-layer) | Chooses the key, traces the signer, and leaves keys for other computers |
+| [The Manager](../../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py) | Decides who gets which keys, and finds one that is missing |
 
-| | Keep | Replace | Delete |
-|---|---|---|---|
-| **Cuttlefish** | X3DH, prekeys and the envelope format | Sender Keys in `group.py`, with "encrypt and sign with a lasting key" | The chain, its steps, its skipped keys and its separate signing key |
-| **Hub** | The check that an upload belongs at its path and comes from the expected teammate; delivery to each computer; "I don't have that key yet" errors | `prepare_encrypted_upload` and `decrypt_group_payload` | Saving a key after every upload and read; tracking where in the chain each recipient starts; the "published before your key" error |
-| **Manager** | The decision about whom to send keys to; sending them with X3DH; giving a newly linked computer the keys its sibling holds | The contents of the key message; the invitation token's keys; the tables of sender keys, with one row for each lasting key | The message keys that a resend carries; the Manager's own copy of the code that derives message keys |
-
-**One thing to add: a new key when a single computer is removed.**
-The Manager replaces its key only when a *teammate* is removed.
-It has no finished way for a team to stop accepting one stolen computer.
-Until it does, promise three holds for people but not for computers.
-
-**One thing to delete last: uploading full history again when someone joins.**
-The Manager and Files do that because newcomers can't open older uploads.
-With this design they can, so it should become unnecessary.
-Remove it only after the lost-phone story passes without it.
+Uploads made with Sender Keys can't be opened by today's code.
+The old keys stay on disk, and the code that used them is at commit `9fbf7e6`.
 
 ### Two problems nearby
 
@@ -217,16 +245,20 @@ Changing the encryption fixes neither of these.
 
 ## What to do next
 
-1. Replace Sender Keys in the real code, and run [the lost-phone story](../../Experiments/lost_writer/README.md) again.
-   It should pass without anyone editing the phone's folder.
-2. Add the reports, and try the laptop's lie and Carol's trick on the real code.
+1. Build the reports, and try the laptop's lie and Carol's trick on the real code.
+2. Let a team remove a single stolen computer.
+3. Ask a specialist to review the design.
+4. Try it on real storage providers.
+   So far it has run only on local storage.
 
 ## The evidence
 
-- [What today's code does when the writer is lost](../../Experiments/lost_writer/README.md)
+- [What happens in the real code when the writer is lost, or someone is removed](../../Experiments/lost_writer/README.md)
+- [Who can pass off an upload as Alice's](../../packages/small-sea-manager/tests/test_uploader_check.py), and [who gets which keys](../../packages/small-sea-manager/tests/test_upload_key_delivery.py), in micro tests
 - [What other projects do](../history-access-prior-art.md#a-closer-reading-for-264)
 - [The designs compared in a small model](../../Experiments/keys_for_kept_work/README.md)
 - [Our attacks on them](../../Experiments/keys_for_kept_work/ATTACKS.md)
+- [When a computer should make a new key](../../Experiments/keys_for_kept_work/REMOVALS.md)
 - [Ways to handle conflicting reports](../../Experiments/keys_for_kept_work/REPORTS.md)
 
 The model uses real encryption, but has no Hub, network or Git.

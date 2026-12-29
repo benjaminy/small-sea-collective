@@ -2,6 +2,7 @@
 
 How other projects let a new group member read what the group encrypted before that member held the key, and what that suggests for Small Sea.
 Researched 2026-11-24 from the sources listed at the end.
+The descriptions of Small Sea date from then; [one lasting key for each computer](crypto/keys-for-kept-work.md) has since replaced Sender Keys.
 Where a source does not say something outright, this note marks the claim as inference.
 
 ## The problem in Small Sea
