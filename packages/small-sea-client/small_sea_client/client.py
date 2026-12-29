@@ -277,14 +277,14 @@ class SmallSeaSession:
         """Manager sessions only: set up storage for another berth of this team."""
         await self._post(f"/manager/berths/{berth_id_hex}/cloud/setup", {})
 
-    async def peer_sender_key_distribution(
+    async def upload_key_delivery(
         self, teammate_id_hex: str, sender_device_key_id_hex: str
-    ) -> str | None:
-        """Manager sessions only: the distribution a teammate device left for this device, or None."""
+    ) -> bytes | None:
+        """Manager sessions only: the upload keys a teammate device left for this device, or None."""
         try:
             result = await self._send(
                 "GET",
-                "/manager/peer_sender_key_distribution",
+                "/manager/upload_key_delivery",
                 params={
                     "teammate_id": teammate_id_hex,
                     "sender_device_key_id": sender_device_key_id_hex,
@@ -292,7 +292,7 @@ class SmallSeaSession:
             )
         except SmallSeaNotFound:
             return None
-        return result["distribution_payload"]
+        return base64.b64decode(result["delivery"])
 
     async def upload_invitation_snapshot(self, proposal_id_hex: str, sealed: bytes) -> None:
         """Manager sessions only: store the locked copy of Core that an invitation points to."""

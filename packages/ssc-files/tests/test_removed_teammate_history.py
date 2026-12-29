@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from test_support import hand_over_upload_key
 from test_hub_sync import _open_session, _push_team_repo_via_hub, _setup_two_teammate_team
 
 from cod_sync.git import signing_git_env
@@ -63,13 +64,8 @@ def test_files_history_survives_teammate_removal(seen, playground_dir, minio_ser
     files.init_files(alice_files_root, env["alice_hex"])
     files.init_files(bob_files_root, env["bob_hex"])
 
-    # Alice needs Bob's sender key to decrypt what Bob uploads,
-    # so hand it over before Bob uploads anything.
-    distribution = Provisioning.redistribute_sender_key(root, env["bob_hex"], "ProjectX")
-    assert len(distribution["artifacts"]) == 1, distribution
-    Provisioning.receive_sender_key_distribution(
-        root, env["alice_hex"], "ProjectX", distribution["artifacts"][0]["distribution_payload"],
-        expected_teammate_id=Provisioning._team_row(root, env["bob_hex"], "ProjectX")[1])
+    # Alice needs Bob's key to open what he uploads.
+    hand_over_upload_key(root, env["bob_hex"], root, env["alice_hex"], "ProjectX")
     # Bob signs and publishes a Files commit.
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "bob-files.toml"))
     bob_login = anyio.run(functools.partial(sync.login_team, bob_files_root, "ProjectX", env["bob_hex"], _http_client=http, pin_reader=lambda _: ""))

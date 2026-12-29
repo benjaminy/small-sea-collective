@@ -77,10 +77,10 @@ def _wait_for_delivery(root, participant):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         with sqlite3.connect(str(provisioning.device_local_db_path(root, participant))) as conn:
-            if conn.execute("SELECT 1 FROM redistribution_delivery").fetchone():
+            if conn.execute("SELECT 1 FROM upload_key_delivery").fetchone():
                 return
         time.sleep(0.1)
-    raise AssertionError("The Hub left no sender key for the newcomer")
+    raise AssertionError("The Hub left no upload key for the newcomer")
 
 
 def _berth(client, token):

@@ -1,7 +1,5 @@
 """Storage for the lasting keys that encrypt uploads to a team.
 
-Nothing uses this yet. It will replace sender_keys.py.
-
 Each computer makes its own keys and uses one at a time. It holds the keys of
 everyone whose uploads it can open, filed by team and by the label that each
 key's secret produces. Holding a key says nothing about who made an upload:
@@ -80,6 +78,34 @@ def find_secret(conn: sqlite3.Connection, team_id: bytes, label: bytes) -> bytes
         "SELECT secret FROM upload_key WHERE team_id = ? AND label = ?", (team_id, label)
     ).fetchone()
     return row[0] if row is not None else None
+
+
+def labels(conn: sqlite3.Connection, team_id: bytes) -> list[bytes]:
+    """The labels of every key held for the team, which change whenever its uploads might open differently."""
+    return [row[0] for row in conn.execute(
+        "SELECT label FROM upload_key WHERE team_id = ? ORDER BY label", (team_id,))]
+
+
+def export_all(conn: sqlite3.Connection, team_id: bytes) -> list[dict]:
+    """Return every key held for the team, to give to this person's new computer."""
+    return [
+        {"secret": secret.hex(), "removals_known": None if known is None else json.loads(known)}
+        for secret, known in conn.execute(
+            "SELECT secret, removals_known FROM upload_key WHERE team_id = ? ORDER BY label", (team_id,))
+    ]
+
+
+def parse_all(exported: list[dict]) -> tuple[list[OwnKey], list[bytes]]:
+    """Check what another of our computers exported, and return its own keys and teammates' secrets."""
+    own, teammates = [], []
+    for item in exported:
+        secret, known = bytes.fromhex(item["secret"]), item["removals_known"]
+        label_for(secret)  # refuses a secret of the wrong size
+        if known is None:
+            teammates.append(secret)
+        else:
+            own.append(OwnKey(secret, frozenset(map(bytes.fromhex, known))))
+    return own, teammates
 
 
 def save_own_keys(conn: sqlite3.Connection, team_id: bytes, keys: Iterable[OwnKey]) -> None:

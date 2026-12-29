@@ -28,20 +28,6 @@ from test_support import accept_and_export, minio_server_gen  # noqa: F401  (pyt
 PHONES, LAPTOPS, ONE_PARENT, TWO_PARENTS = "plans", "harvest", "race-one-parent", "race-two-parents"
 RACES = (ONE_PARENT, TWO_PARENTS)
 
-# What should work but doesn't yet, and the message that says why. The test fails if anything else
-# goes wrong, and also if one of these starts to work, so delete each line when it does.
-# Both messages are about keys: Bob has none for the phone, and the laptop's starts too late.
-NO_KEY, KEY_STARTS_LATER = "Missing sender key for device key", "No skipped key for iteration"
-NOT_YET = {
-    "Bob reads the list of folders at once": KEY_STARTS_LATER,
-    f"Bob reads {PHONES} at once": NO_KEY,
-    f"Bob reads {LAPTOPS} at once": KEY_STARTS_LATER,
-    f"Bob reads {ONE_PARENT} at once": KEY_STARTS_LATER,
-    f"Bob reads {TWO_PARENTS} at once": KEY_STARTS_LATER,
-    f"Bob can open the losing upload in {ONE_PARENT}": KEY_STARTS_LATER,
-    f"Bob can open the losing upload in {TWO_PARENTS}": KEY_STARTS_LATER,
-}
-
 
 def run(function, *args, **kwargs):
     return anyio.run(functools.partial(function, *args, **kwargs))
@@ -420,9 +406,7 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     for name, row in report["Carol after"].items():
         check(f"Carol reads {name} after", works(row), row)
 
-    assert failed.keys() == NOT_YET.keys(), failed
-    for claim, why in NOT_YET.items():
-        assert why in failed[claim], (claim, failed[claim])
+    assert not failed
 
 
 def works(row):

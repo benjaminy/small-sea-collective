@@ -24,7 +24,6 @@ from cod_sync.store import (
     DownloadTooLargeError,
     MalformedStoreResponseError,
     ObjectNotFoundError,
-    PeerSenderKeyUnavailableError,
     PeerStorageUnknownError,
     PublicationNotAuthenticError,
     PublicationOutcomeUnknownError,
@@ -168,13 +167,22 @@ async def test_a_never_applied_write_is_closed():
 
 @pytest.mark.parametrize("error_code,expected", [
     ("peer_storage_unknown", PeerStorageUnknownError),
-    ("sender_key_unavailable", PeerSenderKeyUnavailableError),
+    ("upload_key_unavailable", PublicationPendingError),
 ])
 async def test_a_peer_prerequisite_409_is_not_a_provider_failure(error_code, expected):
     store = PeerSmallSeaStore("session", "aa" * 16, hub(answer(409, {"error": error_code, "detail": "later"})))
     with pytest.raises(expected) as exc:
         await store.get_latest_link()
     assert not isinstance(exc.value, StoreProviderError)
+
+
+async def test_what_a_reader_lacks_is_named():
+    refusal = {"error": "upload_key_unavailable", "detail": "no key",
+               "writer_device_key_id": "01" * 16, "key_label": "02" * 32}
+    store = PeerSmallSeaStore("session", "aa" * 16, hub(answer(409, refusal)))
+    with pytest.raises(PublicationPendingError) as exc:
+        await store.get_latest_link()
+    assert (exc.value.writer_device_key_id, exc.value.key_label) == ("01" * 16, "02" * 32)
 
 
 async def test_an_inauthentic_publication_is_distinct_from_a_provider_outage():
@@ -198,7 +206,7 @@ async def test_a_non_cas_409_from_own_storage_is_a_provider_failure():
 
 @pytest.mark.parametrize("store_kind", ["own", "peer", "candidate"])
 @pytest.mark.parametrize("reason", [
-    "sender_key_unavailable",
+    "upload_key_unavailable",
     "published_before_sender_key",
     "ownership_projection_absent",
     "device_ownership_unavailable",

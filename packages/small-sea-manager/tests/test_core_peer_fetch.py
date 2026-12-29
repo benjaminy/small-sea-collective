@@ -26,7 +26,6 @@ from cod_sync.format import decode_link
 from cod_sync.protocol import PARKED_REF_PREFIX
 from cod_sync.repo import RefAdvanceContendedError, Repo, RepoError
 from cod_sync.store import (
-    PeerSenderKeyUnavailableError as StorePeerSenderKeyUnavailableError,
     PublicationNotAuthenticError,
     PublicationPendingError as StorePublicationPendingError,
     PeerStorageUnknownError as StorePeerStorageUnknownError,
@@ -39,7 +38,6 @@ from small_sea_manager.manager import (
     CorePublicationMissingError,
     CoreRefPersistenceError,
     InvalidCoreChainError,
-    PeerSenderKeyUnavailableError,
     PeerStorageUnknownError,
     TeamManager,
     TeammateNotFoundError,
@@ -355,7 +353,7 @@ def test_a_teammate_that_has_not_published_is_its_own_failure(env):
     "store_failure,expected",
     [
         (StorePeerStorageUnknownError("no route"), PeerStorageUnknownError),
-        (StorePeerSenderKeyUnavailableError("no key"), PeerSenderKeyUnavailableError),
+        (StorePublicationPendingError("upload_key_unavailable", "no key"), CorePublicationPendingError),
         (StorePublicationPendingError("published_before_sender_key", "too old"), CorePublicationPendingError),
         (StorePublicationPendingError("device_ownership_unavailable", "no owner"), CorePublicationPendingError),
         (StorePublicationPendingError("device_ownership_ambiguous", "two owners"), CorePublicationPendingError),
@@ -368,18 +366,20 @@ def test_a_teammate_that_has_not_published_is_its_own_failure(env):
 def test_store_failures_keep_their_distinctions(env, monkeypatch, store_failure, expected):
     store_failure.missing_commit = "c0" * 20
     store_failure.unreadable_latest_head = "c0" * 20
+    store_failure.writer_device_key_id = "c1" * 16
     _FailingPeerStore.failure = store_failure
     monkeypatch.setattr(manager_module, "AsyncPeerSmallSeaStore", _FailingPeerStore)
 
     with pytest.raises(expected) as excinfo:
         anyio.run(env.manager.fetch_teammate_core, _TEAM, _BOB)
 
-    if isinstance(store_failure, StorePublicationPendingError) and not isinstance(
-        store_failure, StorePeerSenderKeyUnavailableError
-    ):
+    if isinstance(store_failure, StorePublicationPendingError):
         assert excinfo.value.reason == store_failure.reason
         assert excinfo.value.missing_commit == "c0" * 20
         assert excinfo.value.unreadable_latest_head == "c0" * 20
+        assert excinfo.value.writer_device_key_id == "c1" * 16
+        # Naming a key would send the Manager to look for it, which other tests cover.
+        assert excinfo.value.key_label is None
     assert _alice_repo(env).resolve_ref(core_peer_latest_ref(_BOB)) is None
 
 

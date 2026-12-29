@@ -146,35 +146,22 @@ class PublicationPendingError(StoreError):
     bundle itself cannot be opened, `unreadable_latest_head` names the commit
     its link advertised, even if already local. A copy can supply that history
     but cannot validate the publisher's bundle. Both IDs are hints only.
+
+    `writer_device_key_id` and `key_label`, when the Hub supplies them, name the
+    computer that signed an upload and the key that opens it, also as hints.
     """
 
     def __init__(self, reason: str, detail: str):
         self.reason = reason
         self.missing_commit: Optional[str] = None
         self.unreadable_latest_head: Optional[str] = None
+        self.writer_device_key_id: Optional[str] = None
+        self.key_label: Optional[str] = None
         super().__init__(detail)
 
 
-class PeerSenderKeyUnavailableError(PublicationPendingError):
-    """This device holds no sender key for the peer device that wrote the bytes.
-
-    Also a retryable prerequisite: sender-key delivery is a separate exchange.
-    The device and chain IDs, when the Hub supplies them, come from the bytes'
-    unauthenticated sender header: a hint for finding the distribution.
-    """
-
-    def __init__(
-        self,
-        detail: str,
-        sender_device_key_id_hex: str | None = None,
-        sender_chain_id_hex: str | None = None,
-    ):
-        super().__init__("sender_key_unavailable", detail)
-        self.sender_device_key_id_hex = sender_device_key_id_hex
-        self.sender_chain_id_hex = sender_chain_id_hex
-
-
-_OWNERSHIP_PREREQUISITES = frozenset({
+_UPLOAD_PREREQUISITES = frozenset({
+    "upload_key_unavailable",
     "ownership_projection_absent",
     "device_ownership_unavailable",
     "device_ownership_ambiguous",
@@ -475,14 +462,11 @@ class _HubStore:
         if resp.status_code == 502 and error_code == "publication_not_authentic":
             reason = body.get("reason") or error_code
             return PublicationNotAuthenticError(f"{cloud_path}: {reason}: {detail}")
-        if resp.status_code == 409 and error_code == "sender_key_unavailable":
-            return PeerSenderKeyUnavailableError(
-                f"{cloud_path}: {detail}",
-                body.get("sender_device_key_id"),
-                body.get("sender_chain_id"),
-            )
-        if resp.status_code == 409 and error_code in _OWNERSHIP_PREREQUISITES:
-            return PublicationPendingError(error_code, f"{cloud_path}: {detail}")
+        if resp.status_code == 409 and error_code in _UPLOAD_PREREQUISITES:
+            pending = PublicationPendingError(error_code, f"{cloud_path}: {detail}")
+            pending.writer_device_key_id = body.get("writer_device_key_id")
+            pending.key_label = body.get("key_label")
+            return pending
         if resp.status_code == 409 and error_code == "published_before_sender_key":
             # This device's key for the peer starts after these bytes were published.
             return PublicationPendingError(error_code, f"{cloud_path}: {detail}")

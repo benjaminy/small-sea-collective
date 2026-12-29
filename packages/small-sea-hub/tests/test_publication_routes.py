@@ -13,10 +13,11 @@ publisher, and that a refusal reaches the client as a refusal.
 import anyio
 import base64
 import functools
+import json
 import os
+import shutil
 import sqlite3
 import sys
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,20 +25,15 @@ import pytest
 from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
 from cod_sync.store import PublicationPendingError
-from cuttlefish.envelope import deserialize_group_message, serialize_group_message
 from fastapi.testclient import TestClient
 
+from small_sea_hub import backend as backend_module
 from small_sea_hub.backend import SmallSeaBackend
 from small_sea_hub.server import app
 from small_sea_manager import provisioning as p
 from small_sea_note_to_self.db import device_local_db_path
-from small_sea_note_to_self.sender_keys import (
-    load_peer_sender_key,
-    load_team_sender_key,
-    save_peer_sender_key,
-)
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
-from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_sender_key, publish_main
+from test_support import announce_core_route, async_hub_client, fetch_main, hand_over_upload_key, publish_main
 
 OBJECT_PATH = "chains/latest-link.yaml"
 OTHER_PATH = "chains/other-link.yaml"
@@ -95,12 +91,12 @@ def team(tmp_path):
         )
     )
     p.complete_invitation_acceptance(tmp_path, alice, "ProjectX", acceptance)
-    hand_over_sender_key(tmp_path, alice, tmp_path, bob, "ProjectX")
+    hand_over_upload_key(tmp_path, alice, tmp_path, bob, "ProjectX")
 
     backend = SmallSeaBackend(root_dir=tmp_path)
     team_id = bytes.fromhex(created["team_id_hex"])
     alice_db = alice_sync / "core.db"
-    bob_sender = load_team_sender_key(device_local_db_path(tmp_path, bob), team_id)
+    bob_device = p.key_id_from_public(p.get_current_team_device_key(tmp_path, bob, "ProjectX")[1])
     return SimpleNamespace(
         root=tmp_path,
         cloud=cloud,
@@ -109,10 +105,10 @@ def team(tmp_path):
         bob=bob,
         team_id=team_id,
         alice_teammate=bytes.fromhex(created["teammate_id_hex"]),
-        bob_teammate=owners(alice_db)[bob_sender.sender_device_key_id],
+        bob_teammate=owners(alice_db)[bob_device],
         alice_db=alice_db,
         bob_db=tmp_path / "Participants" / bob / "ProjectX" / "Sync" / "core.db",
-        bob_sender=bob_sender,
+        bob_device=bob_device,
     )
 
 
@@ -186,27 +182,6 @@ def put(env, token, path, data):
 # --- Own reads ---
 
 
-def test_app_upload_records_start_for_new_teammate_before_core(routed):
-    env = routed
-    token = open_session(env, "Alice", app_name="OtherApp")
-    db = device_local_db_path(env.root, env.alice)
-    sender = load_team_sender_key(db, env.team_id)
-
-    def start():
-        with sqlite3.connect(db) as conn:
-            return conn.execute(
-                "SELECT first_iteration FROM redistribution_start "
-                "WHERE sender_chain_id=? AND target_device_key_id=?",
-                (sender.chain_id, env.bob_sender.sender_device_key_id),
-            ).fetchone()
-
-    assert start() is None
-    assert put(env, token, OBJECT_PATH, b"first").status_code == 200
-    assert start() == (sender.iteration,)
-    assert put(env, token, OTHER_PATH, b"second").status_code == 200
-    assert start() == (sender.iteration,)
-
-
 def test_an_own_read_accepts_only_its_own_object(routed):
     env = routed
     token = open_session(env, "Alice")
@@ -221,30 +196,6 @@ def test_an_own_read_accepts_only_its_own_object(routed):
     assert response.json()["error"] == "publication_not_authentic"
     assert response.json()["reason"] == "context_mismatch"
     assert "data" not in response.json()
-
-
-@pytest.mark.parametrize("iteration", [-1, 2**64])
-def test_invalid_iteration_is_a_publication_rejection(routed, iteration):
-    env = routed
-    token = open_session(env, "Alice")
-    assert put(env, token, OBJECT_PATH, b"control").status_code == 200
-    assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
-    original = env.stored[OBJECT_PATH]
-    message = deserialize_group_message(original)
-    device_id = message.sender_device_key_id
-    local_db = device_local_db_path(env.root, env.alice)
-    before = load_peer_sender_key(local_db, env.team_id, device_id, message.sender_chain_id)
-    env.stored[OBJECT_PATH] = serialize_group_message(replace(message, iteration=iteration))
-
-    response = get(env, token, "/cloud_file", path=OBJECT_PATH)
-
-    assert response.status_code == 502
-    assert response.json()["error"] == "publication_not_authentic"
-    assert response.json()["reason"] == "invalid_iteration"
-    assert "data" not in response.json()
-    assert load_peer_sender_key(local_db, env.team_id, device_id, message.sender_chain_id) == before
-    env.stored[OBJECT_PATH] = original
-    assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
 
 
 def test_an_own_read_rejects_another_berth_of_the_same_team(routed):
@@ -383,16 +334,11 @@ def test_a_new_invitee_waits_for_its_own_accepted_ownership_row(routed):
     alice_token = open_session(env, "Alice")
     assert put(env, bob_token, OBJECT_PATH, b"Bob's object").status_code == 200
 
-    bob_local_db = device_local_db_path(env.root, env.bob)
-    device = env.bob_sender.sender_device_key_id
-    before = load_peer_sender_key(bob_local_db, env.team_id, device, env.bob_sender.chain_id)
-
-    # Bob holds his own sender key, but his snapshot has no accepted row for
-    # his device yet. His own read waits; nothing about it is decided.
+    # Bob holds his own key, but his copy of Core doesn't say yet that he was
+    # admitted. His own read waits; nothing about it is decided.
     pending = get(env, bob_token, "/cloud_file", path=OBJECT_PATH)
     assert pending.status_code == 409
     assert pending.json()["error"] == "device_ownership_unavailable"
-    assert load_peer_sender_key(bob_local_db, env.team_id, device, env.bob_sender.chain_id) == before
 
     # Work whose prerequisites are satisfied is not blocked: Bob can still read
     # from the inviter he already recognizes.
@@ -408,23 +354,71 @@ def test_a_new_invitee_waits_for_its_own_accepted_ownership_row(routed):
 
     # The evidence arrives. Retrying the same read now succeeds; no automatic
     # synchronization or repair is involved.
-    _record_ownership(env.bob_db, device, env.bob_teammate)
+    shutil.copyfile(env.alice_db, env.bob_db)
     resolved = get(env, bob_token, "/cloud_file", path=OBJECT_PATH)
     assert resolved.status_code == 200
     assert resolved.content == b"Bob's object"
 
 
-def test_a_contradicted_association_still_prevents_acceptance(routed):
+def test_a_row_in_core_alone_does_not_say_whose_an_upload_is(routed):
     env = routed
     bob_token = open_session(env, "Bob")
     assert put(env, bob_token, OBJECT_PATH, b"Bob's object").status_code == 200
 
-    # Bob's device recorded as belonging to Alice: not a pending prerequisite.
-    _record_ownership(env.bob_db, env.bob_sender.sender_device_key_id, env.alice_teammate)
+    # The row is true, but nothing traces it to the team's first member.
+    _record_ownership(env.bob_db, env.bob_device, env.bob_teammate)
     response = get(env, bob_token, "/cloud_file", path=OBJECT_PATH)
 
-    assert response.status_code == 502
-    assert response.json()["reason"] == "unexpected_publisher"
+    assert response.status_code == 409
+    assert response.json()["error"] == "device_ownership_unavailable"
+
+
+def test_an_uploaders_owner_is_remembered_until_the_teams_records_change(routed, monkeypatch):
+    env = routed
+    token = open_session(env, "Alice")
+    assert put(env, token, OBJECT_PATH, b"Alice's object").status_code == 200
+    asked = []
+    trace = backend_module.get_uploader_owners
+    monkeypatch.setattr(
+        backend_module, "get_uploader_owners", lambda *args: asked.append(args) or trace(*args))
+
+    for _ in range(3):
+        assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 200
+    assert len(asked) == 1
+    with sqlite3.connect(env.alice_db) as conn:
+        conn.execute("DELETE FROM key_certificate")
+    assert get(env, token, "/cloud_file", path=OBJECT_PATH).status_code == 409
+
+
+def test_an_upload_is_refused_if_we_cannot_tell_who_was_removed(routed, monkeypatch):
+    env = routed
+    token = open_session(env, "Alice")
+    monkeypatch.setattr(p, "get_authority_anchor", lambda *args: None)
+
+    response = put(env, token, OBJECT_PATH, b"Alice's object")
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "authority_anchor_absent"
+    assert OBJECT_PATH not in env.stored
+
+
+def test_the_first_upload_after_a_removal_uses_a_new_key(routed):
+    """Even if the Hub's watcher hasn't looked since. Bob's old uploads still open."""
+    env = routed
+    alice, bob = open_session(env, "Alice", app_name="OtherApp"), open_session(env, "Bob")
+    assert put(env, bob, "bobs", b"Bob's object").status_code == 200
+    hand_over_upload_key(env.root, env.bob, env.root, env.alice, "ProjectX")
+
+    def key_of(path):
+        assert put(env, alice, path, b"Alice's object").status_code == 200
+        return json.loads(env.stored[path].split(b"\n", 2)[1])["key"]
+
+    before = key_of("one")
+    assert key_of("two") == before
+    p.remove_teammate(env.root, env.alice, "ProjectX", env.bob_teammate.hex())
+    assert key_of("three") == key_of("four") != before
+    assert get(env, open_session(env, "Alice"), "/peer_cloud_file",
+               path="bobs", teammate_id=env.bob_teammate.hex()).content == b"Bob's object"
 
 
 # --- NoteToSelf (#270) ---
@@ -514,9 +508,8 @@ def _record_ownership(core_db, device_key_id, teammate_id):
 # --- Newcomer and pre-join history (#280) ---
 
 
-def test_a_newcomers_cod_sync_fetch_fails_on_a_link_published_before_it_joined(routed):
-    # Pins #280 through the Hub: Bob's key for Alice starts at the step Alice
-    # had when Bob joined, so one pre-join publication makes the chain unreadable.
+def test_a_newcomers_cod_sync_fetch_reads_a_link_published_before_it_joined(routed):
+    # The end of #280 through the Hub: Alice's key opens everything she uploaded with it.
     from cod_sync.store import PeerSmallSeaStore, SmallSeaStore
 
     env = routed
@@ -538,16 +531,8 @@ def test_a_newcomers_cod_sync_fetch_fails_on_a_link_published_before_it_joined(r
 
     publish_commit("before-join.txt")
 
-    # Bob joins now: he holds Alice's key at its current step, without the
-    # signing private key.
-    alice_now = load_team_sender_key(
-        device_local_db_path(env.root, env.alice), env.team_id
-    )
-    save_peer_sender_key(
-        device_local_db_path(env.root, env.bob),
-        env.team_id,
-        replace(alice_now, signing_private_key=None, skipped_message_keys={}),
-    )
+    # Bob joins now, and collects Alice's key.
+    hand_over_upload_key(env.root, env.alice, env.root, env.bob, "ProjectX")
 
     publish_commit("after-join.txt")
 
@@ -555,15 +540,8 @@ def test_a_newcomers_cod_sync_fetch_fails_on_a_link_published_before_it_joined(r
     bob_work.mkdir()
     bob_repo = Repo.init(bob_work / ".git").with_work_tree(bob_work)
     bob_store = PeerSmallSeaStore(bob_token, env.alice_teammate.hex(), async_hub_client(env.http))
-    env.requested.clear()
-    with pytest.raises(PublicationPendingError) as refused:
-        fetch_main(bob_repo, bob_store)
-    assert refused.value.reason == "published_before_sender_key"
-
-    # The head and the newest bundle were published after the join and read
-    # fine; the fetch stops at the archived pre-join link.
-    assert env.requested[0] == "latest-link.yaml"
-    assert env.requested[-1].startswith("L-")
+    fetch_main(bob_repo, bob_store)
+    assert bob_repo.has_commit(repo.head())
 
 
 def test_the_readers_marker_changes_when_someone_may_miss_earlier_uploads(routed):

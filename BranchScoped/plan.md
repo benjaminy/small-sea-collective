@@ -196,7 +196,23 @@ We can still build most of it beforehand, so that **every commit passes its test
 6. Show that the lost-phone story passes.
 7. Delete the old code in a commit of its own.
 
-**Pieces 1 to 4 are done.**
+**Pieces 1 to 6 are done.**
+The old chain code is still there, and only piece 7 remains.
+
+**Bob now opens everything at once**, and nobody uploads anything again for his sake.
+The [lost-phone story](../Experiments/lost_writer/README.md) passes with nothing left on its list of failures.
+So do checks with real, separate processes: two people with two computers each, a key delivery that is blocked and later gets through, and a computer that loses power just after linking another.
+
+What we learned from the switch:
+
+- **The Hub now remembers whose key signed an upload** until the team's records change, so a long fetch traces each key once.
+- **An upload needs an adopted anchor.**
+  Without one the Hub can't tell who has been removed, so it refuses and says why.
+- **Linking counts as a delivery.**
+  The new computer gets every key that its sibling holds, so the sibling's Hub owes it nothing until something changes.
+- **Two leftovers wait for piece 7 and step 6.**
+  Removing someone still replaces the old chain too, which nothing reads.
+  The `readers_marker` still follows that chain, so the Manager and Files still upload everything again at the same moments as before.
 
 **Piece 4 found a hole, now closed: any teammate could certify a key as someone else's.**
 Carol made a fresh key, and signed a membership certificate saying that it belonged to Alice.
@@ -212,19 +228,17 @@ Teams made before this change can't be opened by the new code.
 **A related gap remains, which gains Carol nothing:** she can claim Alice's computer as her own.
 The key then has two owners, and reads of Alice's uploads stop with an error until people sort it out.
 
-The new deliveries are in [upload_key_delivery.py](../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py), and the check on the uploader is `open_upload` in the Hub's [crypto.py](../packages/small-sea-hub/small_sea_hub/crypto.py).
-Nothing uses either yet.
+The deliveries are in [upload_key_delivery.py](../packages/small-sea-manager/small_sea_manager/upload_key_delivery.py), and the check on the uploader is `open_upload` in the Hub's [crypto.py](../packages/small-sea-hub/small_sea_hub/crypto.py).
 
 - Carol, holding Alice's key, fails to pass off an upload as Alice's when she signs it herself, with a stranger's key, or with a key that a false row or a false certificate in Core calls Alice's.
 - Tracing a key took about 2 ms in a team with 2 computers, 8 ms with 10, and 63 ms with 30.
-  That is fine for now, but a computer reading many uploads should remember the answer until Core changes.
 - The rule for making a new key is slightly stricter than in the small model.
   A computer makes one whenever the removals in force *differ* from its key's list, not only when there is a new one.
   While Bob's removal is disputed he is sent keys again, so if it is then upheld, the older key won't do.
 - A delivery can introduce a laptop that Bob hasn't heard of, but he can't send to it until its records reach him.
   Today's deliveries have the same limit.
 
-The new storage is in [upload_keys.py](../packages/small-sea-note-to-self/small_sea_note_to_self/upload_keys.py), and nothing uses it yet.
+The storage is in [upload_keys.py](../packages/small-sea-note-to-self/small_sea_note_to_self/upload_keys.py).
 It records one thing the plan hadn't mentioned: whether a key was made by one of this person's own computers.
 Alice's laptop holds Carol's keys too, and must never pass those on.
 A teammate's delivery can't change how the laptop treats a key of Alice's.

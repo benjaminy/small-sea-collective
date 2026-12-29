@@ -5,7 +5,7 @@ from cod_sync.async_repo import Repo as AsyncRepo
 from cod_sync.format import decode_link
 from cod_sync.protocol import CodSync, PublicationIntegrationRequiredError
 from cod_sync.repo import Repo
-from cod_sync.store import LocalFolderStore, PeerSenderKeyUnavailableError
+from cod_sync.store import LocalFolderStore, PublicationPendingError
 
 
 @pytest.fixture
@@ -110,7 +110,7 @@ class MissingBundleKey(LocalFolderStore):
 
     async def download_bundle(self, bundle_uid, local_path):
         if bundle_uid == self.unreadable:
-            raise PeerSenderKeyUnavailableError(bundle_uid)
+            raise PublicationPendingError("upload_key_unavailable", bundle_uid)
         await super().download_bundle(bundle_uid, local_path)
 
 
@@ -129,7 +129,7 @@ async def test_snapshot_covers_a_predecessor_but_not_the_latest_bundle(tmp_path)
     writer.create_bundle_from_head(snapshot, first)
     bob.import_bundle(snapshot)
     assert bob.has_commit(first)
-    with pytest.raises(PeerSenderKeyUnavailableError) as error:
+    with pytest.raises(PublicationPendingError) as error:
         await sync.fetch()
     assert str(error.value) == reader.unreadable
 
@@ -146,7 +146,7 @@ async def test_snapshot_covers_a_predecessor_but_not_the_latest_bundle(tmp_path)
     reader.unreadable = second_bundle
     third = edit(writer, "third")
     await publisher.publish()
-    with pytest.raises(PeerSenderKeyUnavailableError) as error:
+    with pytest.raises(PublicationPendingError) as error:
         await late_sync.fetch()
     assert str(error.value) == second_bundle
     assert not carol.has_commit(third)

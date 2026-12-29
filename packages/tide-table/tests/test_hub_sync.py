@@ -8,7 +8,7 @@ through their own Hub. The two Hubs never talk to each other directly.
 Team setup follows ssc-files/tests/test_hub_sync.py and
 test_removed_teammate_history.py. Remaining shortcuts: sessions are approved
 automatically, Manager steps run as direct calls against each teammate's
-data directory, Bob's sender key is handed to Alice directly, and Bob's
+data directory, Bob's upload key is handed to Alice directly, and Bob's
 storage announcement is copied into Alice's team database by hand (#138).
 Calendar commits are signed through each teammate's Hub, and each Hub judges
 the history its teammate fetches.
@@ -31,7 +31,7 @@ from cod_sync.async_repo import Repo
 from cod_sync.store import PeerSmallSeaStore
 from cod_sync.store import SmallSeaStore
 from small_sea_manager.manager import TeamManager, _CORE_APP
-from test_support import _shut_down, accept_and_export, acceptance_record_from_courier, hand_over_sender_key, reserve_ports
+from test_support import _shut_down, accept_and_export, acceptance_record_from_courier, hand_over_upload_key, reserve_ports
 
 from tide_table.calendar_repo import CalendarRepo, peer_ref
 from tide_table.hub_signer import HubSigner, UnauthorizedHistory
@@ -160,7 +160,7 @@ async def _setup_two_teammate_team(root, minio_server_gen, hub_gen):
     # Bob accepts; Alice completes the acceptance; Bob reads Alice's Core.
     # The helper starts its own event loop, so it cannot run on this one.
     acceptance = await anyio.to_thread.run_sync(accept_and_export, managers["Bob"], invitation)
-    hand_over_sender_key(roots["Alice"], hexes["Alice"], roots["Bob"], hexes["Bob"], TEAM)
+    hand_over_upload_key(roots["Alice"], hexes["Alice"], roots["Bob"], hexes["Bob"], TEAM)
     bob_teammate_id = acceptance_record_from_courier(acceptance)["author_teammate_id"]
     tokens["Bob"] = allocate_calendar_storage("Bob")
     Provisioning.complete_invitation_acceptance(roots["Alice"], hexes["Alice"], TEAM, acceptance)
@@ -169,11 +169,8 @@ async def _setup_two_teammate_team(root, minio_server_gen, hub_gen):
     managers["Bob"].integrate_core_sources(TEAM)
     assert (await managers["Bob"].reconcile_team_route(TEAM, app_name=APP))["route"] == "ready"
 
-    # Alice needs Bob's sender key and the location of Bob's bucket.
-    distribution = Provisioning.redistribute_sender_key(roots["Bob"], hexes["Bob"], TEAM)
-    Provisioning.receive_sender_key_distribution(
-        roots["Alice"], hexes["Alice"], TEAM, distribution["artifacts"][0]["distribution_payload"],
-        expected_teammate_id=bytes.fromhex(bob_teammate_id))
+    # Alice needs Bob's upload key and the location of Bob's bucket.
+    hand_over_upload_key(roots["Bob"], hexes["Bob"], roots["Alice"], hexes["Alice"], TEAM)
     bob_core = _open_session(http["Bob"], "Bob", app_name=_CORE_APP)
     await _publish_core(http["Bob"], bob_core, roots["Bob"], hexes["Bob"], managers["Bob"])
     await managers["Alice"].fetch_teammate_core(TEAM, bob_teammate_id)

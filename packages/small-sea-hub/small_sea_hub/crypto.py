@@ -35,7 +35,15 @@ class PublicationPendingExn(PublicationExn):
     Distinct from a rejection: nothing here says the bytes are bad, only that
     the local view cannot decide yet. Retrying is the caller's business; the
     Hub runs no polling or repair on its behalf.
+
+    For a team upload, `writer_device_key_id` and `key_label` name the computer
+    that signed it and the key that opens it. The signature verifies, but
+    nothing yet says that the computer is the expected teammate's: they are
+    hints for finding what is missing.
     """
+
+    writer_device_key_id: bytes | None = None
+    key_label: bytes | None = None
 
 
 class SenderKeyUnavailableExn(PublicationPendingExn):
@@ -62,10 +70,6 @@ class UploadKeyUnavailableExn(PublicationPendingExn):
     """
 
     error_code = "upload_key_unavailable"
-
-    def __init__(self, detail, *, key_label: bytes):
-        super().__init__(detail)
-        self.key_label = key_label
 
 
 class PublishedBeforeSenderKeyExn(PublicationPendingExn):
@@ -103,9 +107,9 @@ class OwnershipProjectionAbsentExn(PublicationPendingExn):
 class DeviceOwnershipUnavailableExn(PublicationPendingExn):
     """Core has no accepted association for the device that signed the payload.
 
-    Normal during admission — a new invitee holds its own sender key before its
-    accepted ownership row reaches its snapshot — and also what an invalid
-    claim looks like. The reader cannot yet tell those apart.
+    Normal for a computer that joined or was linked since this device last heard
+    from the team, and also what an invalid claim looks like. The reader cannot
+    yet tell those apart.
     """
 
     error_code = "device_ownership_unavailable"
@@ -418,8 +422,6 @@ def open_upload(
 ) -> bytes:
     """Open one upload that `expected_publisher` made for this place, or refuse it.
 
-    Nothing uses this yet. It will replace decrypt_group_payload.
-
     `owners_of(public_key)` returns the teammates who ever had a computer with
     that key, traced from the team's first member. `find_secret(label)` returns
     a key that this device holds, or None. The owner is checked before looking
@@ -429,12 +431,15 @@ def open_upload(
     try:
         upload = uploads.check_signature(payload, team_id=team_id, context=expected_context)
         writer = key_id_from_public(upload.writer_public_key)
-        _require_expected_publisher(
-            writer, expected_publisher, {writer: owners_of(upload.writer_public_key)})
-        secret = find_secret(upload.key_label)
-        if secret is None:
-            raise UploadKeyUnavailableExn(
-                f"Missing upload key {upload.key_label.hex()}", key_label=upload.key_label)
+        try:
+            _require_expected_publisher(
+                writer, expected_publisher, {writer: owners_of(upload.writer_public_key)})
+            secret = find_secret(upload.key_label)
+            if secret is None:
+                raise UploadKeyUnavailableExn(f"Missing upload key {upload.key_label.hex()}")
+        except PublicationPendingExn as exn:
+            exn.writer_device_key_id, exn.key_label = writer, upload.key_label
+            raise
         return upload.open(secret)
     except uploads.UploadRefused as exn:
         raise PublicationNotAuthenticExn(exn.reason, str(exn)) from exn

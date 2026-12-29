@@ -348,10 +348,11 @@ Current same-teammate flow:
 2. An already-live sibling device calls `create_linked_device_bootstrap(...)`,
    verifies the NoteToSelf signature and proposed team-device signature, issues
    the `device_link` cert, encrypts an X3DH + ratchet bootstrap envelope
-   containing its own current sender-key distribution plus its current snapshot
-   of peer sender-key receiver state for the team, and records a pending
+   containing every upload key it holds for the team, and records a pending
    bootstrap breadcrumb.
-   Payload version 5 signs the team origin and carries a Constitution bundle inside the encrypted response.
+   Its own person's keys are marked as such, since the new device may pass on
+   those and never a teammate's.
+   Payload version 6 signs the team origin and carries a Constitution bundle inside the encrypted response.
    The sibling publishes the new device's prekey bundle in the same Core commit as the link, after checking that the new device signed it.
    If the sibling already has a newer bundle for that device, it keeps the newer one.
    So any device that learns of the link can send the new device its sender key.
@@ -1804,11 +1805,10 @@ It then checks and projects them as Core integration would, and accepts the dist
 Every receive applies that same check, introduction or not.
 Otherwise it stores none of the events, so an introduction cannot undo a removal the receiver already holds.
 When the events are new, the receiver commits them to its Core; if that Git commit fails, the next receive with `accept_introduction` records the uncommitted `core.db` first.
-`fetch_teammate_core` uses this when a read fails with `sender_key_unavailable`.
-The Hub's 409 names the device and chain from the bytes' unauthenticated sender header.
-The Manager fetches that device's distribution through `/manager/peer_sender_key_distribution`, checks that it names the same device and chain, receives it, records the receipt, and reads once more.
-If the stored distribution is for a different chain, such as a newer one after the sender rotated, nothing is received and the fetch stays pending.
-Rotation happens only when the device removes a teammate; a periodic rotation schedule is not yet set.
+`fetch_teammate_core` uses this when a read fails with `upload_key_unavailable` or `device_ownership_unavailable`.
+The Hub's 409 names the device that signed the upload and the key that opens it.
+The Manager fetches that device's delivery through `/manager/upload_key_delivery`, then those of the teammate's other devices until it holds the key, because the first device may be gone.
+If any of them brought something new, it reads once more.
 
 A device can also meet an unfamiliar device without missing any key: a sibling or teammate it knows combines the unfamiliar device's commits into Core and publishes the result.
 Decryption then succeeds, but the history has a signer the receiver doesn't recognize.

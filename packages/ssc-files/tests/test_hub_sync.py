@@ -13,7 +13,7 @@ from cod_sync.protocol import (
     PublicationOutcomeUnresolvedError,
     PublicationRetryableError,
 )
-from cod_sync.store import PeerSenderKeyUnavailableError
+from cod_sync.store import PublicationPendingError
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 from ssc_files import sync, files
@@ -27,7 +27,8 @@ from test_support import (
     accept_and_export,
     acceptance_record_from_courier,
     async_hub_client,
-    hand_over_sender_key,
+    hand_over_upload_key,
+    replace_upload_key,
     publish_main,
 )
 
@@ -162,7 +163,7 @@ def _setup_two_teammate_team(playground_dir, minio_server_gen):
 
     bob_manager = TeamManager(root, bob_hex, _http_client=http)
     acceptance_b64 = accept_and_export(bob_manager, token_b64)
-    hand_over_sender_key(root, alice_hex, root, bob_hex, "ProjectX")
+    hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
     acceptance = acceptance_record_from_courier(acceptance_b64)
     bob_teammate_id_hex = acceptance["author_teammate_id"]
     bob_team_token = _open_session(http, "Bob", "ProjectX")
@@ -607,12 +608,9 @@ def _replace_sender_key_and_edit(env, monkeypatch, *, bob_collects_first_key):
     files.add_checkout(alice_files_root, alice_hex, context, "docs", str(checkout))
 
     for text, bob_collects in (("v1\n", bob_collects_first_key), ("v2\n", True)):
-        Provisioning.rotate_team_sender_key(root, alice_hex, "ProjectX")
-        (artifact,) = Provisioning.redistribute_sender_key(root, alice_hex, "ProjectX")["artifacts"]
+        replace_upload_key(root, alice_hex, "ProjectX")
         if bob_collects:
-            Provisioning.receive_sender_key_distribution(
-                root, bob_hex, "ProjectX", artifact["distribution_payload"],
-                expected_teammate_id=bytes.fromhex(env["alice_teammate_id_hex"]))
+            hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
         (checkout / "notes.txt").write_text(text)
         files.publish(alice_files_root, alice_hex, context, "docs", str(checkout), message=text, signer=signer)
         anyio.run(functools.partial(sync.push_via_hub, alice_files_root, alice_hex, "ProjectX", "docs", _http_client=http))
@@ -658,11 +656,7 @@ def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
     def push(niche):
         anyio.run(functools.partial(sync.push_via_hub, alice_files_root, alice_hex, "ProjectX", niche, _http_client=http))
 
-    def replace_key():
-        Provisioning.rotate_team_sender_key(root, alice_hex, "ProjectX")
-        return Provisioning.redistribute_sender_key(root, alice_hex, "ProjectX")["artifacts"][0]
-
-    replace_key()  # Bob never gets this one.
+    replace_upload_key(root, alice_hex, "ProjectX")  # Bob never gets this one.
     for niche in ("docs", "drafts", "photos", "plans"):
         files.create_niche(alice_files_root, alice_hex, context, niche, signer=signer)
         files.add_checkout(alice_files_root, alice_hex, context, niche, str(root / niche))
@@ -671,9 +665,8 @@ def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
     with pytest.raises(sync.NothingToPushError):
         push("docs")
 
-    Provisioning.receive_sender_key_distribution(
-        root, bob_hex, "ProjectX", replace_key()["distribution_payload"],
-        expected_teammate_id=bytes.fromhex(env["alice_teammate_id_hex"]))
+    replace_upload_key(root, alice_hex, "ProjectX")
+    hand_over_upload_key(root, alice_hex, root, bob_hex, "ProjectX")
     edit("drafts", "not ready")
     # Files already selected both photos and plans when the next edit arrives.
     original_push = files.push_niche
@@ -700,7 +693,7 @@ def test_a_push_uploads_unchanged_niches_again_after_the_sender_key_is_replaced(
     for niche in ("drafts", "plans"):
         with pytest.raises(sync.FetchFailedError) as caught:
             fetch(niche)
-        assert isinstance(caught.value.__cause__, PeerSenderKeyUnavailableError)
+        assert isinstance(caught.value.__cause__, PublicationPendingError)
 
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-files.toml"))
     push("drafts")

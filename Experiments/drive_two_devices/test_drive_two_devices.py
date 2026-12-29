@@ -17,6 +17,7 @@ import anyio
 import pytest
 import respx
 import small_sea_manager.provisioning as provisioning
+from small_sea_manager import upload_key_delivery
 from fastapi.testclient import TestClient
 from small_sea_hub.adapters.gdrive import FOLDER_MIME
 from small_sea_hub.adapters.indexed import INDEX_PATH, decode_index
@@ -79,7 +80,7 @@ class Device:
                 "WHERE berth_id = ? ORDER BY location", (berth,))]
 
 
-def _two_devices(workspace, minio, exchange_sender_keys):
+def _two_devices(workspace, minio, exchange_keys):
     """Alice on device A and device B, both joined to TEAM, with no Core allocation.
 
     The Drive account is registered first, so team creation picks it and,
@@ -122,11 +123,11 @@ def _two_devices(workspace, minio, exchange_sender_keys):
     prepared = b.sync("prepare_linked_device_team_join", TEAM)
     created = a.sync("create_linked_device_bootstrap", TEAM, prepared["join_request_bundle"])
     b.sync("finalize_linked_device_bootstrap", TEAM, created["bootstrap_bundle"])
-    if exchange_sender_keys:
-        # By hand, as test_linked_device_bootstrap does: A learns B's sender key.
-        redistribution = provisioning.redistribute_sender_key(root_b, alice, TEAM)
-        provisioning.receive_sender_key_distribution(
-            root_a, alice, TEAM, redistribution["artifacts"][0]["distribution_payload"],
+    if exchange_keys:
+        # By hand, as test_linked_device_bootstrap does: A learns B's upload key.
+        (delivery,) = upload_key_delivery.prepare_deliveries(root_b, alice, TEAM)
+        upload_key_delivery.receive_delivery(
+            root_a, alice, TEAM, delivery.payload,
             expected_teammate_id=provisioning._team_row(root_a, alice, TEAM)[1],
         )
     return SimpleNamespace(a=a, b=b, drive_account=drive_account)
@@ -148,9 +149,9 @@ def _outcome(device, method, *args):
         return type(exn).__name__
 
 
-@pytest.mark.parametrize("exchange_sender_keys", [False, True], ids=["keys-not-exchanged", "keys-exchanged"])
-def test_two_devices_that_allocate_before_syncing(playground_dir, minio_server_gen, drive, exchange_sender_keys):
-    env = _two_devices(playground_dir, minio_server_gen(), exchange_sender_keys)
+@pytest.mark.parametrize("exchange_keys", [False, True], ids=["keys-not-exchanged", "keys-exchanged"])
+def test_two_devices_that_allocate_before_syncing(playground_dir, minio_server_gen, drive, exchange_keys):
+    env = _two_devices(playground_dir, minio_server_gen(), exchange_keys)
     a, b = env.a, env.b
     assert a.core_allocations() == [] and b.core_allocations() == []
 
@@ -182,18 +183,18 @@ def test_two_devices_that_allocate_before_syncing(playground_dir, minio_server_g
             [(a_folder, a_index), (b_folder, b_index)])
 
     # 3. A inspects both candidates through its Hub. Reading B's folder needs
-    #    B's sender key; Drive itself serves both folders.
+    #    B's upload key; Drive itself serves both folders.
     status = a.sync("berth_source_status", TEAM)
     observed = {}
     for candidate in status["candidates"]:
         result = a.run("inspect_berth_source_candidate", TEAM, candidate["candidate_key"])
         observed[candidate["location"]] = result["observation"]
     assert observed[a_folder]["reached"]
-    if exchange_sender_keys:
+    if exchange_keys:
         assert observed[b_folder]["reached"]
     else:
         assert not observed[b_folder]["reached"]
-        assert observed[b_folder]["failure"] == "PeerSenderKeyUnavailableError"
+        assert observed[b_folder]["failure"] == "PublicationPendingError"
 
     # 4. A keeps its own folder. Nothing is deleted from Drive.
     status = a.sync("berth_source_status", TEAM)
@@ -229,7 +230,7 @@ def test_two_devices_that_allocate_before_syncing(playground_dir, minio_server_g
 
 
 def test_two_devices_that_share_an_allocation_make_one_folder(playground_dir, minio_server_gen, drive):
-    env = _two_devices(playground_dir, minio_server_gen(), exchange_sender_keys=False)
+    env = _two_devices(playground_dir, minio_server_gen(), exchange_keys=False)
     a, b = env.a, env.b
     assert a.run("reconcile_team_route", TEAM, cloud_storage_id=env.drive_account)["route"] == "ready"
     a.run("push_note_to_self")

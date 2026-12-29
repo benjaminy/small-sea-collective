@@ -346,7 +346,7 @@ def test_non_files_team_path_uses_encryption(test_env):
 
     raw = _read_bucket_object(minio, bucket_name, "greeting.txt")
     assert plaintext not in raw
-    assert raw.startswith(b"small-sea/group-publication/2\n")
+    assert raw.startswith(b"small-sea/upload/1\n")
 
 
 def test_team_cloud_file_requires_storage_announcement(test_env):

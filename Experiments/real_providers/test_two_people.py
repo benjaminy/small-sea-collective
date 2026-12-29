@@ -5,7 +5,7 @@ Then Alice links a second device, which publishes a change Bob reads.
 In the bob-online run, Bob learns about the second device before it publishes;
 in the bob-offline run, Bob is away from before the link until the second
 device has published everything, and Alice's first device is offline when he
-returns, so the second device's sender-key distribution must introduce it.
+returns, so the second device's upload-key delivery must introduce it.
 Finally, with everyone online, Bob links a second device too, and the two
 second devices each read a change the other published.
 
@@ -558,7 +558,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             # can authorize Alice's signed Files history.
             _push_core(alice_http, alice_root, alice_core, alice)
             assert _wait_until(lambda: _device_local_rows(
-                alice_root, alice, "SELECT 1 FROM redistribution_delivery")), "Alice's Hub left Bob no sender key"
+                alice_root, alice, "SELECT 1 FROM upload_key_delivery")), "Alice's Hub left Bob no upload key"
             anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
             outcomes = bob_manager.integrate_core_sources(TEAM)
             assert [o["outcome"] for o in outcomes] == ["integrated"], outcomes
@@ -570,16 +570,16 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
         with report.step("alice goes offline"):
             _stop(alice_process, alice_http)
 
-        with report.step("bob's Hub prepares his sender-key distribution") as entry:
+        with report.step("bob's Hub prepares his upload-key delivery") as entry:
             # A Hub reconciles runtime state on its first watcher pass, which
             # runs promptly after startup; the interval is an hour otherwise.
             _stop(bob_process, bob_http)
             bob_process, bob_http = _start_hub(bob_root, bob_port)
             bob_manager = TeamManager(bob_root, bob, _http_client=bob_http)
             delivered = _wait_until(lambda: _device_local_rows(
-                bob_root, bob, "SELECT target_device_key_id FROM redistribution_delivery"))
+                bob_root, bob, "SELECT target_device_key_id FROM upload_key_delivery"))
             entry["deliveries"] = [row[0].hex() for row in delivered]
-            assert delivered, "Bob's Hub uploaded no sender-key distribution"
+            assert delivered, "Bob's Hub uploaded no upload-key delivery"
 
         with report.step("bob publishes a Files change and his Core"):
             bob_signer = anyio.run(functools.partial(sync.commit_signer, TEAM, bob_port, _http_client=bob_http))
@@ -591,18 +591,18 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             bob_core = _session(bob_http, "Bob", TEAM, app_name=_CORE_APP)
             _push_core(bob_http, bob_root, bob_core, bob)
 
-        with report.step("alice comes back and her Hub picks up bob's sender key") as entry:
+        with report.step("alice comes back and her Hub picks up bob's upload key") as entry:
             alice_process, alice_http = _start_hub(alice_root, alice_port)
             alice_manager = TeamManager(alice_root, alice, _http_client=alice_http)
             _private, bob_device_public = provisioning.get_current_team_device_key(bob_root, bob, TEAM)
             bob_device_key_id = provisioning.key_id_from_public(bob_device_public)
             held = _wait_until(lambda: _device_local_rows(
                 alice_root, alice,
-                "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
+                "SELECT contents_id FROM upload_key_receipt WHERE sender_device_key_id = ?",
                 (bob_device_key_id,),
             ))
-            entry["bob_chains_held_by_alice"] = [row[0].hex() for row in held]
-            assert held, "Alice's Hub did not receive Bob's sender key"
+            entry["bob_deliveries_held_by_alice"] = [row[0].hex() for row in held]
+            assert held, "Alice's Hub did not receive Bob's upload key"
 
         with report.step("alice fetches and integrates bob's Core") as entry:
             anyio.run(alice_manager.fetch_teammate_core, TEAM, bob_teammate)
@@ -636,7 +636,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 _private, alice2_device_public = provisioning.get_current_team_device_key(alice2_root, alice, TEAM)
                 alice2_device_key_id_hex = provisioning.key_id_from_public(alice2_device_public).hex()
                 # In the bob-offline run, Alice's Core ends in links under the
-                # second device's sender key, which Bob's Hub has not fetched:
+                # second device's upload key, which Bob's Hub has not fetched:
                 # it fetches only from devices Bob trusts. The failed read names
                 # the device, and Bob's Manager fetches its distribution, which
                 # introduces the device, then reads again.
@@ -688,7 +688,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 entry[f"route_{app_name}"] = report_
                 assert report_["route"] == "ready", report_
 
-        with report.step("alice's second device's Hub prepares her sender-key distribution") as entry:
+        with report.step("alice's second device's Hub prepares her upload-key delivery") as entry:
             # As for Bob above: a restart runs the first watcher pass promptly.
             _stop(alice2_process, alice2_http)
             alice2_process, alice2_http = _start_hub(alice2_root, alice2_port)
@@ -696,18 +696,15 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             _private, bob_device_public = provisioning.get_current_team_device_key(bob_root, bob, TEAM)
             bob_device_key_id = provisioning.key_id_from_public(bob_device_public)
             _wait_until(lambda: _device_local_rows(
-                alice2_root, alice, "SELECT 1 FROM redistribution_delivery WHERE target_device_key_id = ?",
+                alice2_root, alice, "SELECT 1 FROM upload_key_delivery WHERE target_device_key_id = ?",
                 (bob_device_key_id,)))
             delivered = _device_local_rows(
-                alice2_root, alice, "SELECT target_device_key_id FROM redistribution_delivery")
+                alice2_root, alice, "SELECT target_device_key_id FROM upload_key_delivery")
             entry["deliveries"] = [row[0].hex() for row in delivered]
             assert bob_device_key_id in [row[0] for row in delivered], (
-                "Alice's second device uploaded no sender-key distribution for Bob's device")
+                "Alice's second device uploaded no upload-key delivery for Bob's device")
 
         with report.step("alice's second device publishes Core"):
-            # Only after the distributions: a distribution hands over the chain
-            # at its current position, so a link encrypted earlier is one Bob
-            # could never decrypt.
             alice2_core = _session(alice2_http, "Alice", TEAM, app_name=_CORE_APP)
             _push_core(alice2_http, alice2_root, alice2_core, alice)
 
@@ -749,7 +746,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 bob_manager = TeamManager(bob_root, bob, _http_client=bob_http)
             bob_learns_about_second_device()
 
-        with report.step("bob's Hub picks up the sender key of alice's second device") as entry:
+        with report.step("bob's Hub picks up the upload key of alice's second device") as entry:
             monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(tmp_path / "bob-files.toml"))
             _stop(bob_process, bob_http)
             bob_process, bob_http = _start_hub(bob_root, bob_port)
@@ -758,11 +755,11 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             alice2_device_key_id = provisioning.key_id_from_public(alice2_device_public)
             held = _wait_until(lambda: _device_local_rows(
                 bob_root, bob,
-                "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
+                "SELECT contents_id FROM upload_key_receipt WHERE sender_device_key_id = ?",
                 (alice2_device_key_id,),
             ))
-            entry["chains_held_by_bob"] = [row[0].hex() for row in held]
-            assert held, "Bob's Hub did not receive the sender key of Alice's second device"
+            entry["deliveries_held_by_bob"] = [row[0].hex() for row in held]
+            assert held, "Bob's Hub did not receive the upload key of Alice's second device"
 
         with report.step("bob reads the change from alice's second device") as entry:
             anyio.run(bob_manager.fetch_teammate_core, TEAM, team["teammate_id_hex"])
@@ -777,7 +774,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
 
         # ---- Bob's second device ----
         # Each person's devices write into one bucket, so a reader walks links
-        # from both of that person's devices and needs both their sender keys.
+        # from both of that person's devices and needs both their upload keys.
 
         if alice_process is None:
             with report.step("alice's first device comes back"):
@@ -825,12 +822,12 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
 
         def delivered(root, participant, target):
             return _device_local_rows(
-                root, participant, "SELECT 1 FROM redistribution_delivery WHERE target_device_key_id = ?",
+                root, participant, "SELECT 1 FROM upload_key_delivery WHERE target_device_key_id = ?",
                 (target[1],))
 
         def holds(root, participant, sender):
             return _device_local_rows(
-                root, participant, "SELECT 1 FROM peer_sender_key WHERE sender_device_key_id = ?",
+                root, participant, "SELECT 1 FROM upload_key_receipt WHERE sender_device_key_id = ?",
                 (sender[1],))
 
         def wait_for_all(entry, needed, probe):
@@ -838,7 +835,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 entry[label] = bool(_wait_until(lambda: probe(root, participant, key)))
             assert all(entry[label] for label in needed), entry
 
-        with report.step("bob's second device's Hub prepares his sender-key distributions") as entry:
+        with report.step("bob's second device's Hub prepares his upload-key deliveries") as entry:
             # As above: a restart runs the first watcher pass promptly.
             _stop(bob2_process, bob2_http)
             bob2_process, bob2_http = _start_hub(bob2_root, bob2_port)
@@ -849,9 +846,8 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
             }, delivered)
 
         with report.step("bob's second device publishes Core"):
-            # Only after the distributions, as for Alice's second device. This
-            # Core carries the device's prekey bundle, which Alice's devices
-            # need before they can send it their sender keys.
+            # This Core carries the device's prekey bundle, which Alice's devices
+            # need before they can send it their upload keys.
             bob2_core = _session(bob2_http, "Bob", TEAM, app_name=_CORE_APP)
             _push_core(bob2_http, bob2_root, bob2_core, bob)
 
@@ -902,7 +898,7 @@ def test_two_people_on_their_own_storage(tmp_path, minio_server_gen, monkeypatch
                 sync.push_via_hub, bob2_files, bob, TEAM, "docs", _http_client=bob2_http))
             _push_core(bob2_http, bob2_root, bob2_core, bob)
 
-        with report.step("the second devices pick up each other's sender keys") as entry:
+        with report.step("the second devices pick up each other's upload keys") as entry:
             _stop(alice2_process, alice2_http)
             alice2_process, alice2_http = _start_hub(alice2_root, alice2_port)
             alice2_manager = TeamManager(alice2_root, alice, _http_client=alice2_http)

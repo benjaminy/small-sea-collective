@@ -15,7 +15,7 @@ from cod_sync.protocol import LocalHeadChangedError, PublicationIntegrationRequi
 from small_sea_manager import provisioning
 from small_sea_client.client import SmallSeaSession
 from small_sea_manager.manager import (
-    PeerSenderKeyUnavailableError,
+    CorePublicationPendingError,
     TeamManager,
     bootstrap_existing_identity,
     create_identity_join_request,
@@ -23,7 +23,7 @@ from small_sea_manager.manager import (
 from ssc_files import files, sync
 from ssc_files.sync import HUB_APP_NAME
 from test_files_two_device_capstone import TEAM, _Device, _two_devices_until_b_has_files
-from test_support import accept_and_export
+from test_support import accept_and_export, replace_upload_key
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def test_a_new_devices_signing_key_reaches_the_other_device_and_the_exchange_set
     assert not _delegations(b) <= _delegations(a)
 
     assert _exchange(b) == "published"
-    linked.a.watcher_pass()  # A's Hub collects B's sender key.
+    linked.a.watcher_pass()  # A's Hub collects B's upload key.
     told = []
     changed = SmallSeaSession.team_changed
 
@@ -89,13 +89,13 @@ def _needed(device):
 def test_b_is_needed_until_its_permission_and_key_are_stored(linked, monkeypatch):
     b, manager_b = linked.b, linked.manager_b
     assert "manager" in _needed(b)
-    b.watcher_pass()  # B's Hub delivers its sender key, if it hasn't yet.
+    b.watcher_pass()  # B's Hub delivers its upload keys, if it hasn't yet.
     assert _needed(b) == ["manager"]
     assert _exchange(manager_b) == "published"
     assert _needed(b) == []
 
     # B's Hub stores its new key, but can't raise the count that tells A's Hub to collect it.
-    provisioning.rotate_team_sender_key(manager_b.root_dir, manager_b.participant_hex, TEAM)
+    replace_upload_key(manager_b.root_dir, manager_b.participant_hex, TEAM)
     assert _needed(b) == ["hub"]
     with monkeypatch.context() as broken:
         broken.setattr(b.backend, "_raise_count", lambda *_: None)
@@ -139,7 +139,7 @@ def test_a_is_not_needed_for_what_linking_gave_b(linked, monkeypatch):
     assert (linked.checkout_b / "beds.txt").read_bytes() == edit
 
     # What changed since linking still has to be sent.
-    provisioning.rotate_team_sender_key(manager_a.root_dir, manager_a.participant_hex, TEAM)
+    replace_upload_key(manager_a.root_dir, manager_a.participant_hex, TEAM)
     assert _needed(a) == ["hub"]
     berths = {row[0] for row in _rows(manager_a, "team_app_berth")}
     manager_a.register_app_for_participant("Notes")
@@ -221,7 +221,7 @@ def test_someone_who_joins_and_leaves_through_one_device_does_so_on_the_other(
     b.remove_teammate(TEAM, bob_id)
     assert _exchange(b) == "waiting_for_push"  # Removing someone is never sent by itself.
     assert anyio.run(b.push_team, TEAM) == "published"
-    linked.b.watcher_pass()  # The removal replaced B's sender key; both Hubs deliver the new one.
+    linked.b.watcher_pass()  # The removal replaced B's upload key; both Hubs deliver the new one.
     linked.a.watcher_pass()
     assert _exchange(a) in ("up_to_date", "published")
     assert len(teammates(a)) == 1 and _trusted_keys(a) == _trusted_keys(b)
@@ -327,7 +327,7 @@ def test_two_devices_linked_at_once_through_different_devices_all_settle(linked,
     managers = (a, b, d, c) if d_first else (a, b, c, d)
     exchanges = []
     for _round in range(2):
-        # Neither new computer has anything of its own to publish, so nobody should lack a sender key.
+        # Neither new computer has anything of its own to publish, so nobody should lack a key.
         exchanges.append([_exchange(m) for m in managers])
         for device in (linked.a, linked.b, device_c, device_d):
             device.watcher_pass()
@@ -408,11 +408,11 @@ def test_two_new_devices_that_both_publish_recover_from_a_missing_key(linked, tm
     _exchange(b)
     assert _exchange(first) == "published"
     # The first one's key hasn't been delivered yet. That must not stop the second for good.
-    with pytest.raises(PeerSenderKeyUnavailableError):
+    with pytest.raises(CorePublicationPendingError):
         _exchange(second)
     for device in devices:
         device.watcher_pass()
-    # A hears of D here, from a missing key. The next test has A hear of D later.
+    # A hears of D here, from an upload by a computer that it doesn't know. The next test has A hear of D later.
     _exchange(a)
     _exchange(b)
     assert _exchange(second) == "published"
@@ -449,13 +449,13 @@ def test_a_device_accepts_another_it_first_meets_inside_combined_core(linked, tm
         device.watcher_pass()
     assert [len(keys) for keys in _trusted_keys(a).values()] == [3]
     asked = []
-    receive = a._receive_hinted_distribution
+    receive = a._collect_missing_keys
 
     async def recorded(team, teammate, exc):
-        asked.append(exc.sender_device_key_id_hex)
+        asked.append(exc.writer_device_key_id)
         return await receive(team, teammate, exc)
 
-    monkeypatch.setattr(a, "_receive_hinted_distribution", recorded)
+    monkeypatch.setattr(a, "_collect_missing_keys", recorded)
     assert _exchange(a) == "up_to_date"
     assert asked == []
     assert [len(keys) for keys in _trusted_keys(a).values()] == [4]

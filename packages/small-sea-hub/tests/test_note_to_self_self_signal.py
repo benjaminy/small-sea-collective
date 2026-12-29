@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 import small_sea_hub.server as Server
 from small_sea_hub.server import app
+from small_sea_note_to_self import upload_keys
 from small_sea_note_to_self.db import device_local_db_path
 from wrasse_trust.keys import ProtectionLevel, generate_key_pair
 
@@ -192,12 +193,7 @@ def test_new_team_facts_and_new_keys_are_news(playground_dir):
 
     team_id = backend._lookup_session(token).team_id
     with sqlite3.connect(device_local_db_path(root, alice_hex)) as conn:
-        conn.execute(
-            "INSERT INTO peer_sender_key (team_id, group_id, sender_device_key_id, chain_id, chain_key, iteration, "
-            "signing_public_key) VALUES (?, ?, x'01', x'02', x'03', 0, x'04')", (team_id, team_id))
+        upload_keys.save_teammate_secrets(conn, team_id, [upload_keys.new_secret()])
     markers.append(_watch(http, token)["marker"])
     assert len(set(markers)) == 3
-
-    with sqlite3.connect(device_local_db_path(root, alice_hex)) as conn:
-        conn.execute("UPDATE peer_sender_key SET iteration = 9")  # using a key isn't news
     assert _watch(http, token)["marker"] == markers[2]

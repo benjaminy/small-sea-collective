@@ -9,15 +9,12 @@ authority view to name Bob, and only Bob, as the laptop's owner. See
 Documentation/device-introduction.md.
 """
 
-import contextlib
 import pathlib
 import subprocess
 
-import anyio
 import pytest
 
 import small_sea_manager.provisioning as provisioning
-from small_sea_manager.manager import PeerSenderKeyUnavailableError, TeamManager
 
 from test_shared_bundle_distributions import (
     _bob_links_a_laptop_and_both_distribute,
@@ -171,80 +168,6 @@ def test_a_retry_records_an_introduction_that_git_failed_to_commit(playground_di
     assert _alice_core_head(root, alice) != head_before
     assert _git(root, alice, "status", "--porcelain", "core.db") == ""
     assert laptop["sender_device_key_id_hex"] in _held_chains(root, alice)
-
-
-class _FakeHubSession:
-    def __init__(self, payload):
-        self.payload = payload
-        self.requests = []
-
-    async def peer_sender_key_distribution(self, teammate_id_hex, sender_device_key_id_hex):
-        self.requests.append((teammate_id_hex, sender_device_key_id_hex))
-        return self.payload
-
-
-def _manager_with_hub(root, alice, monkeypatch, payload):
-    manager = TeamManager(root, alice)
-    hub = _FakeHubSession(payload)
-
-    @contextlib.asynccontextmanager
-    async def hub_http():
-        yield None
-
-    async def hub_session(_http, _team):
-        return hub
-
-    monkeypatch.setattr(manager, "_hub_http", hub_http)
-    monkeypatch.setattr(manager, "_hub_session", hub_session)
-    return manager, hub
-
-
-def _hint(device_hex, chain_hex):
-    return PeerSenderKeyUnavailableError("latest-link.yaml: missing sender key", device_hex, chain_hex)
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_a_hinted_distribution_is_received_with_its_introduction(playground_dir, monkeypatch):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    manager, hub = _manager_with_hub(root, alice, monkeypatch, laptop["distribution_payload"])
-    hint = _hint(laptop["sender_device_key_id_hex"], laptop["sender_chain_id_hex"])
-
-    assert anyio.run(manager._receive_hinted_distribution, "ProjectX", bob.hex(), hint) is True
-
-    assert hub.requests == [(bob.hex(), laptop["sender_device_key_id_hex"])]
-    assert laptop["sender_device_key_id_hex"] in _held_chains(root, alice)
-    assert provisioning._receipt_exists(
-        root, alice,
-        team_id=provisioning._team_row(root, alice, "ProjectX")[0],
-        sender_device_key_id=bytes.fromhex(laptop["sender_device_key_id_hex"]),
-        sender_chain_id=bytes.fromhex(laptop["sender_chain_id_hex"]),
-        target_device_key_id=bytes.fromhex(laptop["target_device_key_id_hex"]),
-    )
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_a_distribution_for_another_chain_leaves_the_fetch_pending(playground_dir, monkeypatch):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    head_before = _alice_core_head(root, alice)
-    manager, _hub = _manager_with_hub(root, alice, monkeypatch, laptop["distribution_payload"])
-    # The failed bytes need an older chain than the one now stored at the path.
-    hint = _hint(laptop["sender_device_key_id_hex"], "00" * 32)
-
-    assert anyio.run(manager._receive_hinted_distribution, "ProjectX", bob.hex(), hint) is False
-
-    _assert_nothing_stored(root, alice, laptop, head_before)
-
-
-@pytest.mark.usefixtures("note_to_self_passthrough")
-def test_a_failed_read_without_a_hint_fetches_nothing(playground_dir, monkeypatch):
-    root = pathlib.Path(playground_dir)
-    alice, bob, laptop = _scenario(root)
-    manager, hub = _manager_with_hub(root, alice, monkeypatch, laptop["distribution_payload"])
-
-    assert anyio.run(manager._receive_hinted_distribution, "ProjectX", bob.hex(), _hint(None, None)) is False
-    assert hub.requests == []
 
 
 _MALFORMED = {

@@ -7,7 +7,6 @@ from typing import Literal, Optional
 
 import anyio
 import httpx
-from cryptography.exceptions import InvalidSignature, InvalidTag
 
 from cod_sync.protocol import CodSync as _AsyncCodSync
 from cod_sync.async_repo import Repo as _AsyncRepo
@@ -37,7 +36,6 @@ from cod_sync.protocol import (
 )
 from cod_sync.store import (
     ObjectNotFoundError as _ObjectNotFoundError,
-    PeerSenderKeyUnavailableError as _StorePeerSenderKeyUnavailableError,
     PeerStorageUnknownError as _StorePeerStorageUnknownError,
     PublicationNotAuthenticError as _StorePublicationNotAuthenticError,
     PublicationPendingError as _StorePublicationPendingError,
@@ -57,6 +55,7 @@ from small_sea_manager import invitation_snapshot
 from small_sea_manager import note_to_self_sync
 from small_sea_manager import own_devices
 from small_sea_manager import provisioning
+from small_sea_manager import upload_key_delivery
 from small_sea_note_to_self.db import attached_note_to_self_connection
 
 _CORE_APP = "SmallSeaCollectiveCore"
@@ -155,19 +154,6 @@ class CorePublicationMissingError(CoreFetchError):
     """The teammate's store publishes no Core chain yet."""
 
 
-class PeerSenderKeyUnavailableError(CoreFetchError):
-    """This device cannot yet decrypt the teammate's published bytes.
-
-    The device and chain IDs, when present, are the Hub's unauthenticated
-    hint at whose sender key is missing.
-    """
-
-    def __init__(self, detail, sender_device_key_id_hex=None, sender_chain_id_hex=None):
-        super().__init__(detail)
-        self.sender_device_key_id_hex = sender_device_key_id_hex
-        self.sender_chain_id_hex = sender_chain_id_hex
-
-
 class PeerStorageUnknownError(CoreFetchError):
     """The Hub resolved no storage route for the teammate."""
 
@@ -177,11 +163,16 @@ class CorePublicationPendingError(CoreFetchError):
 
     `missing_commit`, when known, is the Core commit this device needs from
     elsewhere. It is the publisher's claim, so only a hint about what to look for.
+    So are `writer_device_key_id` and `key_label`, the computer that signed an
+    upload that we can't open and the key that opens it.
     """
 
     def __init__(self, reason: str, detail: str, missing_commit: str | None = None,
-                 unreadable_latest_head: str | None = None):
+                 unreadable_latest_head: str | None = None,
+                 writer_device_key_id: str | None = None, key_label: str | None = None):
         self.reason = reason
+        self.writer_device_key_id = writer_device_key_id
+        self.key_label = key_label
         self.missing_commit = missing_commit
         self.unreadable_latest_head = unreadable_latest_head
         super().__init__(detail)
@@ -2157,56 +2148,51 @@ class TeamManager:
             )
         try:
             return await self._fetch_teammate_core_once(team_name, teammate_id)
-        except PeerSenderKeyUnavailableError as exc:
-            # One attempt per fetch: if the hinted distribution cannot be
-            # received, the fetch stays pending.
-            if not await self._receive_hinted_distribution(team_name, teammate_id, exc):
+        except CorePublicationPendingError as exc:
+            # One attempt per fetch: if nothing new turns up, the fetch stays pending.
+            if not await self._collect_missing_keys(team_name, teammate_id, exc):
                 raise
         return await self._fetch_teammate_core_once(team_name, teammate_id)
 
-    async def _receive_hinted_distribution(self, team_name, teammate_id, exc) -> bool:
-        """Try to receive the sender key a failed Core read named; True if it was installed.
+    async def _collect_missing_keys(self, team_name, teammate_id, exc) -> bool:
+        """Look for what opens an upload that we couldn't read. True if we took in anything new.
 
-        The teammate's device may be one this device has not yet learned of,
-        such as a device linked while this one was offline. Its distribution
-        then introduces it, and is accepted only if this device's anchored
-        authority view makes the sender a device of this teammate.
+        Tries the computer that made the upload, then the teammate's others,
+        since any of them may hold the key and the first may be gone. If we
+        haven't heard of the first, its delivery introduces it, and we accept
+        that only if our anchored view then makes it this teammate's.
         """
-        device_hex, chain_hex = exc.sender_device_key_id_hex, exc.sender_chain_id_hex
-        if not device_hex or not chain_hex:
+        if exc.key_label is None or exc.reason not in (
+            "upload_key_unavailable", "device_ownership_unavailable"
+        ):
             return False
-        try:
-            async with self._hub_http() as http:
-                session = await self._hub_session(http, team_name)
-                payload = await session.peer_sender_key_distribution(teammate_id, device_hex)
-        except (SmallSeaHubUnavailable, SmallSeaError):
-            return False
-        if payload is None:
-            return False
-        try:
-            # Checked before any trust or key write. The receive below
-            # verifies that the sender signed these same IDs.
-            metadata = provisioning.peek_redistribution_payload_metadata(payload)
-            if (metadata["sender_device_key_id_hex"], metadata["sender_chain_id_hex"]) != (device_hex, chain_hex):
-                # Likely a newer chain from the same device; the bytes that
-                # failed need the older one.
-                return False
-            received = provisioning.receive_sender_key_distribution(
-                self.root_dir, self.participant_hex, team_name, payload,
-                expected_teammate_id=bytes.fromhex(teammate_id), accept_introduction=True,
-            )
-        except (ValueError, KeyError, TypeError, InvalidTag, InvalidSignature) as err:
-            _LOG.warning("Hinted sender-key distribution was not accepted: %s", err)
-            return False
-        provisioning.mark_redistribution_receipt(
-            self.root_dir,
-            self.participant_hex,
-            team_id=bytes.fromhex(received["team_id_hex"]),
-            sender_device_key_id=bytes.fromhex(received["sender_device_key_id_hex"]),
-            sender_chain_id=bytes.fromhex(received["sender_chain_id_hex"]),
-            target_device_key_id=bytes.fromhex(received["target_device_key_id_hex"]),
-        )
-        return True
+        label, teammate = bytes.fromhex(exc.key_label), bytes.fromhex(teammate_id)
+        team = (self.root_dir, self.participant_hex, team_name)
+        _private_key, this_device = provisioning.get_current_team_device_key(*team)
+        devices = [exc.writer_device_key_id] + [
+            provisioning.key_id_from_public(key).hex()
+            for key in provisioning.get_current_recipient_device_keys_by_teammate(*team).get(teammate, ())
+            if key != this_device
+        ]
+        progress = False
+        for device_hex in dict.fromkeys(devices):
+            try:
+                async with self._hub_http() as http:
+                    session = await self._hub_session(http, team_name)
+                    delivery = await session.upload_key_delivery(teammate_id, device_hex)
+            except (SmallSeaHubUnavailable, SmallSeaError):
+                continue
+            if delivery is None:
+                continue
+            try:
+                progress |= upload_key_delivery.receive_delivery(
+                    *team, delivery, expected_teammate_id=teammate, accept_introduction=True)
+            except ValueError as err:
+                _LOG.warning("Did not accept the upload keys from %s: %s", device_hex[:8], err)
+                continue
+            if upload_key_delivery.holds_key(*team, label):
+                break
+        return progress
 
     async def _fetch_teammate_core_once(self, team_name, teammate_id) -> TeammateCoreFetchResult:
         repo_dir = self._team_repo_dir(team_name)
@@ -2238,13 +2224,10 @@ class TeamManager:
             raise InvalidCoreChainError(str(exc)) from exc
         except _StorePeerStorageUnknownError as exc:
             raise PeerStorageUnknownError(str(exc)) from exc
-        except _StorePeerSenderKeyUnavailableError as exc:
-            raise PeerSenderKeyUnavailableError(
-                str(exc), exc.sender_device_key_id_hex, exc.sender_chain_id_hex
-            ) from exc
         except _StorePublicationPendingError as exc:
             raise CorePublicationPendingError(
-                exc.reason, str(exc), exc.missing_commit, exc.unreadable_latest_head
+                exc.reason, str(exc), exc.missing_commit, exc.unreadable_latest_head,
+                exc.writer_device_key_id, exc.key_label,
             ) from exc
         except _StoreError as exc:
             raise CoreFetchRemoteError(str(exc)) from exc

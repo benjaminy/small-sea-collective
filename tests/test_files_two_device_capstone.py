@@ -522,24 +522,23 @@ def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b
     _, a_public = Provisioning.get_current_team_device_key(a.root, alice_hex, TEAM)
     a_key_id = Provisioning.key_id_from_public(a_public)
 
-    def chains_uploaded_for_a():
+    def keys_left_for_a():
         # Test instrumentation. Files cannot inspect the Hub's delivery record.
         with closing(sqlite3.connect(device_local_db_path(b.root, alice_hex))) as conn:
             return conn.execute(
-                "SELECT sender_chain_id FROM redistribution_delivery "
-                "WHERE sender_device_key_id = ? AND target_device_key_id = ?",
-                (b_key_id, a_key_id),
+                "SELECT contents_id FROM upload_key_delivery WHERE target_device_key_id = ?",
+                (a_key_id,),
             ).fetchall()
 
-    def chains_received_by_a():
+    def keys_received_by_a():
         with closing(sqlite3.connect(device_local_db_path(a.root, alice_hex))) as conn:
             return conn.execute(
-                "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
+                "SELECT contents_id FROM upload_key_receipt WHERE sender_device_key_id = ?",
                 (b_key_id,),
             ).fetchall()
 
-    assert bool(chains_uploaded_for_a()) == (b_watches == "before_edit")
-    assert chains_received_by_a() == []
+    assert bool(keys_left_for_a()) == (b_watches == "before_edit")
+    assert keys_received_by_a() == []
     spy.assert_only(mark, "B")
 
     fetch_a = functools.partial(sync.fetch_self_via_hub, a.files_root, alice_hex, TEAM, NICHE, _http_client=a.http)
@@ -559,7 +558,7 @@ def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b
 
     if b_watches == "after_restart":
         b.http.close()
-        assert "Missing sender key" in str(blocked_fetch().niche_error)
+        assert "Missing upload key" in str(blocked_fetch().niche_error)
         b.start_hub()
         manager_b = TeamManager(b.root, alice_hex, _http_client=b.http)
 
@@ -567,12 +566,12 @@ def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b
         mark = spy.mark()
         b.watcher_pass()
         spy.assert_only(mark, "B")
-    delivered = chains_uploaded_for_a()
+    delivered = keys_left_for_a()
     assert len(delivered) == 1
     if b_watches == "after_restart":
         mark = spy.mark()
         a.watcher_pass()
-        assert chains_received_by_a() == delivered
+        assert keys_received_by_a() == delivered
         spy.assert_only(mark, "A")
         assert (published, "missing_authority") in {
             (row["commit"], row["result"]) for row in _refusals(blocked_fetch())
@@ -590,7 +589,7 @@ def test_signed_files_two_device_flow(tmp_path, monkeypatch, minio_server_gen, b
     # 13. Only A can run from here. Pick up B's key and signing delegation.
     mark = spy.mark()
     a.watcher_pass()
-    assert chains_received_by_a() == delivered
+    assert keys_received_by_a() == delivered
     (participant,) = manager_a.list_teammates(TEAM)
     anyio.run(manager_a.fetch_teammate_core, TEAM, participant["id"])
     manager_a.integrate_core_sources(TEAM)

@@ -1,8 +1,8 @@
 # Can Alice's laptop invite Bob after her phone is lost?
 
-**Not fully yet, and this test lists what is missing.**
-Today Bob can read Core at once, but no folder until the laptop edits and pushes one.
-[The plan to replace Sender Keys](../../BranchScoped/plan.md) should let him read everything at once.
+**Yes, since the switch to lasting keys.**
+Bob reads every folder as soon as his Hub collects the laptop's delivery, including the one that only the phone had uploaded.
+[The plan](../../BranchScoped/plan.md) says how, and [an earlier run](#what-happened-before-at-9fbf7e6) shows what he couldn't read before.
 
 This is part of the evidence behind [our recommendation](../../Documentation/crypto/keys-for-kept-work.md) for [issue 264](https://github.com/benjaminy/small-sea-collective/issues/264).
 Each computer has its own Hub, Manager and Files in one test process, and storage is local MinIO.
@@ -10,18 +10,18 @@ Each computer has its own Hub, Manager and Files in one test process, and storag
 ## What should happen
 
 "At once" means after Bob's Hub collects the laptop's delivery, before anyone edits or pushes a folder.
-I wrote these expectations on December 28, 2026, before changing the code, and predicted why each would fail.
-Every one failed for the predicted reason.
+I wrote these expectations on December 28, 2026, before changing the code.
+Each line that failed did so for the reason I predicted, and all of them work now.
 
-| What Bob reads at once | On today's code |
-|---|---|
-| Core | works |
-| The list of folders, last uploaded by the laptop | fails: the laptop's key starts too late |
-| `harvest` and both race folders, last uploaded by the laptop | fails: the laptop's key starts too late |
-| `plans`, last uploaded by the phone | fails: Bob has no key from the phone |
-| The losing upload in each race folder | fails: the laptop's key starts too late |
+| What Bob reads at once | With Sender Keys | Now |
+|---|---|---|
+| Core | works | works |
+| The list of folders, last uploaded by the laptop | failed: the laptop's key started too late | works |
+| `harvest` and both race folders, last uploaded by the laptop | failed: the laptop's key started too late | works |
+| `plans`, last uploaded by the phone | failed: Bob had no key from the phone | works |
+| The losing upload in each race folder | failed: the laptop's key started too late | works, which [we accept](../../Documentation/crypto/keys-for-kept-work.md#what-it-doesnt-promise) |
 
-The rest of the story already works, and must keep working:
+The rest of the story worked before, and still does:
 
 - Nobody uploads any part of a folder for Bob's sake.
 - After the laptop edits `plans`, Bob can read every folder.
@@ -29,13 +29,9 @@ The rest of the story already works, and must keep working:
 - Carol can read everything before and after, including both losing uploads.
 - Bob and Carol hold a losing commit only where the history names it.
 
-The test passes only while exactly these failures remain, each with its expected message.
-They are listed in `NOT_YET` in [the test](test_lost_writer.py).
-When one starts to work, the test fails until its line is deleted.
-
-**An empty list won't prove everything.**
+**This doesn't prove everything.**
 The story checks who signed the commits, but nobody in it tries to upload something as somebody else.
-That needs a test of its own.
+[Other micro tests](../../packages/small-sea-manager/tests/test_uploader_check.py) cover that.
 
 ## What happened before, at `9fbf7e6`
 

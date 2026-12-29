@@ -78,14 +78,14 @@ from small_sea_manager import provisioning  # noqa: E402
 from small_sea_manager.manager import (  # noqa: E402
     TeamManager, bootstrap_existing_identity, create_identity_join_request)
 from ssc_files import files, sync  # noqa: E402
-from test_support import _shut_down, _wait_for_minio_ready, ntfy_server, reserve_ports  # noqa: E402
+from test_support import _shut_down, _wait_for_minio_ready, ntfy_server, replace_upload_key, reserve_ports  # noqa: E402
 
 TEAM, NICHE, MANUAL = "Garden", "plans", "budget"
 
 # A Hub that suffers a fault while the file named by its first argument exists.
 # The file holds "count" or "announcement", and may name one berth after it.
 # "count" makes writes of signals.yaml fail; "announcement" loses the message to
-# ntfy, which seems to accept it; "key" makes deliveries of sender keys fail. Each loss adds a line to the same file plus
+# ntfy, which seems to accept it; "key" makes deliveries of upload keys fail. Each loss adds a line to the same file plus
 # ".log". Everything else works.
 HUB_WITH_FAULT = """
 import pathlib, sys, uvicorn
@@ -103,7 +103,7 @@ def lost(kind, text):
 def faulty_upload(self, path, data, *args, **kwargs):
     if path == "signals.yaml" and lost("count", data.decode()):
         return False, None, "held back by the harness"
-    if path.startswith("runtime/redistribution/") and lost("key", path):
+    if path.startswith("runtime/upload-keys/") and lost("key", path):
         return False, None, "held back by the harness"
     return upload(self, path, data, *args, **kwargs)
 def faulty_publish(self, message, title=None):
@@ -642,14 +642,14 @@ class Run:
             lambda: self.in_step() and {f"both-a{n}.txt", f"both-b{n}.txt"} <= set(a.contents()), 45))
 
     def new_key(self):
-        """B's sender key is replaced while nothing is edited"""
+        """B's upload key is replaced while nothing is edited"""
         a, b = self.a, self.b
         budget = a.home / MANUAL / "2026.txt"
         budget.write_text("seeds 99\n")
         self.warm_up()
         manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(MANUAL))  # noqa: E731
         before, stored, head = manual(), self.storage.objects(NICHE), a.head()
-        provisioning.rotate_team_sender_key(b.root, b.alice, TEAM)
+        replace_upload_key(b.root, b.alice, TEAM)
         anyio.run(self.manager_b._tell_hub_team_changed, TEAM)
         self.expect("B uploaded the unchanged folder again", self.until(lambda: b.said("Uploaded everything again")))
         self.expect("The stored folder has a new upload", self.storage.objects(NICHE).keys() > stored.keys())
@@ -824,7 +824,7 @@ class Run:
         a.start_watch(), b.start_watch()
         original = a.head()
         b.edit("peas on strings")
-        self.expect("A had B's sender key but not its permission to sign", self.until(lambda: a.said("(missing_authority)")))
+        self.expect("A had B's upload key but not its permission to sign", self.until(lambda: a.said("(missing_authority)")))
         a.open_manager()
         time.sleep(8)  # its first exchange, and any that follows from it
         core = provisioning._team_core_berth_id_from_db(a.root / "Participants" / a.alice / TEAM / "Sync" / "core.db").hex()
@@ -901,7 +901,7 @@ class Run:
         self.expect("B gave the full instructions once", sum("shut this computer down" in line for line in b.lines) == 1)
 
     def warning_key(self):
-        """B's sender key is replaced, and its Hub can't deliver the new one for a while"""
+        """B's upload key is replaced, and its Hub can't deliver the new one for a while"""
         a, b = self.a, self.b
         _shut_down(b.hub)
         b.start_hub(faulty=True)
@@ -916,7 +916,7 @@ class Run:
         self.expect("B said only that it saved and uploaded it",
                     [line.split("  ")[1].split(" ")[0] for line in b.lines[lines:]] == ["Saved", "Uploaded."])
         b.fault.write_text("key")
-        provisioning.rotate_team_sender_key(b.root, b.alice, TEAM)
+        replace_upload_key(b.root, b.alice, TEAM)
         anyio.run(self.manager_b._tell_hub_team_changed, TEAM)
         b.edit("basil by the door")
         self.expect("B warned her to leave this computer on", self.until(lambda: b.said("Leave this computer on", lines)))

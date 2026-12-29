@@ -10,10 +10,11 @@ import math
 import os
 import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from typing import Annotated, Optional, Union
 
 import pathlib
+import sqlite3
 
 import anyio
 import pydantic
@@ -22,6 +23,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from small_sea_manager import admission_events as AdmissionEvents
 import small_sea_manager.provisioning as Provisioning
+from small_sea_manager import upload_key_delivery
+from small_sea_note_to_self import upload_keys
 from small_sea_hub.adapters.ntfy import SmallSeaNtfyAdapter
 from small_sea_hub.backend import (
     SmallSeaBackendExn,
@@ -43,7 +46,7 @@ from cuttlefish import envelope
 from cod_sync.work_context import WorkContextError, context_from_commit
 from small_sea_hub.cloud_errors import CloudStorageRequiredExn
 from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
-                                  PublicationPendingExn, SenderKeyUnavailableExn)
+                                  PublicationPendingExn)
 from small_sea_hub.config import Settings
 
 _templates = Jinja2Templates(directory=str(pathlib.Path(__file__).parent / "templates"))
@@ -282,17 +285,15 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
     linked_device_retry_needed = bool(session_info.get("linked_device_notification_retry_needed"))
     revision_changed = revision != team_db_revision
     ss_session = app.state.backend._lookup_session(session_hex)
-    # The Manager records a removal in the team DB before it replaces our sender
-    # key, so a pass can see the first without the second.
-    sender_key = Provisioning.load_team_sender_key(
-        Provisioning.device_local_db_path(app.state.backend.root_dir, ss_session.participant_id.hex()),
-        ss_session.team_id,
-    )
-    sender_chain_id = sender_key.chain_id if sender_key else None
+    # Another of our devices may have sent us a key to pass on.
+    with closing(sqlite3.connect(
+        Provisioning.device_local_db_path(app.state.backend.root_dir, ss_session.participant_id.hex())
+    )) as conn:
+        key_labels = upload_keys.labels(conn, ss_session.team_id)
     should_run_reconciliation = (
         revision_changed
-        or sender_chain_id != session_info.get("reconciled_sender_chain_id")
-        or bool(session_info.get("redistribution_retry_needed"))
+        or key_labels != session_info.get("reconciled_key_labels")
+        or bool(session_info.get("delivery_retry_needed"))
     )
     should_run_notifications = (
         revision != linked_device_notification_revision
@@ -303,34 +304,21 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
 
     upload_failed = False
     if should_run_reconciliation:
-        result = Provisioning.reconcile_runtime_state(
-            app.state.backend.root_dir,
-            ss_session.participant_id.hex(),
-            ss_session.team_name,
-        )
-        for artifact in result.get("redistribution_artifacts", []):
+        team = (app.state.backend.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
+        for delivery in upload_key_delivery.prepare_deliveries(*team):
             ok, _etag, msg = await _in_thread(
                 app.state.backend.upload_runtime_artifact,
                 session_hex,
-                artifact["artifact_path"],
-                artifact["distribution_payload"].encode("utf-8"),
+                delivery.path,
+                delivery.payload,
             )
             if ok:
-                Provisioning.mark_redistribution_delivery(
-                    app.state.backend.root_dir,
-                    ss_session.participant_id.hex(),
-                    team_id=bytes.fromhex(result["team_id_hex"]),
-                    sender_device_key_id=bytes.fromhex(artifact["sender_device_key_id_hex"]),
-                    sender_chain_id=bytes.fromhex(artifact["sender_chain_id_hex"]),
-                    target_device_key_id=bytes.fromhex(artifact["target_device_key_id_hex"]),
-                    target_signed_prekey_id=bytes.fromhex(artifact["target_signed_prekey_id_hex"]),
-                )
+                upload_key_delivery.mark_delivered(*team, delivery)
             else:
                 upload_failed = True
                 app.state.logger.warning(
-                    "Runtime artifact upload failed for %s -> %s: %s",
-                    artifact["sender_device_key_id_hex"][:8],
-                    artifact["target_device_key_id_hex"][:8],
+                    "Could not leave our upload keys for %s: %s",
+                    delivery.target_device_key_id.hex()[:8],
                     msg,
                 )
     if should_run_notifications:
@@ -342,12 +330,12 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
         # can change during the uploads above, and that change still needs a pass.
         # When reconciliation itself writes the team DB, the next pass re-runs and
         # finds nothing left to deliver.
-        # The same goes for the sender key.
+        # The same goes for the keys.
         session_info["team_db_revision"] = revision
-        session_info["reconciled_sender_chain_id"] = sender_chain_id
+        session_info["reconciled_key_labels"] = key_labels
         # A failed upload needs another pass even if the team DB stays the same.
         # Kept apart from the revision so that a retry does not wake the berth.
-        session_info["redistribution_retry_needed"] = upload_failed
+        session_info["delivery_retry_needed"] = upload_failed
     return revision_changed
 
 
@@ -358,7 +346,7 @@ async def _process_runtime_inbox_from_teammate(
     *,
     use_local_bucket: bool,
 ) -> bool:
-    """Receive the sender-key distributions this teammate's devices left for us.
+    """Take in the upload keys that this teammate's devices left for us.
 
     Returns False if a download failed for a reason other than absence, so
     the caller keeps the signal it saw pending and checks again next pass.
@@ -388,7 +376,7 @@ async def _process_runtime_inbox_from_teammate(
         sender_device_key_id = Provisioning.key_id_from_public(public_key)
         if sender_device_key_id == local_device_key_id:
             continue
-        artifact_path = Provisioning.runtime_redistribution_artifact_path(
+        artifact_path = upload_key_delivery.delivery_path(
             local_device_key_id,
             sender_device_key_id,
         )
@@ -409,40 +397,14 @@ async def _process_runtime_inbox_from_teammate(
             if not etag.absent:
                 complete = False
             continue
-        distribution_payload = data.decode("utf-8")
-        metadata = Provisioning.peek_redistribution_payload_metadata(distribution_payload)
-        if Provisioning._receipt_exists(
-            root_dir,
-            participant_hex,
-            team_id=team_id,
-            sender_device_key_id=bytes.fromhex(metadata["sender_device_key_id_hex"]),
-            sender_chain_id=bytes.fromhex(metadata["sender_chain_id_hex"]),
-            target_device_key_id=bytes.fromhex(metadata["target_device_key_id_hex"]),
-        ):
-            continue
         try:
-            received = Provisioning.receive_sender_key_distribution(
-                root_dir,
-                participant_hex,
-                team_name,
-                distribution_payload,
-                expected_teammate_id=teammate_id,
+            upload_key_delivery.receive_delivery(
+                root_dir, participant_hex, team_name, data, expected_teammate_id=teammate_id
             )
-        except Exception as exc:
+        except ValueError as exc:
             app.state.logger.warning(
-                "Runtime artifact receive failed for sender %s: %s",
-                metadata["sender_device_key_id_hex"][:8],
-                exc,
+                "Did not accept the upload keys from %s: %s", sender_device_key_id.hex()[:8], exc
             )
-            continue
-        Provisioning.mark_redistribution_receipt(
-            root_dir,
-            participant_hex,
-            team_id=bytes.fromhex(received["team_id_hex"]),
-            sender_device_key_id=bytes.fromhex(received["sender_device_key_id_hex"]),
-            sender_chain_id=bytes.fromhex(received["sender_chain_id_hex"]),
-            target_device_key_id=bytes.fromhex(received["target_device_key_id_hex"]),
-        )
     return complete
 
 
@@ -949,8 +911,8 @@ def _register_session_peers(session_hex: str):
             "berth_id_hex": berth_id_hex,
             "team_db_path": team_db_path,
             "team_db_revision": None,
-            "reconciled_sender_chain_id": None,
-            "redistribution_retry_needed": False,
+            "reconciled_key_labels": None,
+            "delivery_retry_needed": False,
             "linked_device_notification_revision": None,
             "linked_device_notification_retry_needed": False,
             "own_core_signal_etag": None,
@@ -1418,7 +1380,7 @@ async def session_peers(session_hex: str = Depends(_require_session)):
 async def session_readers_marker(session_hex: str = Depends(_require_session)):
     """Return an opaque value that changes when someone may be unable to open earlier uploads.
 
-    Null if the session doesn't encrypt with a team sender key.
+    Null if the session doesn't encrypt for a team.
     """
     backend = app.state.backend
     ss_session = backend._lookup_session(session_hex)
@@ -1473,23 +1435,13 @@ def _publication_failure_response(
     Anything else is 502: the provider handed back something this object's
     publication contract rejects.
     """
-    if isinstance(exn, SenderKeyUnavailableExn):
-        # An unauthenticated hint, so the Manager can look for the missing
-        # distribution without parsing the detail text.
-        return JSONResponse(
-            status_code=409,
-            content={
-                "error": exn.error_code,
-                "detail": str(exn),
-                "sender_device_key_id": exn.sender_device_key_id.hex(),
-                "sender_chain_id": exn.sender_chain_id.hex(),
-            },
-        )
     if isinstance(exn, PublicationPendingExn):
-        return JSONResponse(
-            status_code=409,
-            content={"error": exn.error_code, "detail": str(exn)},
-        )
+        content = {"error": exn.error_code, "detail": str(exn)}
+        if exn.key_label is not None:
+            # So the Manager can look for what is missing without parsing the detail text.
+            content["writer_device_key_id"] = exn.writer_device_key_id.hex()
+            content["key_label"] = exn.key_label.hex()
+        return JSONResponse(status_code=409, content=content)
     return JSONResponse(
         status_code=502,
         content={
@@ -1523,6 +1475,9 @@ async def upload_to_cloud(
         return _cloud_storage_required_response(exn)
     except PublicationPendingExn as exn:
         return _publication_failure_response(exn)
+    except MissingAuthorityAnchor as exn:  # so we can't tell who mustn't read this
+        return JSONResponse(
+            status_code=409, content={"error": "authority_anchor_absent", "detail": str(exn)})
     except NoteToSelfPlaintextWriteExn as exn:
         return JSONResponse(
             status_code=403,
@@ -1676,8 +1631,6 @@ async def download_peer_cloud_file(
             small_sea._download_peer_file, session_hex, teammate_id, path, expect_present
         )
         if ok:
-            # Decryption saves sender-key state, so it stays on the event loop,
-            # where two reads on the same chain cannot interleave their saves.
             data = small_sea.accept_peer_download(session_hex, teammate_id, path, data)
     except SmallSeaNotFoundExn as exn:
         # No known storage for this peer is a routing gap, not an absent
@@ -1725,17 +1678,17 @@ async def upload_invitation_snapshot(
     return {"ok": True}
 
 
-@app.get("/manager/peer_sender_key_distribution")
-async def download_peer_sender_key_distribution(
+@app.get("/manager/upload_key_delivery")
+async def download_upload_key_delivery(
     teammate_id: str,
     sender_device_key_id: str,
     session_hex: str = Depends(_require_manager_session_hex),
 ):
-    """Fetch the sender-key distribution one teammate device left for this device.
+    """Fetch the upload keys that one teammate device left for this device.
 
     The Hub builds the path from the session's own device and the named
     sender, and reads it from the teammate's Core storage. It does not judge
-    the distribution; the Manager does.
+    the delivery; the Manager does.
     """
     try:
         bytes.fromhex(teammate_id)
@@ -1747,7 +1700,7 @@ async def download_peer_sender_key_distribution(
     _private, own_public_key = Provisioning.get_current_team_device_key(
         small_sea.root_dir, ss_session.participant_id.hex(), ss_session.team_name
     )
-    path = Provisioning.runtime_redistribution_artifact_path(
+    path = upload_key_delivery.delivery_path(
         Provisioning.key_id_from_public(own_public_key), sender
     )
     try:
@@ -1761,7 +1714,7 @@ async def download_peer_sender_key_distribution(
         )
     if not ok:
         return _download_failure_response(path, etag)
-    return {"distribution_payload": data.decode("utf-8")}
+    return {"delivery": base64.b64encode(data).decode("ascii")}
 
 
 @app.get("/cloud_proxy")

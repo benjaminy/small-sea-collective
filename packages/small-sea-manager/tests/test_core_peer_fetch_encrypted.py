@@ -33,17 +33,18 @@ from botocore.config import Config as BotoConfig
 from cod_sync.repo import Repo
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cuttlefish import envelope, group
+from cuttlefish import envelope, uploads
 from fastapi.testclient import TestClient
 from small_sea_hub.server import _register_session_peers, _watcher_pass
 from small_sea_hub.server import app as hub_app
-from small_sea_manager import invitation_snapshot
+from small_sea_manager import invitation_snapshot, upload_key_delivery
 from small_sea_manager.manager import (
+    CorePublicationPendingError,
     InvitationNotUploadedError,
-    PeerSenderKeyUnavailableError,
     TeamManager,
     core_peer_latest_ref,
 )
+from small_sea_note_to_self import upload_keys
 from test_support import accept_and_export, acceptance_record_from_courier
 
 _ALICE_TEAM = "ProjectX"
@@ -204,7 +205,7 @@ def _probe(teams, *, team_name, reader, writer, teammate_id):
     main_before = repo.resolve_ref(_MAIN)
 
     # The invitation gave the reader a copy of Core and no keys.
-    with pytest.raises(PeerSenderKeyUnavailableError):
+    with pytest.raises(CorePublicationPendingError):
         anyio.run(reader_manager.fetch_teammate_core, team_name, teammate_id)
     # The writer's Hub knows the reader's prekey from the acceptance, and leaves
     # a delivery. The reader's Manager collects it when its read fails.
@@ -296,12 +297,13 @@ def test_someone_with_a_leaked_invitation_can_open_only_its_copy_of_the_team(tea
     for data in objects.values():
         with pytest.raises(invitation_snapshot.SnapshotRefused):
             invitation_snapshot.open_sealed(token["snapshot"], data, proposal_id)
-        if data.startswith(envelope.GROUP_FORMAT.encode()):
-            message = envelope.deserialize_group_message(data)
+        if data.startswith(uploads.UPLOAD_FORMAT.encode()):
+            fields, _ciphertext = uploads._unpack(data)
+            upload = uploads.check_signature(data, team_id=fields["team"], context=fields["context"])
             with pytest.raises(InvalidTag):
-                key.decrypt(message.iv, message.ciphertext, group._associated_data(
-                    bytes.fromhex(token["team_id"]), message.context,
-                    message.sender_device_key_id, message.sender_chain_id, message.iteration))
+                key.decrypt(upload._nonce, upload._ciphertext, upload._associated_data)
+            with pytest.raises(uploads.UploadRefused):
+                upload.open(bytes.fromhex(token["snapshot"]["key"]))
             published += 1
     assert published > 0
 
@@ -315,7 +317,7 @@ def test_someone_with_a_leaked_invitation_can_open_only_its_copy_of_the_team(tea
     accept_and_export(mallory, leaked)
     _publish_something_new(teams, "alice", _ALICE_TEAM)
     _hub_pass("Alice", team_name=_ALICE_TEAM)
-    with pytest.raises(PeerSenderKeyUnavailableError):
+    with pytest.raises(CorePublicationPendingError):
         anyio.run(mallory.fetch_teammate_core, _ALICE_TEAM, teams["alice_teammate_id"])
 
 
@@ -389,116 +391,74 @@ def test_an_invitation_that_ended_before_its_copy_was_uploaded_never_uploads_it(
     assert not list(waiting.iterdir())
 
 
+def _bob_in_alices_team(teams):
+    root = teams["root"]
+    db = root / "Participants" / teams["alice_hex"] / _ALICE_TEAM / "Sync" / "core.db"
+    with sqlite3.connect(str(db)) as conn:
+        ids = [row[0].hex() for row in conn.execute("SELECT id FROM teammate")]
+    (bob_id,) = [i for i in ids if i != teams["alice_teammate_id"]]
+    return bob_id
+
+
+def _deliveries_from_bob(teams):
+    return upload_key_delivery.prepare_deliveries(teams["root"], teams["bob_hex"], _ALICE_TEAM)
+
+
 def test_admission_import_alone_does_not_let_the_inviter_read_the_invitee(teams):
     """The admission package fixes the invitee's side but not the inviter's read (#228, task 99).
 
-    Alice invited Bob to ProjectX.
-    After Bob imports the admission package, his Core holds his own membership
-    certificate, so `reconcile_runtime_state` reports his device as trusted and
-    produces a sender-key redistribution artifact for Alice's device.
-    That is the step that returned early before the import.
-
-    Alice's fetch of Bob's chain still fails with `PeerSenderKeyUnavailableError`.
-    The artifact is only returned to the caller here.
-    Delivering it to Alice runs in the Hub's runtime watch, which this probe
-    does not start, so Alice never receives Bob's sender key.
+    After Bob imports it, his Core holds his own membership certificate, so he
+    has a delivery for Alice's device. The Hub's runtime watch leaves it for
+    her, and this probe doesn't run that.
     """
-    root, alice, bob = teams["root"], teams["alice"], teams["bob"]
+    alice, bob = teams["alice"], teams["bob"]
+    assert _deliveries_from_bob(teams) == []
     assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
-
-    db = root / "Participants" / teams["alice_hex"] / _ALICE_TEAM / "Sync" / "core.db"
-    with sqlite3.connect(str(db)) as conn:
-        ids = [row[0].hex() for row in conn.execute("SELECT id FROM teammate")]
-    (bob_id,) = [i for i in ids if i != teams["alice_teammate_id"]]
+    bob_id = _bob_in_alices_team(teams)
 
     anyio.run(bob.push_team, _ALICE_TEAM)
-    report = bob.reconcile_runtime_state(_ALICE_TEAM)
-    assert report["local_device_trusted"] is True
-    assert len(report["redistribution_artifacts"]) == 1
+    assert len(_deliveries_from_bob(teams)) == 1
 
-    with pytest.raises(PeerSenderKeyUnavailableError):
+    with pytest.raises(CorePublicationPendingError) as refused:
         anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
+    assert refused.value.reason == "upload_key_unavailable"
 
 
 @pytest.mark.parametrize("prekey_known", [True, False])
-def test_a_sender_key_prepared_after_publication_still_covers_it(teams, monkeypatch, prekey_known):
-    """Bob publishes Core before his Hub prepares his sender key for Alice, and she can still read it.
-
-    The Hub saves where her distribution must start, even if Bob has yet to
-    learn her prekey. Bob's artifact is handed to Alice's Provisioning directly,
-    the same call the Hub's runtime inbox makes on receipt.
+def test_one_delivery_covers_everything_published_before_it(teams, monkeypatch, prekey_known):
+    """Bob publishes Core, even without knowing Alice's prekey, and replaces his key, before
+    he prepares anything for her. She can still read all of it, though he uploads nothing again.
     """
     root, alice, bob = teams["root"], teams["alice"], teams["bob"]
     assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
-
-    db = root / "Participants" / teams["alice_hex"] / _ALICE_TEAM / "Sync" / "core.db"
-    with sqlite3.connect(str(db)) as conn:
-        ids = [row[0].hex() for row in conn.execute("SELECT id FROM teammate")]
-    (bob_id,) = [i for i in ids if i != teams["alice_teammate_id"]]
-
+    bob_id = _bob_in_alices_team(teams)
     with monkeypatch.context() as patch:
         if not prekey_known:
             patch.setattr(Provisioning, "_load_device_prekey_bundle", lambda *args, **kwargs: None)
         anyio.run(bob.push_team, _ALICE_TEAM)
         if not prekey_known:
-            assert bob.reconcile_runtime_state(_ALICE_TEAM)["redistribution_artifacts"] == []
-    (artifact,) = bob.reconcile_runtime_state(_ALICE_TEAM)["redistribution_artifacts"]
+            assert _deliveries_from_bob(teams) == []
 
-    Provisioning.receive_sender_key_distribution(
-        root, teams["alice_hex"], _ALICE_TEAM, artifact["distribution_payload"],
-        expected_teammate_id=bytes.fromhex(bob_id),
-    )
-    fetched = anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id)
-    assert fetched.observed_head_sha == _team_repo(root, teams["bob_hex"], _ALICE_TEAM).head()
+    team_id, _bob = Provisioning._team_row(root, teams["bob_hex"], _ALICE_TEAM)
+    with sqlite3.connect(Provisioning.device_local_db_path(root, teams["bob_hex"])) as conn:
+        upload_keys.start_new_key(conn, team_id, [])
+    head = _publish_something_new(teams, "bob", _ALICE_TEAM)
 
-
-def test_full_history_goes_out_again_after_the_sender_key_is_replaced(teams):
-    """Bob's key for Alice is replaced before she collects it, as when he removes someone.
-
-    She never gets the key that opens his earlier uploads, so his next one must
-    not depend on them.
-    """
-    root, alice, bob = teams["root"], teams["alice"], teams["bob"]
-    assert bob.import_admission_package(_ALICE_TEAM, teams["alice_package"]) is True
-    db = root / "Participants" / teams["alice_hex"] / _ALICE_TEAM / "Sync" / "core.db"
-    with sqlite3.connect(str(db)) as conn:
-        ids = [row[0].hex() for row in conn.execute("SELECT id FROM teammate")]
-    (bob_id,) = [i for i in ids if i != teams["alice_teammate_id"]]
-    anyio.run(bob.push_team, _ALICE_TEAM)
-
-    Provisioning.rotate_team_sender_key(root, teams["bob_hex"], _ALICE_TEAM)
-    (artifact,) = bob.reconcile_runtime_state(_ALICE_TEAM)["redistribution_artifacts"]
-    repo = bob._signing_team_repo(_ALICE_TEAM)
-    (repo.work_tree / "note.txt").write_text("Something new.\n")
-    repo.stage(["note.txt"])
-    head = repo.commit("Something new")
-    anyio.run(bob.push_team, _ALICE_TEAM)
-
-    Provisioning.receive_sender_key_distribution(
-        root, teams["alice_hex"], _ALICE_TEAM, artifact["distribution_payload"],
-        expected_teammate_id=bytes.fromhex(bob_id),
-    )
+    (delivery,) = _deliveries_from_bob(teams)
+    upload_key_delivery.receive_delivery(
+        root, teams["alice_hex"], _ALICE_TEAM, delivery.payload, expected_teammate_id=bytes.fromhex(bob_id))
     assert anyio.run(alice.fetch_teammate_core, _ALICE_TEAM, bob_id).observed_head_sha == head
 
 
-def _bob_sender_keys_held_by_alice(teams):
-    _private, bob_device_public = Provisioning.get_current_team_device_key(
-        teams["root"], teams["bob_hex"], _ALICE_TEAM
-    )
-    bob_device_key_id = Provisioning.key_id_from_public(bob_device_public)
-    db = Provisioning.device_local_db_path(teams["root"], teams["alice_hex"])
-    with sqlite3.connect(str(db)) as conn:
-        return conn.execute(
-            "SELECT chain_id FROM peer_sender_key WHERE sender_device_key_id = ?",
-            (bob_device_key_id,),
-        ).fetchall()
+def _alice_holds_bobs_key(teams):
+    key = upload_key_delivery.current_key(teams["root"], teams["bob_hex"], _ALICE_TEAM)
+    return upload_key_delivery.holds_key(teams["root"], teams["alice_hex"], _ALICE_TEAM, key.label)
 
 
-def test_the_hub_watcher_delivers_the_invitees_sender_key_to_the_inviter(teams):
-    """The Hub's runtime watch carries Bob's sender key to Alice (#235).
+def test_the_hub_watcher_delivers_the_invitees_key_to_the_inviter(teams):
+    """The Hub's runtime watch carries Bob's key to Alice (#235).
 
-    The test above handed Bob's redistribution artifact to Alice's Provisioning by
-    hand. Here nobody touches the artifact: Bob's Hub session reconciles and
+    The test above handed Bob's delivery to Alice by hand. Here nobody touches it: Bob's Hub session reconciles and
     uploads it to Bob's storage, and Alice's session finds it when Bob's peer
     signal changes.
     The test calls the watcher pass directly instead of running the Hub's
@@ -527,10 +487,10 @@ def test_the_hub_watcher_delivers_the_invitees_sender_key_to_the_inviter(teams):
     # Alice's session is already watching, and has seen Bob's current signal.
     watch("Alice")
     anyio.run(_watcher_pass, hub_app)
-    assert _bob_sender_keys_held_by_alice(teams) == []
+    assert not _alice_holds_bobs_key(teams)
 
-    # Bob's session reconciles and uploads the artifact, which bumps his signal.
+    # Bob's session reconciles and uploads the delivery, which bumps his signal.
     # The same pass then checks Alice's peers, sees the change, and reads it.
     watch("Bob")
     anyio.run(_watcher_pass, hub_app)
-    assert len(_bob_sender_keys_held_by_alice(teams)) == 1
+    assert _alice_holds_bobs_key(teams)

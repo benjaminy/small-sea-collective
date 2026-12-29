@@ -53,12 +53,12 @@ from small_sea_hub.cloud_errors import (
 )
 from small_sea_hub.crypto import (ExpectedPublisherUnavailableExn,
                                   OwnershipProjectionAbsentExn,
-                                  commit_encrypted_upload,
-                                  decrypt_group_payload,
                                   decrypt_epoch_payload,
                                   encrypt_epoch_payload,
-                                  prepare_encrypted_upload,
+                                  open_upload,
                                   publication_context)
+from cuttlefish import uploads
+from small_sea_note_to_self import upload_keys
 from small_sea_note_to_self.bootstrap_status import (
     IdentityBootstrapBlockedError,
     assert_identity_bootstrap_trusted,
@@ -68,9 +68,10 @@ from small_sea_note_to_self.bootstrap_status import (
 from small_sea_note_to_self.berth_source import saved_route_for_candidate
 from small_sea_note_to_self.db import attached_note_to_self_connection, device_local_db_path
 from small_sea_manager.provisioning import (
-    ensure_signing_is_set_up, last_stored_core_file, list_teammates, needed_by_own_devices,
-    save_distribution_starts,
+    ensure_signing_is_set_up, get_current_team_device_key, get_uploader_owners,
+    last_stored_core_file, list_teammates, needed_by_own_devices,
 )
+from small_sea_manager.upload_key_delivery import current_key
 from cod_sync.work_context import (
     FRAMEWORK_PURPOSES, WorkContextError, context_from_commit_bytes, purpose_app,
 )
@@ -358,6 +359,7 @@ class SmallSeaBackend:
         #: The last answer keep_open worked out for each session's berth, and the
         #: state of the files it came from.
         self._keep_open: dict[tuple, tuple] = {}
+        self._owners_of_keys: dict[tuple, tuple] = {}
         #: The last index this Hub read for each indexed berth it writes,
         #: keyed by allocation, account and location, so a replaced
         #: allocation never sees the old one's entries.
@@ -1837,9 +1839,7 @@ class SmallSeaBackend:
     def accept_peer_download(self, session_hex, teammate_id_hex, path, data):
         """Return the plaintext of an object fetched from a peer's cloud location.
 
-        Fetch the object with _download_peer_file first. Decrypting saves the
-        receiver's sender-key state, so callers must not run two of these at
-        once: a read on the same chain could save an older state last.
+        Fetch the object with _download_peer_file first.
         """
         ss_session = self._lookup_session(session_hex)
         if ss_session.mode != "encrypted":
@@ -1855,7 +1855,7 @@ class SmallSeaBackend:
         """A value that changes whenever what this device knows of the session's team may have.
 
         Covers the team database, which holds members, devices and permission to
-        sign, and which sender keys this device has. Null for NoteToSelf.
+        sign, and which upload keys this device has. Null for NoteToSelf.
         """
         if ss_session.team_name == "NoteToSelf":
             return None
@@ -1863,18 +1863,14 @@ class SmallSeaBackend:
         with contextlib.closing(sqlite3.connect(
             device_local_db_path(self.root_dir, ss_session.participant_id.hex())
         )) as conn:
-            keys = conn.execute(
-                "SELECT hex(chain_id) FROM team_sender_key WHERE team_id = ? "
-                "UNION SELECT hex(chain_id) FROM peer_sender_key WHERE team_id = ? ORDER BY 1",
-                (ss_session.team_id, ss_session.team_id),
-            ).fetchall()
+            keys = [label.hex() for label in upload_keys.labels(conn, ss_session.team_id)]
         return [database.st_mtime_ns, database.st_size, keys]
 
     def keep_open(self, ss_session):
         """What must keep running here before the participant's other devices can use this app's uploads.
 
         A list of "manager" and "hub". Empty for NoteToSelf and for a session
-        that doesn't encrypt with a team sender key.
+        that doesn't encrypt for a team.
         """
         if ss_session.team_name == "NoteToSelf" or ss_session.mode != "encrypted":
             return []
@@ -1970,7 +1966,6 @@ class SmallSeaBackend:
         cloud = self._resolve_berth_cloud_or_raise(ss_session)
         self._require_own_storage_announcement(ss_session, cloud)
         adapter = self._make_materialized_storage_adapter(ss_session, cloud)
-        next_sender_key = None
         if ss_session.mode == "encrypted" and ss_session.team_name == "NoteToSelf":
             data = encrypt_epoch_payload(
                 self._device_local_db_path(ss_session),
@@ -1978,20 +1973,18 @@ class SmallSeaBackend:
                 publication_context(ss_session.team_id, ss_session.berth_id, path),
             )
         elif ss_session.mode == "encrypted":
-            # Any app can publish before Core or the first watcher pass.
-            save_distribution_starts(self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
-            next_sender_key, data = prepare_encrypted_upload(
-                ss_session,
-                data,
-                publication_context(ss_session.team_id, ss_session.berth_id, path),
+            team = (self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
+            # This makes a new key first if we have heard that someone is out.
+            key = current_key(*team)
+            signing_private_key, _public_key = get_current_team_device_key(*team)
+            data = uploads.seal(
+                key.secret, signing_private_key, team_id=ss_session.team_id,
+                context=publication_context(ss_session.team_id, ss_session.berth_id, path),
+                plaintext=data,
             )
         if expected_etag is not None:
-            result = adapter.upload_if_match(path, data, expected_etag)
-        else:
-            result = adapter.upload_overwrite(path, data)
-        if result[0] and next_sender_key is not None:
-            commit_encrypted_upload(ss_session, next_sender_key)
-        return result
+            return adapter.upload_if_match(path, data, expected_etag)
+        return adapter.upload_overwrite(path, data)
 
     def download_from_cloud(self, session_hex, path):
         ss_session = self._lookup_session(session_hex)
@@ -2555,15 +2548,38 @@ class SmallSeaBackend:
                     ss_session.team_id, ss_session.berth_id, path
                 ),
             )
-        return decrypt_group_payload(
-            ss_session,
-            data,
-            expected_context=publication_context(
-                ss_session.team_id, ss_session.berth_id, path
-            ),
-            expected_publisher=expected_publisher,
-            device_ownership=self._device_ownership_by_key_id(ss_session),
+        team = (self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
+        with contextlib.closing(sqlite3.connect(self._device_local_db_path(ss_session))) as conn:
+            return open_upload(
+                data,
+                team_id=ss_session.team_id,
+                expected_context=publication_context(
+                    ss_session.team_id, ss_session.berth_id, path
+                ),
+                expected_publisher=expected_publisher,
+                owners_of=lambda key: self._uploader_owners(team, key),
+                find_secret=lambda label: upload_keys.find_secret(conn, ss_session.team_id, label),
+            )
+
+    def _uploader_owners(self, team, public_key) -> set[bytes]:
+        """Whose computer signs with this key. Remembered until this team's records change here.
+
+        Working it out takes longer the bigger the team, and a fetch reads many uploads.
+        """
+        _root, participant_hex, team_name = team
+        files = (
+            pathlib.Path(self.root_dir) / "Participants" / participant_hex / team_name / "Sync" / "core.db",
+            pathlib.Path(device_local_db_path(self.root_dir, participant_hex)),
         )
+        # Read before the answer, so a change during it makes the next read look again.
+        state = [(stat.st_mtime_ns, stat.st_size) for stat in (path.stat() for path in files)]
+        remembered = self._owners_of_keys.get(team[1:])
+        if remembered is None or remembered[0] != state:
+            remembered = self._owners_of_keys[team[1:]] = (state, {})
+        owners = remembered[1]
+        if public_key not in owners:
+            owners[public_key] = get_uploader_owners(*team, public_key)
+        return owners[public_key]
 
     def _device_local_db_path(self, ss_session: SmallSeaSession):
         return device_local_db_path(self.root_dir, ss_session.participant_id.hex())
@@ -2575,31 +2591,6 @@ class SmallSeaBackend:
                 f"No local teammate identity for team {ss_session.team_name!r}"
             )
         return teammate_id
-
-    def _device_ownership_by_key_id(
-        self, ss_session: SmallSeaSession
-    ) -> dict[bytes, set[bytes]] | None:
-        """Core's accepted device-to-teammate projection, or None if absent.
-
-        `None` and `{}` say different things and are kept apart: a session kind
-        that carries no `team_device` projection is not a team whose sync is
-        merely behind, and neither one authorizes accepting a publication.
-        Sets of teammates, so a competing association stays visible instead of
-        being resolved by dictionary construction.
-        """
-        conn = sqlite3.connect(self._team_db_path_for_session(ss_session))
-        try:
-            if not self._table_exists(conn, "team_device"):
-                return None
-            rows = conn.execute(
-                "SELECT device_key_id, teammate_id FROM team_device"
-            ).fetchall()
-        finally:
-            conn.close()
-        ownership: dict[bytes, set[bytes]] = {}
-        for device_key_id, teammate_id in rows:
-            ownership.setdefault(device_key_id, set()).add(teammate_id)
-        return ownership
 
     def _device_public_keys_by_key_id(self, conn) -> dict[bytes, bytes]:
         if not self._table_exists(conn, "team_device"):

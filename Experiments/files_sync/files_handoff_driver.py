@@ -60,7 +60,7 @@ TEAM = capstone.TEAM
 B_STEPS = ["upload", "watcher", "core"]
 B_STEP_TEXT = {
     "upload": "B uploads the folder and registry (push_via_hub)",
-    "watcher": "B's Hub runs a watcher pass, uploading the sender key distribution for A",
+    "watcher": "B's Hub runs a watcher pass, leaving its upload keys for A",
     "core": "B's Manager pushes the Core history holding B's signing delegation (push_team)",
 }
 
@@ -105,8 +105,8 @@ class Demo:
         driver_says(f"MinIO contacts {label}: {summary}")
         return counts
 
-    def a_holds_b_sender_key(self):
-        """Driver instrumentation: has A's Hub stored a sender key from B's device?
+    def a_holds_b_upload_key(self):
+        """Driver instrumentation: has A's Hub taken in the upload keys from B's device?
 
         Files cannot ask this; the driver reads A's Hub database directly.
         """
@@ -116,7 +116,7 @@ class Demo:
         db = device_local_db_path(env.a.root, env.alice_hex)
         with contextlib.closing(sqlite3.connect(db)) as conn:
             return bool(conn.execute(
-                "SELECT 1 FROM peer_sender_key WHERE sender_device_key_id = ?", (b_key_id,)
+                "SELECT 1 FROM upload_key_receipt WHERE sender_device_key_id = ?", (b_key_id,)
             ).fetchall())
 
     # -- B ----------------------------------------------------------------
@@ -188,7 +188,7 @@ class Demo:
         if refresh:
             driver_says("A's Hub runs a watcher pass")
             a.watcher_pass()
-            driver_says(f"A's Hub holds a sender key from B: {self.a_holds_b_sender_key()}")
+            driver_says(f"A's Hub holds the upload keys from B: {self.a_holds_b_upload_key()}")
             driver_says("A's Manager fetches and integrates B's Core")
             try:
                 (participant,) = env.manager_a.list_teammates(TEAM)
@@ -505,7 +505,7 @@ class Session:
             if {row["result"] for row in exc.refusals} == {"missing_authority"}:
                 return "This phone can’t yet confirm that the device that made the change was allowed to."
             return "This phone couldn’t verify who made the change."
-        if "Missing sender key" in str(exc):
+        if "Missing upload key" in str(exc):
             return "This phone doesn’t have the key to open it."
         return f"The fetch failed: {exc}"
 

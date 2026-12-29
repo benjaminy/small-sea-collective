@@ -1,7 +1,5 @@
 """Send and receive the lasting keys that open a team's uploads.
 
-Nothing uses this yet. It will replace sender-key redistribution in provisioning.py.
-
 Each delivery is sealed to one computer, and carries every key that the sender
 may pass on: its own, and those of the same person's other computers. So a
 later delivery can safely replace one that hasn't been collected. The sender
@@ -23,6 +21,7 @@ from small_sea_note_to_self import upload_keys
 from small_sea_note_to_self.upload_keys import OwnKey
 
 from small_sea_manager import provisioning as p
+from small_sea_manager.berth_authority import MissingAuthorityAnchor
 
 DELIVERY_PURPOSE = "small-sea/upload-key-delivery/1"
 
@@ -72,7 +71,7 @@ def current_key(root_dir, participant_hex, team_name) -> OwnKey:
     team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
     _computers, removals = _view(root_dir, participant_hex, team_name, team_id)
     if removals is None:
-        raise ValueError("This computer has not adopted an anchor for the team")
+        raise MissingAuthorityAnchor("This computer has not adopted an anchor for the team")
     return _current_key(root_dir, participant_hex, team_id, removals)
 
 
@@ -100,26 +99,30 @@ def prepare_deliveries(root_dir, participant_hex, team_name) -> list[Delivery]:
     if public_key not in computers.get(self_in_team, ()):
         return []
     _current_key(root_dir, participant_hex, team_id, removals)
-    with closing(_local_db(root_dir, participant_hex)) as conn:
+    with closing(_local_db(root_dir, participant_hex)) as conn, conn:
+        p._prune_retired_redistribution_signed_prekeys(conn, team_id)
         keys = upload_keys.keys_to_pass_on(conn, team_id, removals)
-        sent = {row[0]: row[1:] for row in conn.execute(
-            "SELECT target_device_key_id, contents_id, signed_prekey_id FROM upload_key_delivery "
-            "WHERE team_id = ?", (team_id,))}
+        sent = _sent(conn, team_id)
     contents_id = _contents_id(key.label for key in keys)
 
     deliveries = []
     engine = p._sqlite_engine(p._team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
-            # They let a computer that hasn't heard of ours check that it belongs to us.
-            events = [row[0].hex() for row in conn.exec_driver_sql(
-                "SELECT encoded FROM constitution_event ORDER BY event_id")]
+            events = None
             for target_key in sorted({k for keys_ in computers.values() for k in keys_} - {public_key}):
                 target = p.key_id_from_public(target_key)
-                bundle = p._load_device_prekey_bundle(
-                    conn, target, team_id=team_id, trusted_public_key=target_key)
+                try:
+                    bundle = p._load_device_prekey_bundle(
+                        conn, target, team_id=team_id, trusted_public_key=target_key)
+                except ValueError:
+                    continue  # its published prekey doesn't verify, so wait for another
                 if bundle is None or sent.get(target) == (contents_id, bundle.signed_prekey.prekey_id):
                     continue
+                if events is None:
+                    # They let a computer that hasn't heard of ours check that it belongs to us.
+                    events = [row[0].hex() for row in conn.exec_driver_sql(
+                        "SELECT encoded FROM constitution_event ORDER BY event_id")]
                 contents = {
                     "keys": [{"secret": key.secret.hex(),
                               "removals_known": sorted(r.hex() for r in key.removals_known)}
@@ -138,15 +141,73 @@ def prepare_deliveries(root_dir, participant_hex, team_name) -> list[Delivery]:
     return deliveries
 
 
+def _sent(conn, team_id) -> dict[bytes, tuple[bytes, bytes]]:
+    return {row[0]: row[1:] for row in conn.execute(
+        "SELECT target_device_key_id, contents_id, signed_prekey_id FROM upload_key_delivery "
+        "WHERE team_id = ?", (team_id,))}
+
+
+def all_delivered(root_dir, participant_hex, team_name, device_public_keys) -> bool:
+    """Has each of these computers been left everything we may pass on now?"""
+    team_id, self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    _computers, removals = _view(root_dir, participant_hex, team_name, team_id)
+    if removals is None:
+        return False
+    with closing(_local_db(root_dir, participant_hex)) as conn:
+        if upload_keys.needs_new_key(conn, team_id, removals):
+            return False
+        contents_id = _contents_id(
+            key.label for key in upload_keys.keys_to_pass_on(conn, team_id, removals))
+        sent = _sent(conn, team_id)
+    prekeys = p._current_signed_prekey_ids(
+        root_dir, participant_hex, team_name, team_id, {self_in_team: device_public_keys})
+    targets = map(p.key_id_from_public, device_public_keys)
+    return all(t in prekeys and sent.get(t) == (contents_id, prekeys[t]) for t in targets)
+
+
+def keys_for_new_computer(root_dir, participant_hex, team_name) -> list[dict]:
+    """Everything this computer holds, for another of the same person's that it is linking."""
+    team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    current_key(root_dir, participant_hex, team_name)  # so there is one to give
+    with closing(_local_db(root_dir, participant_hex)) as conn:
+        return upload_keys.export_all(conn, team_id)
+
+
+def mark_given_at_linking(root_dir, participant_hex, team_name, device_public_key) -> None:
+    """Remember that linking gave a computer our keys, so nothing more is due to it yet."""
+    team_id, self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    target = p.key_id_from_public(device_public_key)
+    prekey = p._current_signed_prekey_ids(
+        root_dir, participant_hex, team_name, team_id, {self_in_team: [device_public_key]}).get(target)
+    if prekey is None:
+        return
+    _computers, removals = _view(root_dir, participant_hex, team_name, team_id)
+    with closing(_local_db(root_dir, participant_hex)) as conn, conn:
+        contents_id = _contents_id(
+            key.label for key in upload_keys.keys_to_pass_on(conn, team_id, removals))
+        _save_sent(conn, team_id, target, contents_id, prekey)
+
+
+def holds_key(root_dir, participant_hex, team_name, label: bytes) -> bool:
+    team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    with closing(_local_db(root_dir, participant_hex)) as conn:
+        return upload_keys.find_secret(conn, team_id, label) is not None
+
+
 def mark_delivered(root_dir, participant_hex, team_name, delivery: Delivery) -> None:
     """Remember that a delivery reached storage. It may not have been collected."""
     team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
     with closing(_local_db(root_dir, participant_hex)) as conn, conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO upload_key_delivery "
-            "(team_id, target_device_key_id, contents_id, signed_prekey_id) VALUES (?, ?, ?, ?)",
-            (team_id, delivery.target_device_key_id, delivery.contents_id, delivery.signed_prekey_id),
-        )
+        _save_sent(conn, team_id, delivery.target_device_key_id,
+                   delivery.contents_id, delivery.signed_prekey_id)
+
+
+def _save_sent(conn, team_id, target, contents_id, signed_prekey_id):
+    conn.execute(
+        "INSERT OR REPLACE INTO upload_key_delivery "
+        "(team_id, target_device_key_id, contents_id, signed_prekey_id) VALUES (?, ?, ?, ?)",
+        (team_id, target, contents_id, signed_prekey_id),
+    )
 
 
 def _seal(private_key, public_key, team_id, target, bundle, contents_id, contents) -> bytes:

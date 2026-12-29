@@ -54,7 +54,7 @@ That field may be exposed in a future API or wrapped by an app-home helper, but 
 Each has a `status` of `active`, `removed` or `disputed`, which the Manager decides.
 
 `GET /session/readers_marker` returns an opaque `readers_marker` that changes whenever someone may be unable to open what this device has already uploaded.
-It changes when a teammate or device joins or leaves, and when this device's sender key is replaced.
+It changes when a teammate or device joins or leaves, and when this device removes someone.
 An app reads the marker before it uploads, and keeps it once a complete upload succeeds.
 When the marker changes, the app decides which histories to send again and when.
 The marker cannot tell whether a particular device collected a key or read an update.
@@ -492,7 +492,7 @@ The Hub only publishes to Gotify; nothing reads Gotify messages yet.
 After an upload with `notify`, the Hub publishes `{"event": "push", "count": N}` to the berth's ntfy topic.
 The message says only that something changed; the count in `signals.yaml` is what teammates' Hubs act on.
 
-Each Hub listens to the topic of every berth its sessions use, and to their teams' Core topics, where teammates deliver sender keys.
+Each Hub listens to the topic of every berth its sessions use, and to their teams' Core topics, where teammates deliver upload keys.
 It runs a watcher pass:
 
 - on each push message; it ignores any other text on the topic.
@@ -546,7 +546,8 @@ Not yet implemented. The Hub will negotiate VPN connections between devices.
 
 ## Encryption Layer
 
-Encrypted-mode sessions publish and read objects through Cuttlefish Sender Keys.
+Encrypted-mode sessions publish and read objects through [Cuttlefish uploads](../cuttlefish/cuttlefish/uploads.py).
+Each device has one lasting key for everything it uploads to a team, and signs with its identity key.
 The Hub encrypts on upload and decrypts on download, transparent to apps.
 Passthrough-mode sessions move raw bytes and receive none of the guarantees below.
 See the top-level spec for wider context.
@@ -574,33 +575,42 @@ It is logical, not physical: the provider descriptor is deliberately absent, so 
 Two different strings are two different objects even where a provider treats them as aliases.
 A reader must present the same string.
 
-The context, the full sender header (device key id, chain id, iteration), the IV and the ciphertext are bound together by the sender signature under a domain-separated transcript, and the context and header are also the AEAD associated data.
-Signature and header verification precede all iteration-driven key derivation, including the Hub's retained-key calculation, so an attacker-chosen iteration cannot drive work before authentication.
+The signature covers the team, the context, the device's public key, the key's label, the nonce and the ciphertext, under a purpose of its own.
+The encryption covers the first four as well.
 
-A stored object is three parts separated by newlines: the format name `small-sea/group-publication/2`, one line of JSON with the header, context, IV and signature, and then the ciphertext as raw bytes.
+A stored object is three parts separated by newlines: the format name `small-sea/upload/1`, one line of JSON with the team, context, writer, key label, nonce and signature, and then the ciphertext as raw bytes.
 Any other format is refused; there is no fallback to an older envelope.
-Version 1 held the ciphertext as hexadecimal text inside the JSON, which doubled the size of every upload.
+Each field has one accepted spelling, so any changed byte is refused.
 [Cuttlefish](../cuttlefish/cuttlefish/envelope.py) defines the layout for both the Hub and the Manager.
 
-### Handing out this device's sender key
+### Choosing the key for an upload
 
-On each watcher round, the Hub sends this device's sender key to every trusted device that lacks it, if Core or the sender key has changed since the last round, or an upload failed.
-It watches the key as well as Core because the Manager records a removal in Core before it replaces the key, and a round can fall between the two.
+Before each team upload, the Hub compares the removals that Core records now with those that the device's key lists.
+If they differ, it makes a new key first.
+This works even if the upload comes before the next watcher round.
+Without an adopted anchor the Hub can't tell who has been removed, so it refuses the upload with 409 `authority_anchor_absent`.
 
-### Publishing before sender keys reach teammates
+A key that the device already holds is never deleted, including the keys of someone since removed.
 
-Before encrypting a team object, the Hub records the earliest sender-chain position to cover for each current recipient device that the Manager recognizes.
-This applies even when an app publishes before Core or the first watcher pass.
-It lets a later distribution include retained message keys from that position.
-The upload can proceed before recipients collect their distributions.
-A recipient still needs a distribution to read the upload, and a device that joins later may need another copy of the history.
+### Leaving keys for other devices
+
+On each watcher round, the Hub leaves this device's list of keys for every accepted device that hasn't been sent that list, at `runtime/upload-keys/<target>/<sender>.json` in the team's Core storage.
+The list holds this device's own keys and those it holds from the same person's other devices, because one of those may be gone when a newcomer arrives.
+It never holds a teammate's key.
+The Hub looks again when Core changes, when this device receives a key, or when a delivery failed.
+
+The upload doesn't wait for recipients to collect their deliveries.
+Once they do, they can read everything that those keys have ever encrypted, including work from before they joined.
 
 ### Expected publisher
 
 Object coordinates and device ownership are separate facts.
-The context carries no publisher identity; the header authenticates the signing device, and the Hub resolves that device's owner in the accepted team Core `team_device` projection.
+The context carries no publisher identity; the signature identifies the device, and the Hub finds whose it is by tracing its key through the signed records in Core to the team's first member.
+A row in Core's `team_device` table is not enough.
+Tracing includes people since removed, because it says whose an upload is, and not whether their work is still accepted.
+The Hub remembers the answer until the team's records change.
 Sibling devices work without special handling because they resolve to the same teammate.
-A publisher label inside a payload never overrides that projection, and a key that happens to decrypt never chooses the expected publisher.
+A label inside a payload never overrides that answer, and a key that happens to decrypt never chooses the expected publisher.
 
 | Read | Expected publisher |
 |---|---|
@@ -608,12 +618,8 @@ A publisher label inside a payload never overrides that projection, and a key th
 | Peer cloud read | The teammate the request named |
 | Retained-candidate inspection | The local teammate, using the logical path |
 
-Plaintext is returned and receiver sender-key state is committed only after the signature, header, context and ownership checks all succeed.
-A refused read leaves persisted receiver records and in-memory skipped-key maps unchanged.
-The Hub selects receiver state by team, sending device, and the chain ID named in the message.
-Rotation preserves earlier chains, including their chain keys and retained message keys, so old objects remain readable even if first fetched after rotation.
-Saving a successful read updates only that chain.
-Loading, advancing and saving that state is not one transaction, so the Hub decrypts one object at a time on its event loop; only the provider fetch runs in a worker thread.
+Plaintext is returned only after the signature, context and ownership checks all succeed.
+Reading changes no stored keys.
 Keeping decryption keys does not decide which publications belong to accepted history.
 
 ### Read outcomes
@@ -622,27 +628,25 @@ Missing evidence and refused publications stay distinguishable, and neither may 
 
 | Outcome | HTTP | `error` |
 |---|---|---|
-| No sender key for the named device and chain yet | 409 | `sender_key_unavailable`, with `sender_device_key_id` and `sender_chain_id` from the unauthenticated sender header |
-| The expected publisher signed the bytes before the point where this device's sender key starts | 409 | `published_before_sender_key` |
-| No ownership projection for this session at all | 409 | `ownership_projection_absent` |
-| Projection present, no accepted row for the device | 409 | `device_ownership_unavailable` |
+| No key with the label that the upload names | 409 | `upload_key_unavailable` |
+| Nothing in Core shows whose device signed it | 409 | `device_ownership_unavailable` |
 | Device associated with more than one teammate | 409 | `device_ownership_ambiguous` |
 | The read cannot name an expected publisher | 409 | `expected_publisher_unknown` |
 | Bytes refused: bad signature, header, context, ciphertext or envelope | 502 | `publication_not_authentic` (with `reason`) |
 | Provider-confirmed absence | 404 | — |
 
-An iteration outside the unsigned 64-bit header range is rejected with reason `invalid_iteration`.
-Cod Sync's Hub stores preserve prerequisite codes in `PublicationPendingError.reason`; Manager's peer Core fetch preserves them in `CorePublicationPendingError.reason` and keeps its distinct missing-sender-key error.
+For a team upload, the 409 outcomes also carry `writer_device_key_id` and `key_label`: the device that signed it and the key that opens it.
+They are hints for finding what is missing.
+Cod Sync's Hub stores preserve prerequisite codes in `PublicationPendingError.reason`; Manager's peer Core fetch preserves them in `CorePublicationPendingError.reason`.
 
 The 409 outcomes are prerequisites, not verdicts.
-Waiting alone does not resolve `published_before_sender_key`: the reader needs the older key, or a copy of the contents from a teammate who could read them.
 When a fetch stops on any of these outcomes, the error's `missing_commit` names the commit to look for, if a link that the reader could open names it.
 It is the publisher’s claim, so a reader still verifies whatever copy it finds.
 If the latest link opens but its bundle does not, `unreadable_latest_head` names the advertised head even when the reader already has that commit.
 A verified keeper copy lets the reader open the history under the keeper’s ref.
 Cod Sync still requires a readable and verified publication to advance the publisher’s ref.
 Ownership outcomes are reported only for bytes whose signature, header, and context already verify; altered bytes are refused with 502 even when ownership evidence is also missing.
-A missing sender key is reported before any check, since nothing can be verified without it.
+Ownership is checked before the key is looked for, so an upload from a stranger never prompts a search for a key.
 A new invitee's own read waits this way until its accepted ownership row reaches its Core snapshot; reads from an already recognized teammate continue meanwhile.
 Retrying is the caller's business — the Hub runs no polling, resolution, or recovery on its behalf.
 An empty ownership mapping never authorizes accepting a publication.
@@ -657,14 +661,14 @@ Do not describe transport success on any of them as authenticated publication.
 | Any passthrough-mode own/peer/inspection read | Returns the bytes the provider holds, including any legacy plaintext NoteToSelf objects | The accepting app |
 | `GET /cloud_proxy` | Raw read for invitation acceptance; the NoteToSelf session grants transport permission, not the remote team's publication identity | The Manager, which unlocks the one object with the invitation's key, compares its SHA-256, and then checks that the inviter signed both. What the invitee can't check is whether the invitation itself came from the right person — bootstrap trust is #262 |
 | `GET /bootstrap/cloud_file` with a descriptor-bound token | Raw bytes from the bound location | The bootstrap consumer. Downloaded Core cannot establish its own trust anchor (#262) |
-| Runtime artifact own/peer reads | Deliberately outside group encryption: wrapping first sender-key delivery in group encryption would be circular | `receive_sender_key_distribution`, which has its own signature check and requires the sender to be a device of the expected teammate under the adopted anchor |
+| Runtime artifact own/peer reads | Deliberately outside group encryption: a delivery of the first key cannot be locked with that key, so each is sealed to one device | `receive_delivery`, in the Manager's `upload_key_delivery.py`, which has its own signature check and requires the sender to be a device of the expected teammate under the adopted anchor |
 | Notification signals | Hints, not authenticated object bodies | — |
 
 A bootstrap token bound to a pending identity join is not raw transport: the Hub decrypts through it as described under [NoteToSelf](#notetoself).
 
 ### NoteToSelf
 
-NoteToSelf has no `team_device` projection and no group sender key, so it does not use the Sender Keys described above (#270).
+NoteToSelf has no `team_device` projection and no upload keys, so it does not use the encryption described above (#270).
 Instead, all of a participant's devices share one NoteToSelf key, which does not ratchet.
 The key lives in each device's device-local database; a new device receives it in the signed welcome bundle when it joins.
 
@@ -967,13 +971,13 @@ Errors: `400` for a malformed ID or object; `502` if storage refused it.
 
 ---
 
-**`GET /manager/peer_sender_key_distribution?teammate_id=<hex>&sender_device_key_id=<hex>`** —
+**`GET /manager/upload_key_delivery?teammate_id=<hex>&sender_device_key_id=<hex>`** —
 Manager sessions only.
-Return `{ "distribution_payload": "..." }`, the sender-key distribution that the named device of the teammate left for this session's own device, read from the teammate's Core storage.
-The Hub builds the artifact path itself; it does not judge the distribution.
-The Manager uses this after a `sender_key_unavailable` read, to receive a distribution that may introduce a device it does not yet trust.
+Return `{ "delivery": "<base64>" }`, the upload keys that the named device of the teammate left for this session's own device, read from the teammate's Core storage.
+The Hub builds the path itself; it does not judge the delivery.
+The Manager uses this after a read fails for lack of a key or an owner, to receive a delivery that may introduce a device it does not yet trust.
 
-Errors: `404` if no distribution is stored; `409` `peer_storage_unknown` if the teammate has no known Core route.
+Errors: `404` if no delivery is stored; `409` `peer_storage_unknown` if the teammate has no known Core route.
 
 ---
 
@@ -1011,11 +1015,11 @@ The state covers:
 
 - `peers`: how often each teammate has pushed to this berth.
 - `own_count`: how often this participant has pushed to it, from any of their devices, including this one.
-- What this device knows of the team: its team database and which sender keys it has.
+- What this device knows of the team: its team database and which upload keys it has.
   The reply doesn't say what changed there.
   An app that was refused for lack of a permission or a key tries again.
 - `keep_open`: what must keep running on this computer before the participant's other devices can use what this app uploads.
-  It lists `"manager"` while another device of theirs can't get this device's permission to sign for the app, and `"hub"` while one has yet to be sent this device's sender key.
+  It lists `"manager"` while another device of theirs can't get this device's permission to sign for the app, and `"hub"` while one has yet to be sent the keys that open this device's uploads.
   A device that this one linked got both as they stood then.
   Empty means that the other devices can finish without this one, not that they have.
   It names both if the Hub can't tell, and is always empty for someone with one device.

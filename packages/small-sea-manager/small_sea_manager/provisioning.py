@@ -136,6 +136,7 @@ from small_sea_note_to_self.epoch_keys import (
     load_current_epoch_key,
     save_epoch_key,
 )
+from small_sea_note_to_self import upload_keys
 from small_sea_note_to_self.ids import uuid7
 from small_sea_note_to_self.sender_keys import (
     deserialize_distribution_message,
@@ -2883,7 +2884,7 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
 
 # This versions the signed response JSON contract. The ratchet envelope has its
 # own version, while any HKDF info label only separates derived key uses.
-LINKED_TEAM_BOOTSTRAP_PAYLOAD_VERSION = 5
+LINKED_TEAM_BOOTSTRAP_PAYLOAD_VERSION = 6
 
 
 def _team_core_berth_id_from_db(team_db_path) -> bytes | None:
@@ -3028,6 +3029,8 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         )
         core_bundle_b64 = base64.b64encode(bundle_path.read_bytes()).decode("ascii")
 
+    from small_sea_manager import upload_key_delivery
+
     prekey_bundle = _deserialize_prekey_bundle(request["x3dh_prekey_bundle"])
     sender_identity = generate_identity_key_pair()
     x3dh_result = x3dh_send(sender_identity, prekey_bundle)
@@ -3051,6 +3054,7 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
             "peer_sender_records": [
                 serialize_sender_key_record(record) for record in peer_sender_records
             ],
+            "upload_keys": upload_key_delivery.keys_for_new_computer(root_dir, participant_hex, team_name),
             "core_bundle": core_bundle_b64,
             "spine_bundle": spine_bundle.hex(),
         }
@@ -3102,6 +3106,8 @@ def create_linked_device_bootstrap(root_dir, participant_hex, team_name, join_re
         core_head=core_head,
         sender_chain_id=sender_distribution.sender_chain_id,
     )
+    upload_key_delivery.mark_given_at_linking(
+        root_dir, participant_hex, team_name, proposed_team_device_public_key)
     return {
         "bootstrap_id_hex": bootstrap_id.hex(),
         "bootstrap_bundle": bootstrap_bundle,
@@ -3252,6 +3258,7 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
         deserialize_sender_key_record(record_data)
         for record_data in decrypted_payload["peer_sender_records"]
     ]
+    own_upload_keys, teammate_upload_keys = upload_keys.parse_all(decrypted_payload["upload_keys"])
 
     held = spine_bootstrap.check_bundle(
         bytes.fromhex(decrypted_payload["spine_bundle"]), origin, teammate_id.hex(),
@@ -3307,6 +3314,9 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
             except OSError:
                 pass
         raise
+    with closing(sqlite3.connect(device_local_db_path(root_dir, participant_hex))) as conn, conn:
+        upload_keys.save_own_keys(conn, team_id, own_upload_keys)
+        upload_keys.save_teammate_secrets(conn, team_id, teammate_upload_keys)
     for peer_record in peer_records:
         install_peer_sender_key(
             device_local_db_path(root_dir, participant_hex),
@@ -4695,22 +4705,21 @@ def _signing_permission_is_in(root_dir, participant_hex, team_name, berth_id: by
     return any(_core_commit_delegates(git_dir, head, berth_id, public_key) for head in core_heads)
 
 
-def _brought_by_link(root_dir, participant_hex, team_id: bytes, device_public_key: bytes) -> tuple[set, set]:
-    """The versions of our Core and the sender chains that we gave a device when we linked it."""
+def _core_given_by_link(root_dir, participant_hex, team_id: bytes, device_public_key: bytes) -> set[str]:
+    """The versions of our Core that we gave a device when we linked it."""
     with closing(sqlite3.connect(device_local_db_path(root_dir, participant_hex))) as conn:
-        rows = conn.execute(
-            "SELECT core_head, sender_chain_id FROM pending_linked_team_bootstrap "
+        return {row[0] for row in conn.execute(
+            "SELECT core_head FROM pending_linked_team_bootstrap "
             "WHERE team_id = ? AND peer_team_device_public_key = ? AND core_head IS NOT NULL",
             (team_id, device_public_key),
-        ).fetchall()
-    return {head for head, _chain in rows}, {chain for _head, chain in rows}
+        )}
 
 
 def needed_by_own_devices(root_dir, participant_hex, team_name, berth_id: bytes) -> list[str]:
     """What must keep running here before our other devices can use what this device uploads to a berth.
 
     "manager" while a device of ours can't get this device's permission to sign,
-    and "hub" while one has yet to be sent our sender key. A device that we
+    and "hub" while one has yet to be sent the keys that open our uploads. A device that we
     linked got both as they stood then. Empty means that they can finish without
     this device, not that they have.
     """
@@ -4720,25 +4729,19 @@ def needed_by_own_devices(root_dir, participant_hex, team_name, berth_id: bytes)
     others = [key for key in ours if key != this_device]
     if not others:
         return []
-    links = {key: _brought_by_link(root_dir, participant_hex, team_id, key) for key in others}
     stored = last_stored_core_file(root_dir, participant_hex, team_name)
     stored_heads = {stored.read_text().strip()} if stored.exists() else set()
     needed = []
     if not all(
-        _signing_permission_is_in(root_dir, participant_hex, team_name, berth_id, stored_heads | heads)
-        for heads, _chains in links.values()
+        _signing_permission_is_in(
+            root_dir, participant_hex, team_name, berth_id,
+            stored_heads | _core_given_by_link(root_dir, participant_hex, team_id, key))
+        for key in others
     ):
         needed.append("manager")
-    sender = load_team_sender_key(device_local_db_path(root_dir, participant_hex), team_id)
-    prekeys = _current_signed_prekey_ids(root_dir, participant_hex, team_name, team_id, {self_in_team: others})
-    if sender is None or not all(
-        sender.chain_id in chains or _delivery_exists(
-            root_dir, participant_hex, team_id=team_id, sender_device_key_id=sender.sender_device_key_id,
-            sender_chain_id=sender.chain_id, target_device_key_id=key_id_from_public(key),
-            target_signed_prekey_id=prekeys.get(key_id_from_public(key)),
-        )
-        for key, (_heads, chains) in links.items()
-    ):
+    from small_sea_manager import upload_key_delivery
+
+    if not upload_key_delivery.all_delivered(root_dir, participant_hex, team_name, others):
         needed.append("hub")
     return needed
 

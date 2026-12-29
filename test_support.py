@@ -217,22 +217,38 @@ def upload_invitations(http, root, participant_hex, team_name):
     anyio.run(TeamManager(root, participant_hex, _http_client=http).upload_invitation_snapshots, team_name)
 
 
-def hand_over_sender_key(from_root, from_hex, to_root, to_hex, team_name):
-    """Install one device's present sender key on another, as if its delivery had arrived.
+def hand_over_upload_key(from_root, from_hex, to_root, to_hex, team_name):
+    """Give one device the key that another encrypts with now, as if its delivery had arrived.
 
-    For tests about something else. A real newcomer collects the key that the
-    teammate's Hub leaves after the admission.
+    For tests about something else. A real newcomer collects a list of keys
+    that the teammate's Hub leaves after the admission.
     """
-    import small_sea_manager.provisioning as provisioning
-    from small_sea_note_to_self import sender_keys
+    import sqlite3
 
-    team_id, _teammate = provisioning._team_row(from_root, from_hex, team_name)
-    record = sender_keys.load_team_sender_key(
-        provisioning.device_local_db_path(from_root, from_hex), team_id)
-    sender_keys.install_peer_sender_key(
-        provisioning.device_local_db_path(to_root, to_hex), team_id,
-        sender_keys.receiver_record_from_distribution(
-            sender_keys.distribution_message_from_record(record)))
+    from small_sea_manager import provisioning, upload_key_delivery
+    from small_sea_note_to_self import upload_keys
+
+    key = upload_key_delivery.current_key(from_root, from_hex, team_name)
+    team_id, _teammate = provisioning._team_row(to_root, to_hex, team_name)
+    with contextlib.closing(sqlite3.connect(provisioning.device_local_db_path(to_root, to_hex))) as conn, conn:
+        upload_keys.save_teammate_secrets(conn, team_id, [key.secret])
+
+
+def replace_upload_key(root, participant_hex, team_name):
+    """Make a device encrypt with a new key, and tell apps that its readers may have changed.
+
+    The readers marker still follows the old sender key, until both are deleted.
+    """
+    import sqlite3
+
+    from small_sea_manager import provisioning, upload_key_delivery
+    from small_sea_note_to_self import upload_keys
+
+    removals = upload_key_delivery.current_key(root, participant_hex, team_name).removals_known
+    team_id, _teammate = provisioning._team_row(root, participant_hex, team_name)
+    with contextlib.closing(sqlite3.connect(provisioning.device_local_db_path(root, participant_hex))) as conn, conn:
+        upload_keys.start_new_key(conn, team_id, removals)
+    provisioning.rotate_team_sender_key(root, participant_hex, team_name)
 
 
 def accept_and_export(manager, token_b64: str) -> str:

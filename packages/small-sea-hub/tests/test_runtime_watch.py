@@ -17,7 +17,8 @@ from cod_sync.store import LocalFolderStore as AsyncLocalFolderStore
 from cod_sync.repo import Repo
 from small_sea_hub.server import app, _register_session_peers, _run_runtime_reconciliation_for_session
 from small_sea_manager import admission_events as AdmissionEvents
-from small_sea_manager import provisioning
+from small_sea_manager import provisioning, upload_key_delivery
+from small_sea_note_to_self import upload_keys
 from small_sea_manager.provisioning import (
     _signed_device_prekey_bundle,
     _team_row,
@@ -260,7 +261,7 @@ def test_a_device_linked_during_an_upload_gets_a_later_reconciliation(playground
     assert late_device[0].hex() in uploads[1]
 
 
-def test_the_key_made_by_a_removal_is_sent_even_if_the_hub_looks_during_the_removal(playground_dir, monkeypatch):
+def test_the_hub_notices_a_removal_and_sends_a_new_key_to_those_who_remain(playground_dir, monkeypatch):
     root = Path(playground_dir)
     alice_hex, bob_hex = _create_shared_team_with_bob(root)
     linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
@@ -275,44 +276,63 @@ def test_the_key_made_by_a_removal_is_sent_even_if_the_hub_looks_during_the_remo
         session_hex = _request_and_confirm(client)
     _register_session_peers(session_hex)
     monkeypatch.setattr(backend, "upload_runtime_artifact", lambda *args, **kwargs: (True, None, ""))
-    team_id, _ = _team_row(root, alice_hex, "ProjectX")
+    team = (root, alice_hex, "ProjectX")
     local_db = provisioning.device_local_db_path(root, alice_hex)
 
     def hub_looks():
         return anyio.run(_run_runtime_reconciliation_for_session, app, session_hex)
 
-    def current_chain():
-        return provisioning.load_team_sender_key(local_db, team_id).chain_id
-
-    def sent_to():
+    def sent():
         with sqlite3.connect(local_db) as conn:
-            return {target for (target,) in conn.execute(
-                "SELECT target_device_key_id FROM redistribution_delivery WHERE sender_chain_id = ?",
-                (current_chain(),))}
+            return dict(conn.execute("SELECT target_device_key_id, contents_id FROM upload_key_delivery"))
 
     hub_looks()
-    assert linked_device_key_id in sent_to()
-    before = current_chain()
+    before, key = sent(), upload_key_delivery.current_key(*team)
+    assert linked_device_key_id in before
 
-    # The Manager has recorded the removal, and is about to replace the key.
-    replace_key = provisioning.rotate_team_sender_key
-
-    def hub_looks_first(*args):
-        monkeypatch.setattr(provisioning, "rotate_team_sender_key", replace_key)
-        hub_looks()
-        assert current_chain() != before
-        return replace_key(*args)
-
-    monkeypatch.setattr(provisioning, "rotate_team_sender_key", hub_looks_first)
+    # The removal is all that the Manager records. The Hub makes the key.
     _, bob_teammate_id = _team_row(root, bob_hex, "ProjectX")
-    provisioning.remove_teammate(root, alice_hex, "ProjectX", bob_teammate_id)
-    assert sent_to() == set()
-
-    assert hub_looks() is False  # Core is unchanged, so the watched berth isn't woken.
-    assert sent_to() == {linked_device_key_id}
-    settled = current_chain()
+    provisioning.remove_teammate(*team, bob_teammate_id)
     hub_looks()
-    assert current_chain() == settled
+    after, new_key = sent(), upload_key_delivery.current_key(*team)
+    assert new_key != key
+    assert {target for target in after if after[target] != before.get(target)} == {linked_device_key_id}
+    hub_looks()
+    assert (sent(), upload_key_delivery.current_key(*team)) == (after, new_key)
+
+
+def test_a_key_from_our_other_device_is_passed_on(playground_dir, monkeypatch):
+    """Only this device's own database changes then, not Core."""
+    root = Path(playground_dir)
+    alice_hex, _bob_hex = _create_shared_team_with_bob(root)
+    linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    app.state.backend = backend
+    app.state.watched_sessions = {}
+    app.state.watched_peers = {}
+    app.state.peer_counts = {}
+    app.state.peer_signal_events = {}
+    app.state.logger = backend.logger
+    with TestClient(app) as client:
+        session_hex = _request_and_confirm(client)
+    _register_session_peers(session_hex)
+    uploads = []
+    monkeypatch.setattr(backend, "upload_runtime_artifact",
+                        lambda _session, path, _payload: uploads.append(path) or (True, None, ""))
+
+    def hub_looks():
+        return anyio.run(_run_runtime_reconciliation_for_session, app, session_hex)
+
+    hub_looks()
+    hub_looks()
+    uploads.clear()
+    hub_looks()
+    assert uploads == []
+    team_id, _ = _team_row(root, alice_hex, "ProjectX")
+    with sqlite3.connect(provisioning.device_local_db_path(root, alice_hex)) as conn:
+        upload_keys.save_own_keys(conn, team_id, [upload_keys.OwnKey(upload_keys.new_secret(), frozenset())])
+    assert hub_looks() is False  # Core is unchanged, so the watched berth isn't woken.
+    assert any(linked_device_key_id.hex() in path for path in uploads)
 
 
 def test_watcher_retries_linked_device_notification_after_missing_adapter(playground_dir, monkeypatch):
@@ -508,7 +528,7 @@ def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_di
 
     anyio.run(_run_runtime_reconciliation_for_session, app, other_session)
 
-    [path] = [p for p in stores.get(core_berth, {}) if p.startswith("runtime/redistribution/")]
+    [path] = [p for p in stores.get(core_berth, {}) if p.startswith("runtime/upload-keys/")]
     assert linked_device_key_id.hex() in path
     assert not any(p.startswith("runtime/") for p in stores.get(other_berth, {}))
     assert backend.download_runtime_artifact_from_cloud(core_session, path)[0]

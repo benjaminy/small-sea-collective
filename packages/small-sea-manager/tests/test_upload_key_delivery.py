@@ -4,16 +4,20 @@ Alice founded the team and invited Bob. They share one root folder, and a
 laptop that one of them links has its own.
 """
 
+import contextlib
 import json
 import pathlib
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
 
 import anyio
 import pytest
 from small_sea_manager import provisioning
 from small_sea_manager import upload_key_delivery as keys
-from small_sea_manager.manager import TeamManager, bootstrap_existing_identity, create_identity_join_request
+from small_sea_manager.berth_authority import MissingAuthorityAnchor
+from small_sea_manager.manager import (
+    CorePublicationPendingError, TeamManager, bootstrap_existing_identity, create_identity_join_request)
 from small_sea_note_to_self import upload_keys
 from test_admission_package import _steward_package
 from test_shared_bundle_distributions import _integrate_from
@@ -143,12 +147,133 @@ def test_a_laptop_passes_on_the_phones_key(team):
     phones_key = phone.key()
     laptop = phone.link_laptop()
     phone.hear(laptop)
-    laptop.receive(phone.prepare()[laptop.id], phone)
     assert laptop.key() != phones_key
 
     bob.hear(phone)
     assert bob.receive(laptop.prepare()[bob.id], laptop)
     assert bob.holds(phones_key) and bob.holds(laptop.key())
+
+
+def test_linking_gives_a_laptop_every_key_that_the_phone_holds(team):
+    phone, bob = team
+    old = phone.key()
+    with phone.db() as conn, conn:
+        upload_keys.start_new_key(conn, phone.team_id, [])
+    assert phone.receive(bob.prepare()[phone.id], bob)
+
+    laptop = phone.link_laptop()
+
+    assert all(laptop.holds(key) for key in (old, phone.key(), bob.key()))
+    # It may pass on Alice's, and never Bob's.
+    with laptop.db() as conn:
+        ours = upload_keys.keys_to_pass_on(conn, laptop.team_id, [])
+    assert {key.label for key in ours} == {old.label, phone.key().label}
+    assert laptop.id not in phone.prepare()  # it has everything already
+    # A change makes a delivery due again.
+    with phone.db() as conn, conn:
+        upload_keys.start_new_key(conn, phone.team_id, [])
+    assert laptop.id in phone.prepare()
+
+
+def test_the_hub_is_needed_until_our_laptop_has_been_left_our_keys(team):
+    phone, bob = team
+    phone.key()
+    laptop = phone.link_laptop()
+    berth = provisioning._team_core_berth_id_from_db(phone.sync / "core.db")
+
+    def hub_needed():
+        return "hub" in provisioning.needed_by_own_devices(*phone.me, berth)
+
+    def deliver():
+        keys.mark_delivered(*phone.me, phone.prepare()[laptop.id])
+
+    assert not hub_needed()  # linking gave it everything
+    with phone.db() as conn, conn:
+        upload_keys.start_new_key(conn, phone.team_id, [])
+    assert hub_needed()
+    deliver()
+    assert not hub_needed()
+    provisioning.remove_teammate(*phone.me, bob.teammate.hex())
+    assert hub_needed()  # though the new key isn't made yet
+    deliver()
+    assert not hub_needed()
+
+
+def collect(reader, owner, deliveries, writer, key, reason="upload_key_unavailable"):
+    """Have a Manager look for a key, in storage that holds these deliveries by sender.
+
+    Returns whether it says to read again, and whose deliveries it asked for.
+    """
+    asked = []
+
+    async def upload_key_delivery(teammate_hex, device_hex):
+        assert teammate_hex == owner.hex()
+        asked.append(bytes.fromhex(device_hex))
+        return deliveries.get(asked[-1])
+
+    async def hub_session(_http, _team):
+        return SimpleNamespace(upload_key_delivery=upload_key_delivery)
+
+    @contextlib.asynccontextmanager
+    async def hub_http():
+        yield None
+
+    manager = TeamManager(reader.root, reader.participant)
+    manager._hub_http, manager._hub_session = hub_http, hub_session
+    missing = CorePublicationPendingError(
+        reason, "", None, None, writer and writer.hex(), key and key.label.hex())
+    return anyio.run(manager._collect_missing_keys, TEAM, owner.hex(), missing), asked
+
+
+def test_a_missing_key_is_looked_for_in_each_of_a_persons_computers(team):
+    """Alice's phone made the upload and is gone, and her laptop left the key."""
+    phone, bob = team
+    key = phone.key()
+    laptop = phone.link_laptop()
+    phone.hear(laptop)
+    bob.hear(phone)
+    left = {laptop.id: laptop.prepare()[bob.id].payload}
+
+    assert collect(bob, phone.teammate, left, phone.id, key) == (True, [phone.id, laptop.id])
+    assert bob.holds(key)
+    # What was already taken in is no reason to read again.
+    again, _asked = collect(bob, phone.teammate, left, phone.id, SimpleNamespace(label=bytes(32)))
+    assert again is False
+
+
+def test_a_laptop_looks_for_a_missing_key_only_in_its_owners_other_computers(team):
+    phone, _bob = team
+    laptop = phone.link_laptop()
+    phone.hear(laptop)
+    assert collect(phone, phone.teammate, {}, laptop.id, laptop.key()) == (False, [laptop.id])
+
+
+def test_a_failed_read_can_bring_in_a_laptop_that_bob_has_not_heard_of(team):
+    phone, bob = team
+    laptop = phone.link_laptop()
+    left = {laptop.id: laptop.prepare()[bob.id].payload}
+
+    found, asked = collect(
+        bob, phone.teammate, left, laptop.id, laptop.key(), "device_ownership_unavailable")
+    assert found is True and asked[0] == laptop.id
+    assert bob.holds(laptop.key())
+    assert provisioning.get_uploader_owners(
+        *bob.me, provisioning.get_current_team_device_key(*laptop.me)[1]) == {phone.teammate}
+
+
+def test_a_failed_read_finds_nothing_in_a_false_delivery(team):
+    phone, bob = team
+    delivery = phone.prepare()[bob.id].payload
+    false = delivery[:-9] + bytes([delivery[-9] ^ 1]) + delivery[-8:]
+    assert collect(bob, phone.teammate, {phone.id: false}, phone.id, phone.key()) == (False, [phone.id])
+    assert not bob.holds(phone.key())
+
+
+def test_only_a_missing_key_or_owner_starts_a_search(team):
+    phone, bob = team
+    left = {phone.id: phone.prepare()[bob.id].payload}
+    assert collect(bob, phone.teammate, left, None, None) == (False, [])
+    assert collect(bob, phone.teammate, left, phone.id, phone.key(), "device_ownership_ambiguous") == (False, [])
 
 
 def test_a_delivery_introduces_a_laptop_that_bob_has_not_heard_of(team):
@@ -240,7 +365,7 @@ def test_without_an_adopted_anchor_the_key_is_left_alone(team, monkeypatch):
     key = alice.key()
     with monkeypatch.context() as patch:
         patch.setattr(provisioning, "get_authority_anchor", lambda *args: None)
-        with pytest.raises(ValueError, match="has not adopted an anchor"):
+        with pytest.raises(MissingAuthorityAnchor):
             alice.key()
         assert alice.prepare() == {}
     assert alice.key() == key
