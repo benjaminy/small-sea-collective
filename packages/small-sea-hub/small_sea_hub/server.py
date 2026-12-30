@@ -807,6 +807,7 @@ async def lifespan(app: FastAPI):
                 _register_session_peers(token_hex)
 
             task_group.start_soon(_peer_watcher_loop, app)
+            task_group.start_soon(app.state.live.clear_ended_offers)
 
             yield
         finally:

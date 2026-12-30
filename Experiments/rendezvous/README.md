@@ -13,6 +13,17 @@ It talks only to its own Hub.
 It needs MinIO and no accounts.
 Run it with `-s` to read what each person sees.
 
+To try it yourself, start some throwaway people, then open each one's app in another terminal.
+
+```
+PATH="$PWD/.venv/bin:$PATH" python Experiments/rendezvous/try_it.py start
+.venv/bin/python Experiments/rendezvous/try_it.py open alice
+.venv/bin/python Experiments/rendezvous/try_it.py open bob
+```
+
+Add `--ntfy` to the first command for a local notification server, in Docker.
+Without one, an invitation can take a minute to arrive.
+
 ## Findings (December 29, 2026)
 
 **It is enough.**
@@ -60,6 +71,42 @@ So his app says that the invitation is no longer available.
 **Rough edges.**
 Bob's laptop goes on listing the invitation that his phone answered, until sharing ends.
 It learns otherwise only by trying.
+
+## Findings on one laptop, before trying two
+
+**Finding the invitation takes far longer than connecting.**
+We timed five pairs of people at once, with and without a notification server, all on one computer.
+
+| Seconds | Without notifications | With them |
+| --- | --- | --- |
+| Alice shares → Bob sees the invitation | 41 to 58 | 0.23 to 0.27 |
+| Bob accepts → he sees her position | 0.10 to 0.17 | 0.16 to 0.20 |
+| Bob accepts → she sees that he's connected | 0.07 to 0.08 | 0.10 to 0.11 |
+
+Without notifications, Bob's Hub looks once every 60 seconds, so the wait depends on when Alice happens to share.
+In one trial her 30 seconds of sharing were over before Bob saw that she had invited him.
+`try_it.py time` repeats this.
+
+**Losing storage doesn't stop anyone who is already connected.**
+We froze MinIO in the middle of a session.
+Positions kept arriving, Bob dropped out and came back, and either of them could stop.
+Alice couldn't start sharing with anybody new.
+If storage doesn't answer at all, her app says only that it is inviting them, for longer than the minute we waited.
+
+**Her screen was wrong when storage was slow, and now isn't.**
+When Bob stopped, Alice's Hub cleared her invitation before telling her app.
+With storage down, her screen said for 19 seconds or more that he could still see her.
+The Hub now tells her at once, and clears the invitation in the background until it succeeds.
+
+**An invitation now follows Alice to another network.**
+Her Hub rewrites it with her new addresses, and Bob's dials those.
+We tested this with a pretend network, because one computer has nowhere to move to.
+
+**Iroh asks the router for a port whenever it starts.**
+It does so even when it listens only inside the computer, as in all of these tests.
+We saw it look for a router (UPnP), and [its source](https://docs.rs/crate/portmapper/0.20.3) says it then asks for a mapping that can last two hours.
+Rust programs can turn that off, and the Python package can't.
+On a Mac, the Hubs in these tests now run in a [sandbox](../../devtools/local-only.sb) that lets them talk only to this computer.
 
 ## What we simulated
 

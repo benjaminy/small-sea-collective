@@ -54,6 +54,29 @@ def addresses_of(endpoint: iroh.Endpoint) -> list[str]:
     return list(endpoint.addr().direct_addresses())
 
 
+class _OnChange(iroh.AddrChangeCallback):
+    def __init__(self, changed):
+        self.changed = changed
+
+    async def on_change(self, addr):
+        self.changed.set()
+
+
+async def new_addresses(endpoint: iroh.Endpoint, known: list[str]) -> list[str]:
+    """Wait until this computer can be reached at other addresses than these, as when it changes networks."""
+    changed = asyncio.Event()
+    watch = endpoint.watch_addr(_OnChange(changed))
+    try:
+        while True:
+            addresses = addresses_of(endpoint)
+            if addresses and set(addresses) != set(known):
+                return addresses
+            await changed.wait()
+            changed.clear()
+    finally:
+        watch.stop()
+
+
 def close(connection: iroh.Connection, code: int) -> None:
     connection.close(code, b"")
 

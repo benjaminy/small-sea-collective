@@ -27,6 +27,11 @@ from websockets.sync.client import connect
 
 from test_support import _shut_down, announce_core_route, publish_main, reserve_ports
 
+# Iroh asks the home router to open a port even when it listens only on loopback.
+LOCAL_ONLY = ["sandbox-exec", "-f", str(pathlib.Path(__file__).parent / "devtools/local-only.sb")]
+if sys.platform != "darwin" or subprocess.run([*LOCAL_ONLY, "true"], capture_output=True).returncode:
+    LOCAL_ONLY = []  # not a Mac, or these tests are already running inside it
+
 TEAM, APP = "Festival", "Rendezvous"
 
 # A Hub whose clock is wrong by the number of seconds in its second argument.
@@ -41,7 +46,7 @@ uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]),
 """
 
 
-def new_person(folder, name, minio, app=APP):
+def new_person(folder, name, minio, app=APP, ntfy_url=None):
     """One person, with an installation, storage and this app."""
     root = folder / name
     root.mkdir()
@@ -49,6 +54,8 @@ def new_person(folder, name, minio, app=APP):
     provisioning.add_cloud_storage(
         root, participant, protocol="s3", url=minio["endpoint"],
         access_key=minio["access_key"], secret_key=minio["secret_key"])
+    if ntfy_url is not None:
+        provisioning.add_notification_service(root, participant, "ntfy", ntfy_url)
     provisioning.register_app_for_participant(root, participant, app)
     return SimpleNamespace(name=name, root=root, hex=participant, minio=minio)
 
@@ -90,11 +97,11 @@ def form_team(folder, team, app, creator, *others):
 
 
 @contextlib.contextmanager
-def festival(minio):
+def festival(minio, ntfy_url=None):
     """Alice has let Bob and Carol in. Their Hubs aren't running."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        people = {name: new_person(tmp, name, minio) for name in ("alice", "bob", "carol")}
+        people = {name: new_person(tmp, name, minio, ntfy_url=ntfy_url) for name in ("alice", "bob", "carol")}
         form_team(tmp, TEAM, APP, *people.values())
         for person in people.values():
             _team_id, me = provisioning._team_row(person.root, person.hex, TEAM)
@@ -104,12 +111,12 @@ def festival(minio):
 
 
 class Hub:
-    def __init__(self, person, clock_offset=0, bare=False):
+    def __init__(self, person, clock_offset=0, bare=False, look_every=1):
         self.person = person
         (port,) = reserve_ports([None])
         env = {**os.environ, "SMALL_SEA_ROOT_DIR": str(person.root), "SMALL_SEA_AUTO_APPROVE_SESSIONS": "true",
-               "SMALL_SEA_WATCHER_INTERVAL": "1"}
-        self.process = subprocess.Popen([sys.executable, "-c", HUB, str(port), str(clock_offset)], env=env)
+               "SMALL_SEA_WATCHER_INTERVAL": str(look_every)}
+        self.process = subprocess.Popen([*LOCAL_ONLY, sys.executable, "-c", HUB, str(port), str(clock_offset)], env=env)
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
         until(self._answers, "the Hub started")
         if bare:
@@ -150,18 +157,22 @@ class Hub:
         """This person's Manager, using this Hub."""
         return TeamManager(self.person.root, self.person.hex, _http_client=self.http)
 
-    @contextlib.contextmanager
     def asleep(self):
         """Freeze the whole Hub, as when the computer sleeps or goes out of range. Its apps keep running."""
-        self.process.send_signal(signal.SIGSTOP)
-        try:
-            yield
-        finally:
-            self.process.send_signal(signal.SIGCONT)
+        return frozen(self.process)
 
     def stop(self):
         self.http.close()
         _shut_down(self.process)
+
+
+@contextlib.contextmanager
+def frozen(process):
+    process.send_signal(signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        process.send_signal(signal.SIGCONT)
 
 
 def until(probe, what, timeout=15):
@@ -247,8 +258,9 @@ def new_computer(running, hub, root):
 
 def connected(alice_hub, bob_hub, bob, seconds=60):
     alice = alice_hub.offer(bob, seconds)
-    state(alice, "offered")
-    bobs = bob_hub.open({"accept": bob_hub.offered()["id"]})
+    offer_id = state(alice, "offered")["id"]  # a Hub that was killed may have left older ones in storage
+    until(lambda: offer_id in [s["id"] for s in bob_hub.live()], "the offer arrived")
+    bobs = bob_hub.open({"accept": offer_id})
     state(bobs, "connected")
     state(alice, "connected")
     return alice, bobs

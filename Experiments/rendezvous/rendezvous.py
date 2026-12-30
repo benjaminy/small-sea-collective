@@ -76,6 +76,7 @@ class Sharing(_Session):
         if self.over():
             return f"{self.name} can't see where you are: {self.why_over()}."
         return {
+            "starting": f"Inviting {self.name}. They can't see the invitation yet.",
             "connected": f"{self.name} can see where you are, on one of their computers, until {self.until()}.",
             "interrupted": f"{self.name} isn't receiving right now. Sharing resumes by itself until {self.until()}.",
         }.get(self.state, f"Waiting for {self.name} to answer.")

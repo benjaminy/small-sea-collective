@@ -51,8 +51,8 @@ The project owner accepted that.
 - Bob's laptop lists an invitation that his phone has already answered.
 - If Alice's Hub crashes, its last invitations stay in her storage until she next shares with that team.
 - If Bob's removal is disputed, sharing with him continues, and nothing tells Alice.
-- Iroh briefly opens an extra network port when it starts, probably to ask a home router for access.
-  We saw no traffic on it, and the Python package can't turn it off.
+- Iroh looks for a home router when it starts, and asks it to open a port.
+  It does this even if it listens only inside the computer, and the Python package can't turn it off.
 - The time of each carry goes along to the second, and the number of people who passed a post on is visible.
 - Two computers that belong to one person can't both post in The Hedgerow yet.
 

@@ -400,6 +400,7 @@ def minio_server_gen():
             "endpoint": endpoint,
             "access_key": access_key,
             "secret_key": secret_key,
+            "process": proc,
         }
 
     yield start_server

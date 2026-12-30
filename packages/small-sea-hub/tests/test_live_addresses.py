@@ -1,0 +1,113 @@
+"""An invitation follows its sender to another network. No Hub or network runs here.
+
+Loopback has no second network to move to, so a pretend link stands in for Iroh.
+"""
+
+import types
+from dataclasses import replace
+
+import anyio
+import pytest
+from small_sea_hub import live
+from small_sea_live import link
+from small_sea_manager.live_offers import Offer
+
+pytestmark = pytest.mark.anyio
+HOME, CAFE = ["192.0.2.1:1000"], ["198.51.100.1:2000"]
+BERTH, ALICE, BOB, ALICES_KEY = b"\x01" * 16, b"\x02" * 16, b"\x03" * 16, b"\x04" * 32
+OFFER = Offer("ab" * 32, BERTH.hex(), ALICE.hex(), BOB.hex(), 9e12, HOME)
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def sessions(monkeypatch):
+    person = types.SimpleNamespace(participant_id=b"p", team_id=b"t", team_name="Festival", berth_id=BERTH)
+    backend = types.SimpleNamespace(
+        root_dir=None, _lookup_session=lambda _hex: person, team_facts=lambda _session: "unchanged")
+    monkeypatch.setattr(live.live_offers, "trusted_devices", lambda *team: {ALICE: {ALICES_KEY}, BOB: {b"bob"}})
+    monkeypatch.setattr(live, "get_current_team_device_key", lambda *team: (b"private", ALICES_KEY))
+    monkeypatch.setattr(live, "RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(live, "CHECK_SECONDS", 0.01)
+    found = live.LiveSessions(backend, lambda berth: None)
+    found.person = person
+
+    async def open_endpoint(private_key, bind_to):
+        return types.SimpleNamespace(accept_next=anyio.sleep_forever, close=lambda: anyio.sleep(0))
+
+    monkeypatch.setattr(link, "open_endpoint", open_endpoint)
+    return found
+
+
+async def test_bob_rejoins_at_alices_new_address(sessions, monkeypatch):
+    dialed, lost = [], anyio.Event()
+    alice_is_at = HOME
+
+    async def dial(endpoint, key, addresses, session_id):
+        dialed.append(addresses)
+        if addresses != alice_is_at:
+            raise link.Closed(None)
+        return addresses, 60.0
+
+    async def receive(connection):
+        await (lost.wait() if connection == HOME else anyio.sleep_forever())
+        raise link.Closed(None)
+
+    monkeypatch.setattr(link, "dial", dial)
+    monkeypatch.setattr(link, "receive", receive)
+    monkeypatch.setattr(link, "close", lambda connection, code: None)
+    sessions.took_in(sessions.person, ALICES_KEY, [OFFER])
+
+    async def attach(session, incoming):
+        async def reach(state):
+            while session.state != state:
+                assert session.ended_because is None
+                await session.changed.wait()
+
+        with anyio.fail_after(5):
+            await reach("connected")
+            alice_is_at_cafe()
+            lost.set()
+            await reach("interrupted")
+            sessions.took_in(sessions.person, ALICES_KEY, [replace(OFFER, addresses=CAFE)])
+            await reach("connected")
+        session.end("stopped_here")
+
+    def alice_is_at_cafe():
+        nonlocal alice_is_at
+        alice_is_at = CAFE
+
+    assert (await sessions.accept("session", OFFER.id, attach))["ended_because"] == "stopped_here"
+    assert dialed[0] == HOME and dialed[-1] == CAFE
+
+
+async def test_alice_rewrites_her_invitation_even_if_storage_is_away_at_first(sessions, monkeypatch):
+    moved, stored, failures = anyio.Event(), [], [OSError("no network yet")] * 2
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint: HOME)
+
+    async def new_addresses(endpoint, known):
+        await (moved.wait() if known == HOME else anyio.sleep_forever())
+        return CAFE
+
+    async def write(session):
+        if moved.is_set() and failures:
+            raise failures.pop()
+        stored.append((session.offer.id, session.offer.addresses))
+        return set()
+
+    monkeypatch.setattr(link, "new_addresses", new_addresses)
+    monkeypatch.setattr(sessions, "_write_offers", write)
+
+    async def attach(session):
+        moved.set()
+        with anyio.fail_after(5):
+            while len(stored) < 2:
+                await anyio.sleep(0.01)
+        session.end("stopped_here")
+
+    await sessions.offer("session", BOB.hex(), 9e12, attach)
+    (first, at_home), (second, at_cafe) = stored[:2]
+    assert (first, at_home, at_cafe) == (second, HOME, CAFE)

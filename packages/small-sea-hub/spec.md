@@ -555,6 +555,8 @@ If the connection is lost, the session is `interrupted`, and the computer that a
 It may come back in without asking anyone.
 If the offer goes from the sender's storage in the meantime, that ends the session too, as `offer_gone`.
 The sender probably stopped, but a damaged or missing file looks the same.
+If the sender's addresses change, its Hub rewrites the offer, and the other Hub dials the new ones.
+When a session ends, the Hub tells the app at once and then takes the offer out of storage, trying again until that works.
 Iroh takes about 30 seconds to notice a lost connection.
 
 ## Encryption Layer

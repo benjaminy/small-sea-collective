@@ -11,10 +11,10 @@ keeps dialing until the end time. Offers and messages stay in memory.
 
 import secrets
 import time
-from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import anyio
+from small_sea_hub.backend import SmallSeaSessionNotFoundExn
 from small_sea_live import link
 from small_sea_manager import live_offers
 from small_sea_manager.live_offers import Offer
@@ -79,6 +79,8 @@ class LiveSessions:
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
         self.finished: set[str] = set()  # incoming offers that this computer already used
         self._writing: dict[tuple, anyio.Lock] = {}
+        self._to_clear: dict[tuple, LiveSession] = {}  # by participant and team, the last session that ended there
+        self._some_to_clear = anyio.Event()
 
     # What the app sees
 
@@ -141,6 +143,38 @@ class LiveSessions:
             raise LiveRefused("offer_not_stored")
         return unsent
 
+    def _clear_later(self, session: LiveSession):
+        self._to_clear[session.ss_session.participant_id, session.ss_session.team_id] = session
+        self._some_to_clear.set()
+
+    async def clear_ended_offers(self):
+        """Take ended sessions' offers out of storage, for as long as the Hub runs.
+
+        Nobody waits for this, because storage may be slow or out of reach.
+        """
+        try:
+            while True:
+                await self._some_to_clear.wait()
+                self._some_to_clear = anyio.Event()
+                while self._to_clear:
+                    await self._clear_offers()
+                    if self._to_clear:
+                        await anyio.sleep(CHECK_SECONDS)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._clear_offers()  # one last try as the Hub stops
+
+    async def _clear_offers(self):
+        for team, session in list(self._to_clear.items()):
+            try:
+                await self._write_offers(session)
+            except SmallSeaSessionNotFoundExn:
+                pass  # the app's session with the Hub is gone, so we can't write for it any more
+            except Exception:
+                continue
+            if self._to_clear.get(team) is session:
+                del self._to_clear[team]
+
     # Checks
 
     def _team(self, ss_session):
@@ -153,7 +187,7 @@ class LiveSessions:
         """End the session if its time is up, or its offer has gone, or we've stopped recognizing the other side."""
         if self.now() >= session.ends_at:
             session.end("time_ran_out")
-        elif not session.outgoing and session.state == "interrupted" and not self._still_offered(session):
+        elif not session.outgoing and session.state == "interrupted" and self._latest_offer(session) is None:
             session.end("offer_gone")  # they may have stopped, but we couldn't reach them to be told
         else:
             facts = self.backend.team_facts(session.ss_session)
@@ -164,9 +198,11 @@ class LiveSessions:
                 session.team_facts = facts
         return session.ended_because is None
 
-    def _still_offered(self, session) -> bool:
+    def _latest_offer(self, session) -> Offer | None:
+        """The offer that we accepted, as its sender's file has it now. Its addresses may have changed."""
         ss = session.ss_session
-        return session.offer in self.offers.get((ss.participant_id, ss.team_id, session.peer_key), ())
+        return next((o for o in self.offers.get((ss.participant_id, ss.team_id, session.peer_key), ())
+                     if o.id == session.offer.id), None)
 
     def check_all(self):
         for session in list(self.open):
@@ -230,11 +266,21 @@ class LiveSessions:
             if session.offer.id in await self._write_offers(session):
                 raise LiveRefused("no_computer_to_offer_to")
 
+        async def follow_addresses():
+            while True:
+                addresses = await link.new_addresses(endpoint, session.offer.addresses)
+                session.offer = replace(session.offer, addresses=addresses)
+                while True:
+                    try:
+                        await self._write_offers(session)
+                        break
+                    except Exception:  # we may have lost storage along with the old network
+                        await anyio.sleep(CHECK_SECONDS)
+
         try:
-            await self._run(session, endpoint, network, attach, announce)
+            await self._run(session, endpoint, network, attach, announce, follow_addresses)
         finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await self._write_offers(session)
+            self._clear_later(session)
         return self.describe(session)
 
     async def accept(self, session_hex, offer_id: str, attach):
@@ -255,9 +301,10 @@ class LiveSessions:
 
         async def network():
             while True:
+                latest = self._latest_offer(session) or offer
                 try:
                     session.connection, left = await link.dial(
-                        endpoint, sender, offer.addresses, bytes.fromhex(offer.id))
+                        endpoint, sender, latest.addresses, bytes.fromhex(offer.id))
                     session.ends_at = self.now() + left
                     self.finished.add(offer.id)
                     if not self.check(session):
@@ -287,7 +334,7 @@ class LiveSessions:
         private_key, _public_key = get_current_team_device_key(*self._team(ss_session))
         return await link.open_endpoint(private_key, self.bind_to)
 
-    async def _run(self, session, endpoint, network, attach, announce):
+    async def _run(self, session, endpoint, network, attach, announce, follow_addresses=None):
         async def watch_clock():
             while self.check(session):
                 await anyio.sleep(max(0.01, min(session.ends_at - self.now(), CHECK_SECONDS)))
@@ -305,6 +352,8 @@ class LiveSessions:
                         session.end("not_offered")
                 if refusal is None:
                     tasks.start_soon(watch_clock)
+                    if follow_addresses is not None:
+                        tasks.start_soon(follow_addresses)
                     tasks.start_soon(attach, session)
                     self.wake_berth(session.offer.berth_id)
                     await session.ended.wait()

@@ -1,0 +1,9 @@
+;; Let a program talk only to this computer, on macOS:
+;;   sandbox-exec -f devtools/local-only.sb python -m pytest ...
+;; Iroh asks the home router to open a port whenever it starts, even if it
+;; listens only on loopback, and its Python package can't turn that off.
+(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote unix))
+(allow network-outbound (remote ip "localhost:*"))
