@@ -337,6 +337,10 @@ conflict just because the rare case is inconvenient.
 **A cloud storage account should be enough to start.**
 Someone with an ordinary computer, one such account and no special know-how should be able to join a team and get work done.
 
+**Small Sea should make the most of what's already there.**
+If two computers can reach each other directly, it should use that, without anyone buying, installing or configuring anything.
+So two teams with the same storage may have quite different experiences.
+
 **Anything more that people have should make it better.**
 We want Small Sea to be able to use, in time, whatever services and equipment a team can bring.
 For example:
@@ -345,7 +349,7 @@ For example:
 | --- | --- |
 | A cloud storage account | Everything a team needs to share work, though news may take a minute to arrive |
 | A notification service, such as ntfy | News within a second or so |
-| Tailscale, or a similar private network | Direct connections between the computers that are on it |
+| Tailscale, or a similar private network | Direct connections between the computers on it, even where Small Sea can't find a way by itself |
 | A paid relay, such as Cloudflare's | Live connections where direct ones fail |
 | A cloud account and some skill | Their own Small Sea relay |
 | A desktop that's always on, and a router they're happy to configure | Their team's own relay, notifications or storage at home |
@@ -353,7 +357,7 @@ For example:
 This is where we want to go.
 Today the Hub can use several storage services and two notification services, and live connections work only between Hubs on one computer.
 
-When designing a feature, ask two questions: what happens for a team with only cloud storage, and what gets better when somebody brings more?
+When designing a feature, ask two questions: what happens for a team with only cloud storage, whether or not its computers can reach each other, and what gets better when somebody brings more?
 
 - **Never require the extras.**
   With only storage, a feature may be slow, or may have to say that it isn't available.
@@ -366,7 +370,10 @@ When designing a feature, ask two questions: what happens for a team with only c
 - **Say what people are getting.**
   If Bob's invitation may take a minute, the app should say so, and could say what would speed it up.
 - **Let people stop using an extra without losing work.**
-  When it goes away, the team falls back to what's left.
+  When it goes away, the team falls back to what's left, and is still the same team.
+- **Don't weaken a protection to keep a feature going.**
+  Storage keeps things, and a live connection is meant not to.
+  So the Hub doesn't move an app's live data into storage unless the app has agreed.
 - **A service carries things, and decides nothing.**
   A server on Alice's desktop has no more say over the team than a storage company does ([No Team Server](#no-team-server)).
 

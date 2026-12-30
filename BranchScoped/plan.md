@@ -8,8 +8,9 @@ Now we put it on two laptops, with made-up positions.
 Small Sea should [start with cloud storage and use whatever else people have](../architecture.md#start-small-and-use-whatever-people-have).
 So we want to know two things.
 
-1. **What is it like with storage alone, and what does each extra improve?**
-   The extras here are notifications, a direct connection and a relay.
+1. **What is it like for people who bring only storage, and what does each extra improve?**
+   They may still get a direct connection, if the two laptops can find one by themselves.
+   The extras here are notifications and a relay.
 2. **When a laptop sleeps, moves or drops out, does each screen tell the truth?**
 
 ## 1. Rehearse on one laptop
@@ -73,9 +74,8 @@ Then move each of them from one network to the other during a session.
 
 | What they have | What to look for |
 | --- | --- |
-| Storage and a direct connection | Whether it connects at all |
-| The same, plus a relay | Whether that fixes what failed, and whether it's quicker after a move |
-| Storage alone | Nothing live works today. Would a position that's a minute old have been useful? |
+| Storage alone | Whether the laptops find a direct connection. If they don't, nothing live works today, so note what each screen says |
+| Storage and a relay | Whether that fixes what failed, and whether it's quicker after a move |
 
 For the relay, use [the free public ones from Iroh's makers](https://docs.iroh.computer/concepts/relays), which they call suitable for development and testing.
 They would see the test computers' keys and addresses, so ask the project owner first.
@@ -90,7 +90,8 @@ Two networks can't tell us how often any of this works for people in general.
   A new key for each session, vouched for inside the sealed invitation, might fix that.
   Sketch it only if we mean to go on with relays.
 - Recommend one next step.
-  Sending positions slowly through storage is a candidate, because it would give everyone something.
+  One open question is what Rendezvous should do when it can't connect.
+  Sending positions through storage would weaken their protection, so the app and the people using it would have to choose that.
 - Update [what we haven't proved](../Documentation/crypto/live-and-carried.md#what-we-havent-proved) and the Hub spec, open issues for what's left, and delete this file.
 
 ## What we need from a person

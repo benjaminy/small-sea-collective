@@ -228,6 +228,18 @@ and `packages/small-sea-manager/spec.md` for the full descriptions.
 
 ---
 
+## 6. May Small Sea Ask a Router for a Port?
+
+Iroh, the library behind live connections, asks the home router to open a port each time it starts.
+That may help two computers connect without anyone doing anything.
+It also changes something outside the computer without asking, and we [found nothing](../Experiments/rendezvous/README.md#findings-on-one-laptop-before-trying-two) that reliably undoes it afterwards.
+Iroh's Python package has no way to turn it off.
+
+We've accepted this for experiments.
+Before ordinary people use live connections, we should decide whether it's fine by default, should be a choice, or shouldn't happen.
+
+---
+
 ## Suggested Order
 
 1. ~~Hub ↔ Small Sea Manager DB contract~~ — resolved in #181; see settled decisions in Section 2. Remaining: monitoring API shape

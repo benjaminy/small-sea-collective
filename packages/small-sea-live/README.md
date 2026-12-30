@@ -89,7 +89,13 @@ Routing scopes are namespaced per app, so two apps on the same Hub can pick the 
 Common patterns can be built above these primitives without becoming primitives themselves: request/response is events plus a correlation ID; file transfer with resumability is reliable streams plus an app-layer protocol; media is datagrams or reliable streams plus codecs above the line; delivery acknowledgment is a receiver-sent return event.
 
 Apps should not need to authenticate users, pair devices, discover relay providers, or decide which peer addresses are valid.
-They should not need to know whether the current path is LAN, STUN, TURN, relayed, or mailbox-degraded to send an event — but they do get capability and mode information so they can adjust UX when "live" becomes delayed, expensive, partial, or unavailable.
+They should not need to know whether the current path is LAN, STUN, TURN, or relayed to send an event — but they do get capability and mode information so they can adjust UX when "live" becomes delayed, expensive, partial, or unavailable.
+
+Falling back to storage is different, because storage keeps what it's given.
+Someone who saves a copy and later takes Bob's computer may be able to read it.
+So the Hub leaves an app's live events out of storage unless the app has agreed.
+A chat message may be fine there, and Alice's position may not.
+Whether late news helps also depends on the app: a position from a minute ago might suit a hike and mislead two people in a railway station.
 
 ## Implementation Options
 

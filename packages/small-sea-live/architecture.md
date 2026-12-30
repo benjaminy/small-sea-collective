@@ -137,7 +137,7 @@ Apps that need ordering or deduplication attach app-level event IDs and reconcil
 The package promises only best-effort delivery.
 
 Reliable byte streams sit on a higher mode floor than events.
-Events degrade into mailbox mode and continue to deliver, just slower; reliable streams require a live transport (LAN, STUN, TURN, or relay) and become unavailable when the only available path is mailbox.
+If the app [has agreed to storage](README.md#app-interface), events degrade into mailbox mode and continue to deliver, just slower; reliable streams require a live transport (LAN, STUN, TURN, or relay) and become unavailable when the only available path is mailbox.
 The mode signal tells apps when reliable streams are possible.
 
 Unreliable datagrams sit in the same capability family on a different floor.
