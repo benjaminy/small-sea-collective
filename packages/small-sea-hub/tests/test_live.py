@@ -74,10 +74,10 @@ def test_offers_to_people_outside_the_team_are_refused(team, running):
 
 
 def _stored_offers(hub):
-    """Alice's file of offers, as anybody who can read her storage sees it."""
+    """This person's file of offers and replies, as anybody who can read her storage sees it."""
     alice = hub.person
     allocation = provisioning.derive_team_join_state(alice.root, alice.hex, TEAM)["allocation"]
-    path = live_offers.offers_path(provisioning.key_id_from_public(alice.key))
+    path = live_offers.live_path(provisioning.key_id_from_public(alice.key))
     return httpx.get(f"{allocation['url']}/{allocation['location']}/{path}").raise_for_status().content
 
 
@@ -99,8 +99,9 @@ def _dial_as(secret, offer, alice_key, session_id=None):
 
 
 def _open_as(person, alice, payload):
-    return live_offers.open_offers(person.root, person.hex, TEAM, payload,
-                                   sender=alice.key, sender_teammate_id=bytes.fromhex(alice.teammate_id))
+    offers, _replies = live_offers.unseal(person.root, person.hex, TEAM, payload,
+                                          sender=alice.key, sender_teammate_id=bytes.fromhex(alice.teammate_id))
+    return offers
 
 
 def test_only_the_invited_teammate_can_read_or_answer_an_offer(team, running):

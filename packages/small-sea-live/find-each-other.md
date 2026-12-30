@@ -75,6 +75,7 @@ Before turning each card over, ask the person what they expect to see.
 | --- | --- | --- | --- |
 | Alice offers | One offer, through storage | That Bob is a teammate in her own view | The offer, until it ends |
 | Bob accepts | A direct connection | That the offer came from one of Alice's computers, is for him, and hasn't ended | The same |
+| Bob can't reach Alice | A reply that says where he is, through his own storage, and Alice's Hub calls back | That it's from one of Bob's computers, for an offer that is still open | The reply, until it ends |
 | They connect | Nothing yet | Each looks up the other's key in its own view of the team | The connection's keys, in memory only |
 | Alice moves | One position, directly, and again every two seconds in case it is lost | The end time, before every position | Nothing |
 | A position arrives | Nothing | That it is newer than the last one | The latest position, in memory only |
@@ -109,6 +110,7 @@ We read the Hub's code for these on December 29, 2026, and built the first two t
    Carol can't read it, and her app doesn't show it.
    If she looks through Alice's storage during the trip, she sees that Alice is offering something to somebody, and to how many computers.
    So does the storage provider, and either could keep a copy.
+   If Bob has to reply through his storage, she can see that he left something for one computer just after Alice did, and guess the rest.
 3. **Alice can't be told which of Bob's computers answered.**
    The team's records hold a key for each computer, but no name.
    "One of his computers" is all her Hub knows, though it can say whether it is the same one as last time.

@@ -11,7 +11,7 @@ import anyio
 import pytest
 from small_sea_hub import live
 from small_sea_live import link
-from small_sea_manager.live_offers import Offer
+from small_sea_manager.live_offers import Offer, Reply
 
 pytestmark = pytest.mark.anyio
 HOME, CAFE = ["192.0.2.1:1000"], ["198.51.100.1:2000"]
@@ -105,7 +105,7 @@ async def test_alice_rewrites_her_invitation_even_if_storage_is_away_at_first(se
         return set()
 
     monkeypatch.setattr(link, "new_addresses", new_addresses)
-    monkeypatch.setattr(sessions, "_write_offers", write)
+    monkeypatch.setattr(sessions, "_write", write)
 
     async def attach(session):
         moved.set()
@@ -154,3 +154,79 @@ async def test_told_to_avoid_tailscale_we_neither_offer_nor_dial_it_and_warn_if_
     endpoint = types.SimpleNamespace(
         addr=lambda: types.SimpleNamespace(direct_addresses=lambda: [*tailscale, *HOME]))
     assert link.addresses_of(endpoint, tailscale=False) == HOME
+
+
+async def test_only_the_invited_persons_computers_get_a_call(sessions, monkeypatch):
+    """Alice's Hub ignores a reply from Carol, and calls each of Bob's computers once it says where it is."""
+    phone, laptop, carol = b"\x05" * 32, b"\x06" * 32, b"\x07" * 32
+    monkeypatch.setattr(live.live_offers, "trusted_devices",
+                        lambda *team: {ALICE: {ALICES_KEY}, BOB: {phone, laptop}, b"c" * 16: {carol}})
+    called, answers = [], {phone: "phone's connection", laptop: None}
+
+    async def call_back(endpoint, key, addresses, admit, seconds_left):
+        refused_with = admit(key, bytes.fromhex(session_id))
+        called.append((key, addresses, refused_with))
+        return answers[key]
+
+    async def new_addresses(*known):
+        await anyio.sleep_forever()
+
+    async def write(session):
+        return set()
+
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: HOME)
+    monkeypatch.setattr(link, "new_addresses", new_addresses)
+    monkeypatch.setattr(link, "call_back", call_back)
+    monkeypatch.setattr(link, "wait_closed", lambda connection: anyio.sleep_forever())
+    monkeypatch.setattr(link, "close", lambda connection, code: None)
+    monkeypatch.setattr(sessions, "_write", write)
+    session_id = None
+
+    async def attach(session):
+        nonlocal session_id
+        session_id = session.offer.id
+
+        def replies(key, offer_id=session_id):
+            sessions.took_in(sessions.person, key, [], [
+                Reply(offer_id, BOB.hex(), ALICE.hex(), ALICES_KEY.hex(), CAFE)])
+
+        replies(carol)
+        replies(phone, "cd" * 32)  # to some older offer
+        await anyio.sleep(0.05)
+        assert called == [] and session.state == "offered"
+        replies(phone)
+        with anyio.fail_after(5):
+            while session.state != "connected":
+                await session.changed.wait()
+            replies(laptop)
+            while len(called) < 2:
+                await anyio.sleep(0.01)
+        await anyio.sleep(0.05)
+        session.end("stopped_here")
+
+    await sessions.offer("session", BOB.hex(), 9e12, attach)
+    assert called == [(phone, CAFE, None), (laptop, CAFE, link.ANSWERED_ELSEWHERE)]
+
+
+async def test_bob_gives_up_if_nobody_calls_back(sessions, monkeypatch):
+    stored = []
+
+    async def dial(endpoint, key, addresses, session_id):
+        raise link.Closed(None)
+
+    async def new_addresses(*known):
+        await anyio.sleep_forever()
+
+    async def write(session):
+        stored.append(session.reply)
+
+    monkeypatch.setattr(live, "UNREACHABLE_SECONDS", 0.1)
+    monkeypatch.setattr(link, "dial", dial)
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: CAFE)
+    monkeypatch.setattr(link, "new_addresses", new_addresses)
+    monkeypatch.setattr(sessions, "_write", write)
+    sessions.took_in(sessions.person, ALICES_KEY, [OFFER])
+    with anyio.fail_after(5):
+        ended = await sessions.accept("session", OFFER.id, lambda session, incoming: anyio.sleep_forever())
+    assert ended["ended_because"] == "unreachable"
+    assert stored == [Reply(OFFER.id, BOB.hex(), ALICE.hex(), ALICES_KEY.hex(), CAFE)]

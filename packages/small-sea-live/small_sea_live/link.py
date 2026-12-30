@@ -2,9 +2,10 @@
 
 Iroh does the cryptography: it dials a computer by its Ed25519 public key over
 QUIC, whose TLS 1.3 handshake proves who holds that key and makes fresh keys
-for each connection. We add one exchange. The computer that dials says which
-session it came for. The other either lets it in and says how much time is
-left, or closes the connection.
+for each connection. We add one exchange. The guest says which session it came for.
+The host either lets it in and says how much time is left, or closes the
+connection. Usually the guest dials, but if it can't reach the host, the host
+can dial instead.
 
 Nothing here knows about teams. The caller decides whom to let in.
 """
@@ -24,6 +25,7 @@ HANDSHAKE_SECONDS = 10
 
 # What one side can tell the other by closing. A stranger learns only REFUSED.
 STOPPED, TIME_RAN_OUT, REFUSED, ANSWERED_ELSEWHERE = 1, 2, 3, 4
+REPLACED = 5  # we have a newer connection to the same computer
 
 
 class Closed(Exception):
@@ -148,9 +150,37 @@ def _why_closed(connection) -> Closed:
     return Closed(int(match[1]) if match else None)
 
 
-async def let_in(
-    incoming: iroh.Incoming, admit: Callable[[bytes, bytes], int | None], seconds_left: Callable[[], float]
-) -> iroh.Connection | None:
+async def _dial(endpoint, public_key, addresses):
+    target = iroh.EndpointAddr(iroh.EndpointId.from_bytes(public_key), None, addresses)
+    return await endpoint.connect(target, ALPN)
+
+
+async def _admit(connection, admit, seconds_left) -> bool:
+    stream = await connection.accept_bi()
+    session_id = await stream.recv().read_to_end(SESSION_ID_BYTES)
+    code = admit(connection.remote_id().to_bytes(), session_id)
+    if code is not None:
+        close(connection, code)
+        return False
+    milliseconds = max(0, int(seconds_left() * 1000))
+    await stream.send().write_all(milliseconds.to_bytes(8, "big"))
+    await stream.send().finish()
+    return True
+
+
+async def _ask(connection, session_id) -> float:
+    stream = await connection.open_bi()
+    await stream.send().write_all(session_id)
+    await stream.send().finish()
+    return int.from_bytes(await stream.recv().read_exact(8), "big") / 1000
+
+
+# The host's side
+
+Admit = Callable[[bytes, bytes], int | None]
+
+
+async def let_in(incoming: iroh.Incoming, admit: Admit, seconds_left: Callable[[], float]) -> iroh.Connection | None:
     """Finish one incoming connection, or refuse it and return None.
 
     `admit` gets the caller's public key, which the handshake has proved, and
@@ -161,20 +191,29 @@ async def let_in(
     try:
         async with asyncio.timeout(HANDSHAKE_SECONDS):
             connection = await (await incoming.accept()).connect()
-            stream = await connection.accept_bi()
-            session_id = await stream.recv().read_to_end(SESSION_ID_BYTES)
-            code = admit(connection.remote_id().to_bytes(), session_id)
-            if code is not None:
-                close(connection, code)
-                return None
-            milliseconds = max(0, int(seconds_left() * 1000))
-            await stream.send().write_all(milliseconds.to_bytes(8, "big"))
-            await stream.send().finish()
-            return connection
+            return connection if await _admit(connection, admit, seconds_left) else None
     except (iroh.IrohError, TimeoutError):
         if connection is not None:
             close(connection, REFUSED)
         return None
+
+
+async def call_back(endpoint: iroh.Endpoint, public_key: bytes, addresses: list[str], admit: Admit,
+                    seconds_left: Callable[[], float]) -> iroh.Connection | None:
+    """Dial a guest that couldn't reach us, and let it in as if it had. Return None if we refused it.
+
+    Raises Closed if it can't be reached or doesn't want us.
+    """
+    connection = None
+    try:
+        async with asyncio.timeout(HANDSHAKE_SECONDS):
+            connection = await _dial(endpoint, public_key, addresses)
+            return connection if await _admit(connection, admit, seconds_left) else None
+    except (iroh.IrohError, TimeoutError) as exn:
+        raise _gave_up_on(connection) from exn
+
+
+# The guest's side
 
 
 async def dial(
@@ -187,19 +226,35 @@ async def dial(
     connection = None
     try:
         async with asyncio.timeout(HANDSHAKE_SECONDS):
-            target = iroh.EndpointAddr(iroh.EndpointId.from_bytes(public_key), None, addresses)
-            connection = await endpoint.connect(target, ALPN)
-            stream = await connection.open_bi()
-            await stream.send().write_all(session_id)
-            await stream.send().finish()
-            left = await stream.recv().read_exact(8)
-            return connection, int.from_bytes(left, "big") / 1000
+            connection = await _dial(endpoint, public_key, addresses)
+            return connection, await _ask(connection, session_id)
     except (iroh.IrohError, TimeoutError) as exn:
-        if connection is None:
-            raise Closed(None) from exn
-        why = _why_closed(connection)
-        close(connection, STOPPED)
-        raise why from exn
+        raise _gave_up_on(connection) from exn
+
+
+async def take_call(incoming: iroh.Incoming, public_key: bytes, session_id: bytes) -> tuple[iroh.Connection, float] | None:
+    """Finish one incoming connection as `dial` would have, or return None if the caller doesn't hold this key.
+
+    Raises Closed if it's the right caller, but the connection fails or it won't let us in.
+    """
+    connection = None
+    try:
+        async with asyncio.timeout(HANDSHAKE_SECONDS):
+            connection = await (await incoming.accept()).connect()
+            if connection.remote_id().to_bytes() != public_key:
+                close(connection, REFUSED)
+                return None
+            return connection, await _ask(connection, session_id)
+    except (iroh.IrohError, TimeoutError) as exn:
+        raise _gave_up_on(connection) from exn
+
+
+def _gave_up_on(connection) -> Closed:
+    if connection is None:
+        return Closed(None)
+    why = _why_closed(connection)
+    close(connection, STOPPED)
+    return why
 
 
 def send(connection: iroh.Connection, message: bytes) -> bool:

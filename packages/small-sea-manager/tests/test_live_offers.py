@@ -5,7 +5,7 @@ import json
 
 import pytest
 from small_sea_manager import live_offers, provisioning
-from small_sea_manager.live_offers import Offer, OffersRefused
+from small_sea_manager.live_offers import Offer, OffersRefused, Reply
 from test_upload_key_delivery import replace_prekey, team  # noqa: F401  (pytest fixture)
 
 pytestmark = pytest.mark.usefixtures("note_to_self_passthrough")
@@ -22,14 +22,15 @@ def _offer(sender, recipient, **changes):
 
 
 def _seal(sender, *offers):
-    _path, payload, unsent = live_offers.seal_offers(*sender.me, list(offers))
+    _path, payload, unsent = live_offers.seal(*sender.me, list(offers))
     assert unsent == set()
     return payload
 
 
 def _open(reader, payload, sender):
-    return live_offers.open_offers(
+    offers, replies = live_offers.unseal(
         *reader.me, payload, sender=_device(sender)[1], sender_teammate_id=sender.teammate)
+    return offers + replies
 
 
 def _resign(payload, computer, **changes):
@@ -94,3 +95,24 @@ def test_an_envelope_copied_into_another_computers_file_does_not_open(team):
     bob.hear(alice)
     copied = _resign(_seal(alice, _offer(alice, bob)), laptop, sender_public_key=_device(laptop)[1].hex())
     assert _open(bob, copied, laptop) == []
+
+
+def test_only_the_computer_that_offered_can_read_a_reply(team):
+    alice, bob = team
+    alice.hear(bob)
+    laptop = alice.link_laptop()
+    alice.hear(laptop)
+    bob.hear(alice)
+    reply = Reply(offer_id="ab" * 32, from_teammate_id=bob.teammate.hex(), to_teammate_id=alice.teammate.hex(),
+                  to_device_key=_device(alice)[1].hex(), addresses=["127.0.0.1:1"])
+
+    def seal(reply):
+        _path, payload, unsent = live_offers.seal(*bob.me, [_offer(bob, alice)], [reply])
+        assert unsent == set()
+        return payload
+
+    assert _open(alice, seal(reply), bob) == [_offer(bob, alice), reply]
+    assert _open(laptop, seal(reply), bob) == [_offer(bob, alice)]
+    for broken in ({"offer_id": "ab"}, {"addresses": "127.0.0.1:1"}, {"from_teammate_id": alice.teammate.hex()}):
+        with pytest.raises(OffersRefused):
+            _open(alice, seal(dataclasses.replace(reply, **broken)), bob)

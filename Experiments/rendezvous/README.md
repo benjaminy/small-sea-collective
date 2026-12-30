@@ -94,6 +94,12 @@ It learns otherwise only by trying.
 
 ## Findings on one laptop, before trying two
 
+**If Bob can't reach Alice, she can reach him.** (December 30, 2026)
+His Hub tries for 10 seconds, then leaves a sealed reply in his storage, and hers calls back.
+With notifications they connected about 0.2 seconds after that, in all four tries.
+With storage alone it took 30 to 48 seconds more, in four tries, because her Hub looks once a minute.
+This was on one computer, with Alice's Hub giving out an address where nobody listens.
+
 **Finding the invitation takes far longer than connecting.**
 We timed five pairs of people at once, with and without a notification server, all on one computer.
 

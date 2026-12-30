@@ -1,12 +1,13 @@
 """Live sessions: one app's bytes, from one person to one teammate's computer, until an end time.
 
 The sender's Hub leaves a sealed offer in storage and listens. One of the
-teammate's computers connects straight to it. Each Hub looks the other up in
-its own view of the team, by the key that the connection proved.
+teammate's computers connects straight to it. If it can't, it leaves a sealed
+reply that says where it is, and the sender's Hub calls back. Each Hub looks
+the other up in its own view of the team, by the key that the connection proved.
 
 A session lasts as long as the app holds its WebSocket open, so an app that
 stops or crashes ends it. If the connection is lost, the computer that answered
-keeps dialing until the end time. Offers and messages stay in memory.
+keeps dialing until the end time. Offers, replies and messages stay in memory.
 """
 
 import secrets
@@ -17,12 +18,16 @@ import anyio
 from small_sea_hub.backend import SmallSeaSessionNotFoundExn
 from small_sea_live import link
 from small_sea_manager import live_offers
-from small_sea_manager.live_offers import Offer
+from small_sea_manager.live_offers import Offer, Reply
 from small_sea_manager.provisioning import get_current_team_device_key
 
 CHECK_SECONDS = 5  # an ordinary timer may stop while a computer sleeps, so look at the clock this often
 
 THIS_COMPUTER, ANY_NETWORK = ["127.0.0.1:0", "[::1]:0"], ["0.0.0.0:0", "[::]:0"]
+
+# How long to try when we've never reached them. A teammate's Hub may look for
+# our reply only once a minute, and may have to look twice if storage is slow.
+UNREACHABLE_SECONDS = 150
 
 RETRY_SECONDS = 1  # between attempts to reconnect; each attempt also waits for an answer
 
@@ -50,9 +55,11 @@ class LiveSession:
     state: str = "connecting"
     ended_because: str | None = None
     connection: object = None
+    reply: Reply | None = None  # what we left for the sender, if we couldn't reach them
     peer_key: bytes | None = None
     team_facts: object = None
     changed: anyio.Event = field(default_factory=anyio.Event)
+    replied: anyio.Event = field(default_factory=anyio.Event)  # set when any reply changes
     ended: anyio.Event = field(default_factory=anyio.Event)
 
     @property
@@ -80,6 +87,7 @@ class LiveSessions:
         self.tailscale = tailscale  # may live sessions use its addresses?
         self.open: list[LiveSession] = []
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
+        self.replies: dict[tuple, list[Reply]] = {}  # likewise, from computers that couldn't reach us
         self.finished: set[str] = set()  # incoming offers that this computer already used
         self._writing: dict[tuple, anyio.Lock] = {}
         self._to_clear: dict[tuple, LiveSession] = {}  # by participant and team, the last session that ended there
@@ -121,37 +129,49 @@ class LiveSessions:
         return [(sender, offer) for sender, offer in ours
                 if sender in devices.get(bytes.fromhex(offer.from_teammate_id), ())]
 
-    # Offers in storage
+    # Offers and replies in storage
 
-    def took_in(self, ss_session, sender: bytes, offers: list[Offer]):
-        """Replace what we know of one computer's offers with what its file says now."""
+    def took_in(self, ss_session, sender: bytes, offers: list[Offer], replies: list[Reply] = ()):
+        """Replace what we know of one computer's offers and replies with what its file says now."""
         key = (ss_session.participant_id, ss_session.team_id, sender)
         before = self.offers.get(key, [])
         self.offers[key] = offers
+        if list(replies) != self.replies.get(key, []):
+            self.replies[key] = list(replies)
+            for session in self.open:
+                session.replied.set()
         for berth in {o.berth_id for o in _not_shared(before, offers)}:
             self.wake_berth(berth)
 
-    async def _write_offers(self, session: LiveSession):
-        """Bring this computer's file of offers up to date. Return those that nobody could be sent."""
+    async def _write(self, session: LiveSession):
+        """Bring this computer's file of offers and replies up to date. Return the offers that nobody could be sent."""
         ss = session.ss_session
         team = (ss.participant_id, ss.team_id)
         async with self._writing.setdefault(team, anyio.Lock()):
-            offers = [s.offer for s in self.open if s.outgoing and s.ended_because is None
-                      and (s.ss_session.participant_id, s.ss_session.team_id) == team]
-            path, payload, unsent = live_offers.seal_offers(*self._team(ss), offers)
+            going_on = [s for s in self.open if s.ended_because is None
+                        and (s.ss_session.participant_id, s.ss_session.team_id) == team]
+            path, payload, unsent = live_offers.seal(
+                *self._team(ss), [s.offer for s in going_on if s.outgoing], [s.reply for s in going_on if s.reply])
             ok, _etag, message = await anyio.to_thread.run_sync(
                 self.backend.upload_runtime_artifact, session.session_hex, path, payload)
         if not ok:
-            self.backend.logger.warning("Could not store our live offers: %s", message)
+            self.backend.logger.warning("Could not store our live offers and replies: %s", message)
             raise LiveRefused("offer_not_stored")
         return unsent
+
+    async def _write_until_stored(self, session: LiveSession):
+        while True:
+            try:
+                return await self._write(session)
+            except Exception:  # we may have lost storage along with the old network
+                await anyio.sleep(CHECK_SECONDS)
 
     def _clear_later(self, session: LiveSession):
         self._to_clear[session.ss_session.participant_id, session.ss_session.team_id] = session
         self._some_to_clear.set()
 
-    async def clear_ended_offers(self):
-        """Take ended sessions' offers out of storage, for as long as the Hub runs.
+    async def clear_ended(self):
+        """Take ended sessions' offers and replies out of storage, for as long as the Hub runs.
 
         Nobody waits for this, because storage may be slow or out of reach.
         """
@@ -160,17 +180,17 @@ class LiveSessions:
                 await self._some_to_clear.wait()
                 self._some_to_clear = anyio.Event()
                 while self._to_clear:
-                    await self._clear_offers()
+                    await self._clear()
                     if self._to_clear:
                         await anyio.sleep(CHECK_SECONDS)
         finally:
             with anyio.CancelScope(shield=True):
-                await self._clear_offers()  # one last try as the Hub stops
+                await self._clear()  # one last try as the Hub stops
 
-    async def _clear_offers(self):
+    async def _clear(self):
         for team, session in list(self._to_clear.items()):
             try:
-                await self._write_offers(session)
+                await self._write(session)
             except SmallSeaSessionNotFoundExn:
                 pass  # the app's session with the Hub is gone, so we can't write for it any more
             except Exception:
@@ -190,7 +210,7 @@ class LiveSessions:
         """End the session if its time is up, or its offer has gone, or we've stopped recognizing the other side."""
         if self.now() >= session.ends_at:
             session.end("time_ran_out")
-        elif not session.outgoing and session.state == "interrupted" and self._latest_offer(session) is None:
+        elif not session.outgoing and session.state != "connected" and self._latest_offer(session) is None:
             session.end("offer_gone")  # they may have stopped, but we couldn't reach them to be told
         else:
             facts = self.backend.team_facts(session.ss_session)
@@ -206,6 +226,13 @@ class LiveSessions:
         ss = session.ss_session
         return next((o for o in self.offers.get((ss.participant_id, ss.team_id, session.peer_key), ())
                      if o.id == session.offer.id), None)
+
+    def _replies(self, session) -> dict[bytes, Reply]:
+        """Replies to this offer from computers of the person it was for, by our view of the team now."""
+        ss = session.ss_session
+        return {key: reply for key in self._devices(ss).get(session.teammate_id, ())
+                for reply in self.replies.get((ss.participant_id, ss.team_id, key), ())
+                if reply.offer_id == session.offer.id}
 
     def check_all(self):
         for session in list(self.open):
@@ -249,14 +276,14 @@ class LiveSessions:
                     callers.start_soon(greet, incoming)
 
         async def greet(incoming):
-            connection = await link.let_in(
-                incoming, lambda caller, session_id: self._admit(session, caller, session_id),
-                lambda: session.ends_at - self.now())
-            if connection is None:
-                return
-            if session.connection is not None:
-                link.close(session.connection, link.STOPPED)  # they gave up on it before we did
-            session.connection = connection
+            connection = await link.let_in(incoming, admit, seconds_left)
+            if connection is not None:
+                await hold(connection)
+
+        async def hold(connection):
+            before, session.connection = session.connection, connection
+            if before is not None:
+                link.close(before, link.REPLACED)
             self._now(session, "connected")
             code = await link.wait_closed(connection)
             if session.connection is connection:
@@ -265,23 +292,50 @@ class LiveSessions:
                 else:
                     session.end(_ENDED_BY_CODE.get(code, "stopped_there"))
 
+        def admit(caller, session_id):
+            return self._admit(session, caller, session_id)
+
+        def seconds_left():
+            return session.ends_at - self.now()
+
+        async def call_back():
+            """Dial the computers that say they couldn't reach us."""
+            calling = set()
+            async with anyio.create_task_group() as calls:
+                while True:
+                    replied = session.replied = anyio.Event()
+                    for sender in self._replies(session).keys() - calling:
+                        calling.add(sender)
+                        calls.start_soon(call, sender)
+                    await replied.wait()
+
+        async def call(sender):
+            while (reply := self._replies(session).get(sender)) is not None:
+                if session.state == "connected" and session.peer_key == sender:
+                    await session.changed.wait()
+                    continue
+                try:
+                    connection = await link.call_back(
+                        endpoint, sender, self._usable(reply.addresses), admit, seconds_left)
+                    if connection is None:
+                        return  # another computer answered first, and this one now knows
+                    await hold(connection)
+                except link.Closed:
+                    pass  # it may be reachable later, or have reached us meanwhile
+                await anyio.sleep(RETRY_SECONDS)
+
         async def announce():
-            if session.offer.id in await self._write_offers(session):
+            if session.offer.id in await self._write(session):
                 raise LiveRefused("no_computer_to_offer_to")
 
         async def follow_addresses():
             while True:
                 addresses = await link.new_addresses(endpoint, session.offer.addresses, self.tailscale)
                 session.offer = replace(session.offer, addresses=addresses)
-                while True:
-                    try:
-                        await self._write_offers(session)
-                        break
-                    except Exception:  # we may have lost storage along with the old network
-                        await anyio.sleep(CHECK_SECONDS)
+                await self._write_until_stored(session)
 
         try:
-            await self._run(session, endpoint, network, attach, announce, follow_addresses)
+            await self._run(session, endpoint, [network, call_back, follow_addresses], attach, announce)
         finally:
             self._clear_later(session)
         return self.describe(session)
@@ -302,33 +356,85 @@ class LiveSessions:
                               ends_at=float("inf"), peer_key=sender)
         queue_in, queue_out = anyio.create_memory_object_stream(0)
 
-        async def network():
+        live = []  # usually one, but we may reach them just as they reach us
+        unreached, started = anyio.Event(), self.now()
+
+        async def dial():
             while True:
+                if live:
+                    await session.changed.wait()
+                    continue
                 latest = self._latest_offer(session) or offer
-                addresses = [a for a in latest.addresses if self.tailscale or not link.is_tailscale(a)]
                 try:
-                    session.connection, left = await link.dial(
-                        endpoint, sender, addresses, bytes.fromhex(offer.id))
-                    session.ends_at = self.now() + left
-                    self.finished.add(offer.id)
-                    if not self.check(session):
-                        return
-                    self._now(session, "connected")
-                    while True:
-                        await queue_in.send(await link.receive(session.connection))
+                    connection, left = await link.dial(
+                        endpoint, sender, self._usable(latest.addresses), bytes.fromhex(offer.id))
+                    await hold(connection, left)
                 except link.Closed as closed:
-                    if closed.code is not None:
-                        session.end(_ENDED_BY_CODE.get(closed.code, "stopped_there"))
-                        return
-                    if session.state == "connecting":
+                    refused(closed)
+                    if closed.code is None:
+                        unreached.set()
+                    if session.state == "connecting" and self.now() - started > UNREACHABLE_SECONDS:
                         session.end("unreachable")
-                        return
-                if session.state != "interrupted":
-                    self._now(session, "interrupted")
                 await anyio.sleep(RETRY_SECONDS)
 
-        await self._run(session, endpoint, network, lambda s: attach(s, queue_out), None)
+        async def hold(connection, left):
+            session.connection = connection
+            session.ends_at = self.now() + left
+            live.append(connection)
+            self.finished.add(offer.id)
+            if self.check(session):
+                self._now(session, "connected")
+            try:
+                while True:
+                    await queue_in.send(await link.receive(connection))
+            except link.Closed as closed:
+                live.remove(connection)
+                if closed.code != link.REPLACED:
+                    refused(closed)
+                if not live and session.ended_because is None:
+                    self._now(session, "interrupted")
+            finally:
+                self._hang_up(session, connection)
+
+        def refused(closed):
+            if closed.code is not None:
+                session.end(_ENDED_BY_CODE.get(closed.code, "stopped_there"))
+
+        async def reply():
+            """If we can't reach them, say where we are, and take their call."""
+            await unreached.wait()
+            async with anyio.create_task_group() as callers:
+                callers.start_soon(listen, callers)
+                addresses = link.addresses_of(endpoint, self.tailscale)
+                while True:
+                    session.reply = Reply(
+                        offer_id=offer.id, from_teammate_id=offer.to_teammate_id,
+                        to_teammate_id=offer.from_teammate_id, to_device_key=sender.hex(), addresses=addresses)
+                    await self._write_until_stored(session)
+                    addresses = await link.new_addresses(endpoint, addresses, self.tailscale)
+
+        async def listen(callers):
+            while (incoming := await endpoint.accept_next()) is not None:
+                callers.start_soon(take, incoming)
+
+        async def take(incoming):
+            try:
+                taken = await link.take_call(incoming, sender, bytes.fromhex(offer.id))
+            except link.Closed as closed:
+                refused(closed)
+            else:
+                if taken is not None:
+                    await hold(*taken)
+
+        try:
+            await self._run(session, endpoint, [dial, reply], lambda s: attach(s, queue_out))
+        finally:
+            if session.reply is not None:
+                self._clear_later(session)
         return self.describe(session)
+
+    def _usable(self, addresses: list[str]) -> list[str]:
+        return [a for a in addresses if self.tailscale or not link.is_tailscale(a)]
 
     async def _log_routes(self, session):
         """Log each kind of path the session has, and whenever it moves to another. Leave out the addresses."""
@@ -360,6 +466,9 @@ class LiveSessions:
                     await session.changed.wait()
                 tasks.cancel_scope.cancel()
 
+    def _hang_up(self, session, connection):
+        link.close(connection, link.TIME_RAN_OUT if session.ended_because == "time_ran_out" else link.STOPPED)
+
     def _now(self, session, state):
         session.set_state(state)
         self.wake_berth(session.offer.berth_id)
@@ -368,7 +477,8 @@ class LiveSessions:
         private_key, _public_key = get_current_team_device_key(*self._team(ss_session))
         return await link.open_endpoint(private_key, self.bind_to)
 
-    async def _run(self, session, endpoint, network, attach, announce, follow_addresses=None):
+    async def _run(self, session, endpoint, network, attach, announce=None):
+        """Run the session until it ends, with these network tasks. `announce()` must succeed first."""
         async def watch_clock():
             while self.check(session):
                 await anyio.sleep(max(0.01, min(session.ends_at - self.now(), CHECK_SECONDS)))
@@ -377,7 +487,8 @@ class LiveSessions:
         refusal = None
         try:
             async with anyio.create_task_group() as tasks:
-                tasks.start_soon(network)
+                for task in network:
+                    tasks.start_soon(task)
                 if announce is not None:
                     try:
                         await announce()
@@ -387,8 +498,6 @@ class LiveSessions:
                 if refusal is None:
                     tasks.start_soon(watch_clock)
                     tasks.start_soon(self._log_routes, session)
-                    if follow_addresses is not None:
-                        tasks.start_soon(follow_addresses)
                     tasks.start_soon(attach, session)
                     self.wake_berth(session.offer.berth_id)
                     await session.ended.wait()
@@ -397,8 +506,7 @@ class LiveSessions:
             session.end("stopped_here")
             with anyio.CancelScope(shield=True):
                 if session.connection is not None:
-                    link.close(session.connection, link.TIME_RAN_OUT
-                               if session.ended_because == "time_ran_out" else link.STOPPED)
+                    self._hang_up(session, session.connection)
                 await endpoint.close()
             self.open.remove(session)
             self.wake_berth(session.offer.berth_id)

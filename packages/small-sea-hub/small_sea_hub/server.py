@@ -413,7 +413,7 @@ async def _process_runtime_inbox_from_teammate(
 
 
 async def _look_for_live_offers(app: FastAPI, session_hex: str, teammate_id: bytes) -> bool:
-    """Read what live sessions this teammate's computers are offering. Return False to try again later."""
+    """Read what live sessions this teammate's computers are offering or answering. Return False to try again later."""
     live = getattr(app.state, "live", None)
     if live is None:
         return True  # the lifespan is not running (e.g. tests that skip it)
@@ -423,11 +423,11 @@ async def _look_for_live_offers(app: FastAPI, session_hex: str, teammate_id: byt
     for public_key in live_offers.trusted_devices(*team).get(teammate_id, ()):
         ok, data, failure = await _in_thread(
             app.state.backend.download_runtime_artifact_from_peer, session_hex, teammate_id.hex(),
-            live_offers.offers_path(Provisioning.key_id_from_public(public_key)))
-        offers = []
+            live_offers.live_path(Provisioning.key_id_from_public(public_key)))
+        found = [], []
         if ok:
             try:
-                offers = live_offers.open_offers(
+                found = live_offers.unseal(
                     *team, data, sender=public_key, sender_teammate_id=teammate_id)
             except ValueError as exc:
                 app.state.logger.warning(
@@ -435,7 +435,7 @@ async def _look_for_live_offers(app: FastAPI, session_hex: str, teammate_id: byt
         elif not failure.absent:
             complete = False
             continue
-        live.took_in(ss_session, public_key, offers)
+        live.took_in(ss_session, public_key, *found)
     return complete
 
 
@@ -810,7 +810,7 @@ async def lifespan(app: FastAPI):
                 _register_session_peers(token_hex)
 
             task_group.start_soon(_peer_watcher_loop, app)
-            task_group.start_soon(app.state.live.clear_ended_offers)
+            task_group.start_soon(app.state.live.clear_ended)
 
             yield
         finally:

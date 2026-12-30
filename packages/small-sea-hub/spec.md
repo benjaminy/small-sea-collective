@@ -547,10 +547,21 @@ The app opens a WebSocket at `/live` with its session token, and says whom to sh
 The live session lasts as long as that WebSocket, so an app that crashes ends it.
 `GET /live` lists open sessions and unanswered offers, and `/notifications/watch` wakes when either changes.
 
-The sender's Hub writes its open offers to `runtime/live-offers/<sender>.json` in the team's Core storage, [sealed to each of the recipient's computers](../small-sea-manager/small_sea_manager/live_offers.py), and rewrites the file when a session ends.
+The sender's Hub writes its open offers to `runtime/live/<sender>.json` in the team's Core storage, [sealed to each of the recipient's computers](../small-sea-manager/small_sea_manager/live_offers.py), and rewrites the file when a session ends.
 One of those computers connects with its team-device key.
 The sender's Hub lets it in only if that key belongs to the invited teammate, by its own view of the team, and none of the teammate's other computers has answered.
 It then says how many seconds are left, so the two needn't agree on what time it is.
+
+If that computer can't connect, after 10 seconds its Hub writes a reply to its own `runtime/live/` file, sealed only to the computer that made the offer.
+The reply says where to reach it, and the sender's Hub calls back.
+Both keep trying, so it's enough if either can reach the other.
+The sender's Hub ignores a reply unless it answers an open offer and comes from a computer of the person invited, by its own view of the team.
+If two of that person's computers reply, it takes the first that it connects to, and calls the other to say so.
+The Hub that replied gives up as `unreachable` after 150 seconds if it never connects.
+It rewrites the reply if its addresses change, and clears it when the session ends.
+
+Whoever can read a teammate's storage sees that this file changed and how many envelopes it holds, but not whether they are offers or replies.
+If Alice's file changes and then Bob's, that hints that he is answering her.
 
 Before each message, the sender's Hub checks the clock and whether the team has changed.
 It ends the session if the teammate has been removed.

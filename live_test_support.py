@@ -34,7 +34,8 @@ if sys.platform != "darwin" or subprocess.run([*LOCAL_ONLY, "true"], capture_out
 
 TEAM, APP = "Festival", "Rendezvous"
 
-# A Hub whose clock is wrong by the number of seconds in its second argument.
+# A Hub whose clock is wrong by the number of seconds in its second argument, and
+# which may give out an address where nobody can reach it, as if behind a strict router.
 HUB = """
 import sys, time, uvicorn
 import small_sea_hub.live as live
@@ -42,6 +43,8 @@ offset = float(sys.argv[2])
 class Clock:
     time = staticmethod(lambda: time.time() + offset)
 live.time = Clock
+if sys.argv[3] == "hidden":
+    live.link.addresses_of = lambda endpoint, tailscale=True: ["127.0.0.1:9"]
 uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """
 
@@ -111,14 +114,16 @@ def festival(minio, ntfy_url=None):
 
 
 class Hub:
-    def __init__(self, person, clock_offset=0, bare=False, look_every=1, on_network=False, local_only=True, avoid_tailscale=False):
+    def __init__(self, person, clock_offset=0, bare=False, look_every=1, on_network=False, local_only=True, avoid_tailscale=False,
+                 hidden=False):
         self.person = person
         (port,) = reserve_ports([None])
         env = {**os.environ, "SMALL_SEA_ROOT_DIR": str(person.root), "SMALL_SEA_AUTO_APPROVE_SESSIONS": "true",
                "SMALL_SEA_WATCHER_INTERVAL": str(look_every),
                **({"SMALL_SEA_LIVE_ON_NETWORK": "true"} if on_network else {}),
                **({"SMALL_SEA_LIVE_AVOID_TAILSCALE": "true"} if avoid_tailscale else {})}
-        self.process = subprocess.Popen([*(LOCAL_ONLY if local_only else []), sys.executable, "-c", HUB, str(port), str(clock_offset)], env=env)
+        self.process = subprocess.Popen([*(LOCAL_ONLY if local_only else []), sys.executable, "-c", HUB, str(port), str(clock_offset),
+                                         "hidden" if hidden else ""], env=env)
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
         until(self._answers, "the Hub started")
         if bare:

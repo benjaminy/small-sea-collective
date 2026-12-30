@@ -1,15 +1,17 @@
-"""Offer a teammate a live session, sealed so that only their computers can read it.
+"""Offer a teammate a live session, or reply to an offer, sealed so that only their computers can read it.
 
-Each computer keeps one file in the team's storage, holding all its open offers.
-Every offer is sealed once for each of the recipient's computers, the way upload
-keys are (see upload_key_delivery.py). The envelopes don't say whom they are
-for, so a computer tries each one. When a session ends, the sender writes the
-file again without it.
+Each computer keeps one file in the team's storage, holding all its open offers
+and replies. Every offer is sealed once for each of the recipient's computers,
+the way upload keys are (see upload_key_delivery.py), and a reply only for the
+computer that made the offer. The envelopes don't say whom they are for, so a
+computer tries each one. When a session ends, the sender writes the file again
+without it.
 
 A teammate who looks at the file, or whoever runs the storage, can see that this
-computer is offering something, when, and how many envelopes there are. That
-number hints at who the recipient is, if people have different numbers of
-computers. They could also have kept an older copy.
+computer is offering or answering something, when, and how many envelopes there
+are. That number hints at who the recipient is, if people have different numbers
+of computers. If two files change one after the other, that hints at who is
+answering whom. They could also have kept an older copy.
 """
 
 import json
@@ -20,7 +22,7 @@ from dataclasses import asdict, dataclass, replace
 
 from small_sea_manager import provisioning as p
 
-PURPOSE = "small-sea/live-offers/1"
+PURPOSE = "small-sea/live/1"
 
 
 class OffersRefused(ValueError):
@@ -37,8 +39,18 @@ class Offer:
     addresses: list[str]
 
 
-def offers_path(sender_device_key_id: bytes) -> str:
-    return f"runtime/live-offers/{sender_device_key_id.hex()}.json"
+@dataclass(frozen=True)
+class Reply:
+    """How the offer's sender can reach a computer that accepted it."""
+    offer_id: str
+    from_teammate_id: str
+    to_teammate_id: str
+    to_device_key: str
+    addresses: list[str]
+
+
+def live_path(sender_device_key_id: bytes) -> str:
+    return f"runtime/live/{sender_device_key_id.hex()}.json"
 
 
 def trusted_devices(root_dir, participant_hex, team_name) -> dict[bytes, frozenset[bytes]]:
@@ -57,22 +69,25 @@ def _header(team_id: bytes, sender: bytes) -> dict:
     return {"purpose": PURPOSE, "team_id": team_id.hex(), "sender_public_key": sender.hex()}
 
 
-def seal_offers(root_dir, participant_hex, team_name, offers: list[Offer]) -> tuple[str, bytes, set[str]]:
-    """Return the file's path, its contents, and the IDs of offers that nobody could be sent.
+def seal(root_dir, participant_hex, team_name, offers: list[Offer],
+         replies: list[Reply] = ()) -> tuple[str, bytes, set[str]]:
+    """Return the file's path, its contents, and the IDs of offers that nobody could be sent, or whose reply couldn't.
 
-    An offer can't be sent if none of the recipient's computers has published a prekey.
+    That happens if none of the recipient's computers has published a prekey.
     """
     team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
     private_key, public_key = p.get_current_team_device_key(root_dir, participant_hex, team_name)
     devices = trusted_devices(root_dir, participant_hex, team_name)
     header = _header(team_id, public_key)
     envelopes, unsent = [], set()
+    messages = [("offer", o, o.id, devices.get(bytes.fromhex(o.to_teammate_id), ())) for o in offers]
+    messages += [("reply", r, r.offer_id, [bytes.fromhex(r.to_device_key)]) for r in replies]
     engine = p._sqlite_engine(p._team_db_path(root_dir, participant_hex, team_name))
     try:
         with engine.begin() as conn:
-            for offer in offers:
+            for kind, message, offer_id, keys in messages:
                 bundles = []
-                for key in devices.get(bytes.fromhex(offer.to_teammate_id), ()):
+                for key in keys:
                     try:
                         bundle = p._load_device_prekey_bundle(
                             conn, p.key_id_from_public(key), team_id=team_id, trusted_public_key=key)
@@ -81,15 +96,15 @@ def seal_offers(root_dir, participant_hex, team_name, offers: list[Offer]) -> tu
                     if bundle is not None:
                         bundles.append((key, bundle))
                 if not bundles:
-                    unsent.add(offer.id)
-                envelopes += [_seal(header, bundle, {"for_device": key.hex(), "offer": asdict(offer)})
+                    unsent.add(offer_id)
+                envelopes += [_seal(header, bundle, {"for_device": key.hex(), kind: asdict(message)})
                               for key, bundle in bundles]
     finally:
         engine.dispose()
     secrets.SystemRandom().shuffle(envelopes)
     body = {**header, "envelopes": envelopes}
     signature = p._sign_bytes(private_key, p._json_bytes(body)).hex()
-    return (offers_path(p.key_id_from_public(public_key)),
+    return (live_path(p.key_id_from_public(public_key)),
             p._json_bytes({"body": body, "signature": signature}), unsent)
 
 
@@ -104,9 +119,9 @@ def _seal(header, bundle, contents) -> dict:
             "ratchet_message": p._serialize_encrypted_message(message)}
 
 
-def open_offers(root_dir, participant_hex, team_name, payload: bytes, *,
-                sender: bytes, sender_teammate_id: bytes) -> list[Offer]:
-    """Return the offers in a file that are for this computer.
+def unseal(root_dir, participant_hex, team_name, payload: bytes, *,
+           sender: bytes, sender_teammate_id: bytes) -> tuple[list[Offer], list[Reply]]:
+    """Return the offers and the replies in a file that are for this computer.
 
     `sender` is the device key whose file we asked for. The caller has checked
     that it belongs to a current teammate.
@@ -126,25 +141,29 @@ def open_offers(root_dir, participant_hex, team_name, payload: bytes, *,
         raise OffersRefused("The signature on these offers does not verify")
 
     identity, prekeys = _own_prekeys(root_dir, participant_hex, team_id)
-    offers = []
+    offers, replies = [], []
     for envelope in envelopes:
         contents = _open(header, envelope, identity, prekeys)
         if contents is None:
             continue  # for another computer
         try:
-            offer = Offer(**contents["offer"])
-            valid = (contents["for_device"], offer.from_teammate_id, offer.to_teammate_id) == (
+            if "reply" in contents:
+                found, kept = Reply(**contents["reply"]), replies
+                valid = found.to_device_key == public_key.hex() and len(bytes.fromhex(found.offer_id)) == 32
+            else:
+                found, kept = Offer(**contents["offer"]), offers
+                valid = (len(bytes.fromhex(found.id)) == 32 and isinstance(found.berth_id, str)
+                         and type(found.until) in (int, float))
+            valid = (valid and (contents["for_device"], found.from_teammate_id, found.to_teammate_id) == (
                 public_key.hex(), sender_teammate_id.hex(), self_in_team.hex())
-            valid = (valid and len(bytes.fromhex(offer.id)) == 32 and isinstance(offer.berth_id, str)
-                     and type(offer.until) in (int, float) and isinstance(offer.addresses, list)
-                     and all(isinstance(a, str) for a in offer.addresses))
+                and isinstance(found.addresses, list) and all(isinstance(a, str) for a in found.addresses))
         except (KeyError, TypeError, ValueError) as exn:
-            raise OffersRefused("An offer is malformed") from exn
+            raise OffersRefused("An offer or reply is malformed") from exn
         if not valid:
             # Such as somebody else's envelope, copied into the sender's own file.
-            raise OffersRefused("An offer names other people or computers than its file does")
-        offers.append(offer)
-    return offers
+            raise OffersRefused("An offer or reply names other people or computers than its file does")
+        kept.append(found)
+    return offers, replies
 
 
 def _own_prekeys(root_dir, participant_hex, team_id):

@@ -89,7 +89,7 @@ WebRTC needs a step between: Bob's Hub must first tell hers how to reach him.
 - Bob's Hub writes a sealed reply to his own storage, as Alice's does with invitations.
 - Alice's Hub opens it only if one of Bob's computers signed it, for an invitation that's still open.
   By her own view of the team, he must still be a member.
-- If two of Bob's computers answer, her Hub takes the first that it sees and tells the other, as it does now.
+- If two of Bob's computers answer, her Hub takes the first that it connects to and tells the other, as it does now.
 - Whoever can read the storage learns that someone replied, and when. Write that down with the other known gaps.
 
 Each Hub may write only the results listed in [its spec](../packages/small-sea-hub/spec.md), so add this one.
@@ -100,6 +100,12 @@ If only his computer can be reached from the internet, it tells Alice's Hub wher
 
 Our guess: with storage alone, this adds up to another minute, because now both Hubs wait for news.
 With notifications it adds less than a second.
+
+**Done, for Iroh.**
+If Bob's Hub can't reach Alice's within 10 seconds, it leaves a reply, and hers calls back.
+So a session needs only one of the two to be reachable.
+Both guesses were right: [0.2 seconds, and 30 to 48](../Experiments/rendezvous/README.md).
+The 10 seconds are now the longest part when notifications work, so in step 4 Bob's Hub might reply sooner.
 
 ## 4. WebRTC as a second way
 

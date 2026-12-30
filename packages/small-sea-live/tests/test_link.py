@@ -79,6 +79,41 @@ def test_a_computer_without_the_expected_key_cannot_answer():
     _run(story)
 
 
+def test_the_host_can_call_a_guest_that_could_not_reach_it():
+    async def story(host, alice, guest, bob):
+        async def call(admit):
+            async def take():
+                return await link.take_call(await guest.accept_next(), alice, SESSION)
+
+            return await asyncio.gather(
+                link.call_back(host, bob, link.addresses_of(guest), admit, lambda: 12.5), take(),
+                return_exceptions=True)
+
+        seen = []
+        at_alice, (at_bob, seconds_left) = await call(lambda *caller: seen.append(caller))
+        assert seen == [(bob, SESSION)] and seconds_left == 12.5
+        assert link.send(at_alice, b"by the main gate")
+        assert await link.receive(at_bob) == b"by the main gate"
+
+        nothing, refused = await call(lambda *caller: link.ANSWERED_ELSEWHERE)
+        assert nothing is None and refused.code == link.ANSWERED_ELSEWHERE
+
+    _run(story)
+
+
+def test_a_guest_takes_calls_only_from_its_host():
+    async def story(stranger, _stranger, guest, bob):
+        calling = asyncio.create_task(link.call_back(
+            stranger, bob, link.addresses_of(guest), lambda *caller: None, lambda: 12.5))
+        _secret, alice = _key()
+        assert await link.take_call(await guest.accept_next(), alice, SESSION) is None
+        with pytest.raises(link.Closed) as closed:
+            await calling
+        assert closed.value.code == link.REFUSED
+
+    _run(story)
+
+
 def test_the_endpoint_listens_only_where_we_asked():
     async def story(listener, _alice, _dialer, _bob):
         assert {a.rsplit(":", 1)[0] for a in listener.bound_sockets()} == {"127.0.0.1", "[::1]"}
