@@ -13,6 +13,20 @@ Three questions:
 2. What must every way of connecting do, so that apps needn't care which one is in use?
 3. When two teammates have different services, who chooses, and what does each of them see?
 
+A way to connect (Iroh, WebRTC) isn't the same thing as a service that helps it (a relay, Tailscale).
+We won't model that yet, but we'll keep the two apart: an invitation lists addresses and ways to connect, and never says "Alice has Cloudflare".
+
+What one person brings should help the other, whoever started the session.
+So keep these in view when deciding what goes into an invitation and a reply:
+
+| Alice brings | Bob brings | In this branch |
+| --- | --- | --- |
+| Nothing extra | Nothing extra | Try it |
+| A relay | Nothing extra | Try it |
+| Nothing extra | A relay | Try it |
+| A relay | A different relay | Keep in mind |
+| A computer that the internet can reach | Nothing extra, or the other way round | Keep in mind |
+
 The testbed is [Rendezvous](../Experiments/rendezvous/README.md), between two real laptops.
 One stays at home, and the other is away and reaches it over Tailscale.
 
@@ -22,13 +36,18 @@ The home laptop is Alice, and stays open.
 The one that's away is Bob.
 
 - **Over Tailscale.**
-  `try_it.py start --away bob --address <the home laptop's Tailscale address>` should already work, with storage and notifications also going over Tailscale.
+  `try_it.py start --away bob --ntfy --address <the home laptop's Tailscale address>` should already work, with storage and notifications also going over Tailscale.
   This shows what Tailscale gives a team that has it.
 - **Without Tailscale carrying the session.**
   Tailscale has to stay on, because it's how we reach the home laptop.
   So add a trial setting that keeps live sessions off its addresses.
   Leaving them out of the invitation may not be enough, because Iroh can switch to a better path after it connects.
-  Check the Hub's log for the path it really used.
+- **First, prove that we'd notice.**
+  Tailscale gives each computer an IPv4 and an IPv6 address, and the Hub's log calls the IPv6 one "the local network".
+  Fix that, and log every path that a session uses.
+  Run once with Tailscale allowed, to see the log catch it.
+  Check too that neither laptop sends its ordinary traffic through Tailscale (an exit node or a subnet route).
+  Until all that holds, we can't say anything about direct connections.
 
 Write down a guess first, and run each case three times.
 Then do the trials in [#331](https://github.com/benjaminy/small-sea-collective/issues/331) that need only Bob's lid and Wi-Fi.
@@ -45,6 +64,7 @@ Nothing here touches the Hub.
   Measure the delay, and what happens when the relay's short-lived password expires.
 - **One account or two?**
   Give only Alice the relay's password, and see if Bob can still connect.
+  Then give it only to Bob.
 - **A network that blocks UDP.**
   See if the relay still works over TLS on port 443, which is what a strict office or hotel might allow.
 - **Which Python package?**
@@ -71,12 +91,19 @@ WebRTC needs a step between: Bob's Hub must first tell hers how to reach him.
 
 Each Hub may write only the results listed in [its spec](../packages/small-sea-hub/spec.md), so add this one.
 
+The reply isn't only for WebRTC.
+It can carry the address that a relay gave Bob.
+If only his computer can be reached from the internet, it tells Alice's Hub where to dial.
+
 Our guess: with storage alone, this adds up to another minute, because now both Hubs wait for news.
 With notifications it adds less than a second.
 
 ## 4. WebRTC as a second way
 
-- Put it beside [`link.py`](../packages/small-sea-live/small_sea_live/link.py), with the same few operations.
+- Build it separately from [`link.py`](../packages/small-sea-live/small_sea_live/link.py), and don't force it into the same shape.
+  That shape came from Iroh, where Alice listens and Bob dials.
+  What the two share may sit higher up, and include the exchange of invitation and reply.
+  Accept some duplication until we've seen both.
 - **Prove who is there.**
   Iroh checks each computer's team key itself, and WebRTC doesn't.
   Each side makes a new certificate for the session, and puts its fingerprint in the sealed invitation or reply.
@@ -93,14 +120,38 @@ With notifications it adds less than a second.
 
 Micro tests: a stranger who has the relay's password still can't join; a swapped fingerprint is refused; a removed teammate's reply is ignored; Rendezvous passes its story either way, with no change to the app.
 
-Then run it between the two laptops, with and without the relay.
+Then run it between the two laptops, with no relay, with Alice's, and with Bob's.
+
+### A hard case to think through, and not build
+
+Alice and Bob are connected directly by Iroh, and Alice also has a relay.
+Bob moves to a network where the direct connection stops working.
+
+We expect that this is still the same session, with the same ID and end time.
+The computer that answered may already come back without asking anyone, so changing to WebRTC should need no new invitation, and Bob shouldn't have to accept again.
+Two things are open:
+
+- WebRTC may need another invitation and reply through storage, which could take minutes without notifications.
+- The relay's company would now see both people's internet addresses. Should that happen without telling them?
 
 ## 5. Write down what the two had in common
 
-- What every way must do.
-  A first guess: prove which teammate's computer is there, keep messages unreadable to whoever carries them, say when the connection is lost, and say what kind of path it uses.
-- What differed, and which of those differences an app has to know about.
-- For Cloudflare: what improved, what it cost, and what it learns about the people using it.
+We're done when we can fill this in with what we saw, and not with what we expect.
+
+| Question | Iroh | WebRTC |
+| --- | --- | --- |
+| What must the inviting Hub know? | | |
+| What must the answering Hub know? | | |
+| What must pass through storage? | | |
+| What can either teammate contribute? | | |
+| What survives a change of network? | | |
+| How does each Hub know whom it's talking to? | | |
+| What does someone in the middle learn? | | |
+| What does an app's author have to know? | | |
+
+Then say:
+
+- For Cloudflare: what improved, what it cost, and what it asked of the person who brought it.
 - Whether the abstraction is worth building now, and which third way would test it best.
 
 Put the results in the experiment READMEs, the [Small Sea Live](../packages/small-sea-live/README.md) documents and the Hub spec, update #331, and delete this file.
