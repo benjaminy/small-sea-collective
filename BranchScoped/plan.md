@@ -140,6 +140,28 @@ Micro tests: a stranger who has the relay's password still can't join; a swapped
 
 Then run it between the two laptops, with no relay, with Alice's, and with Bob's.
 
+**The connection works by itself, and the Hub doesn't use it yet.**
+It's in [`webrtc.py`](../packages/small-sea-live/small_sea_live/webrtc.py). What we learned:
+
+- Each side refuses the other if its certificate isn't the one named in the invitation or reply.
+- With our own checks, both sides noticed a stopped relay within 25 seconds.
+- If a relay's UDP address doesn't answer, it tries the next, such as TLS. That takes 5 seconds.
+- By default, `aiortc` asks Google's server for our public address. We turn that off.
+- `aiortc` gives up on a late answer after about a minute, so we make it keep waiting.
+  Without notifications, connecting can take up to 30 seconds more once Alice has Bob's reply.
+- Only one computer can answer each WebRTC invitation.
+- It adds about 45 MB of video code that we don't use.
+
+How to join it to the Hub:
+
+- Alice's Hub makes a separate WebRTC invitation for each of Bob's computers, and seals each for that computer alone.
+- Bob's Hub tries Iroh for 10 seconds, and then leaves one reply that serves both ways.
+- The first way to connect is used.
+  If Iroh connects later, it takes over, because it's direct and costs nobody anything.
+- After a loss, Alice's Hub writes a new WebRTC invitation, and Bob's answers it without asking him.
+- If only Bob has a relay, Alice's Hub must first learn of it from his reply and then write a new invitation.
+  That costs one more trip through storage.
+
 ### A hard case to think through, and not build
 
 Alice and Bob are connected directly by Iroh, and Alice also has a relay.

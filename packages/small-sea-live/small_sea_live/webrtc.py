@@ -1,0 +1,247 @@
+"""Connect two Hubs using WebRTC, and pass small messages one way.
+
+This is the second way. link.py, with Iroh, is the first. WebRTC can also go
+through a relay (TURN), which helps when neither computer can reach the other.
+
+The two sides must swap descriptions before they connect: the host makes one,
+and the guest answers with another. A description holds addresses, a password
+for this one connection, and the fingerprint of a certificate made for it.
+Whoever carries the descriptions must keep them secret and prove who wrote
+them. Then only those two computers can connect to each other, and a relay
+sees where they are but not what they say (RFC 8827).
+
+Nothing here knows about teams, or whose relay it is.
+"""
+
+import asyncio
+import json
+import time
+from typing import Callable
+
+from aiortc import (
+    RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription)
+from aiortc.exceptions import InvalidStateError
+
+from small_sea_live.link import GAVE_UP, MAX_MESSAGE_BYTES, Closed
+
+# aiortc's checks took 97 seconds to notice that a relay had cut us off. These are ours.
+CHECK_SECONDS = 5
+LOST_SECONDS = 20
+
+# aioice waits longer and longer between tries, up to 32 seconds, so that's how
+# long it can take after the host has the answer.
+CONNECT_SECONDS = 40
+
+_NO_MORE_ADDRESSES = "a=end-of-candidates\r\n"
+
+
+class Connection:
+    """One side of a connection, from before the two have found each other until it closes."""
+
+    def __init__(self, relays: list[dict]):
+        """`relays` are like a browser's RTCIceServer: a list of "urls", and to use a relay, "username" and "credential"."""
+        # None would mean Google's server.
+        self._peer = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**r) for r in relays]))
+        # Both sides know that there are two channels, so neither has to announce them.
+        self._control = self._peer.createDataChannel("control", negotiated=True, id=0)
+        self._messages = self._peer.createDataChannel(
+            "messages", negotiated=True, id=1, ordered=False, maxRetransmits=0)
+        self._open, self._closed, self._let_in = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self._code, self._seconds_left, self._last_heard = None, None, time.monotonic()
+        self._arrived = asyncio.Queue()
+        self._tasks = set()
+        self._control.on("open", self._open.set)
+        self._control.on("message", self._heard)
+        self._messages.on("message", self._message)
+        self._peer.on("connectionstatechange", self._state_changed)
+
+    @property
+    def description(self) -> str:
+        return self._peer.localDescription.sdp
+
+    def _state_changed(self):
+        if self._peer.connectionState in ("failed", "closed"):
+            self._end(None)
+
+    def _message(self, message):
+        self._last_heard = time.monotonic()
+        # The other side is a teammate's computer, but it may be broken.
+        if isinstance(message, bytes) and len(message) <= MAX_MESSAGE_BYTES:
+            self._arrived.put_nowait(message)
+
+    def _heard(self, message):
+        self._last_heard = time.monotonic()
+        try:
+            said = json.loads(message)
+            if "closed" in said:
+                code = int(said["closed"])
+                self._end(None if code == GAVE_UP else code)
+            elif "seconds_left" in said:
+                self._seconds_left = float(said["seconds_left"])
+                self._let_in.set()
+        except (TypeError, ValueError):
+            self._end(None)
+
+    def _say(self, **what) -> bool:
+        try:
+            self._control.send(json.dumps(what))
+            return True
+        except InvalidStateError:
+            return False
+
+    def _end(self, code):
+        if not self._closed.is_set():
+            self._code = code
+            self._closed.set()
+            self._arrived.put_nowait(None)
+            self._start(self._peer.close())
+
+    def _start(self, work):
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)  # or Python may forget it
+        task.add_done_callback(self._tasks.discard)
+
+    async def _keep_checking(self):
+        """Notice when we've lost each other. An app may be quiet for as long as it likes."""
+        while not self._closed.is_set():
+            self._say()
+            await asyncio.sleep(CHECK_SECONDS)
+            if time.monotonic() - self._last_heard > LOST_SECONDS:
+                self._end(None)
+
+    async def _until(self, event: asyncio.Event):
+        """Wait for this, or raise Closed if the connection closes first."""
+        waiting = [asyncio.ensure_future(e.wait()) for e in (event, self._closed)]
+        try:
+            await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in waiting:
+                task.cancel()
+        if self._closed.is_set():
+            raise Closed(self._code)
+
+    # Once connected. These match link.py's.
+
+    def send(self, message: bytes) -> bool:
+        """Send without waiting. It may be lost or overtaken. Return False if the connection has closed."""
+        if len(message) > MAX_MESSAGE_BYTES:
+            raise ValueError(f"A live message can be at most {MAX_MESSAGE_BYTES} bytes, not {len(message)}")
+        if self._closed.is_set():
+            return False
+        try:
+            self._messages.send(message)
+            return True
+        except InvalidStateError:
+            return False
+
+    async def receive(self) -> bytes:
+        """Wait for the next message. Raises Closed when there won't be one."""
+        message = None if self._closed.is_set() else await self._arrived.get()
+        if message is None:
+            raise Closed(self._code)
+        return message
+
+    async def wait_closed(self) -> int | None:
+        """Wait for the connection to end, and return the other side's code, or None if it was lost."""
+        await self._closed.wait()
+        return self._code
+
+    async def close(self, code: int) -> None:
+        """Tell the other side why, if we can still reach it, and let go."""
+        if not self._closed.is_set() and self._say(closed=code):
+            try:
+                async with asyncio.timeout(1):
+                    await self._closed.wait()  # it closes as soon as it hears
+            except TimeoutError:
+                pass
+        self._end(None)
+        await self._peer.close()
+
+
+async def _describe(relays, describe) -> Connection:
+    """Make our description, trying each relay address in turn until one works.
+
+    A network may block some of them. aiortc looks at only the first of each kind.
+    """
+    helpers = [r for r in relays if "username" not in r]
+    ways = [{**r, "urls": [url]} for r in relays if "username" in r for url in r["urls"]]
+    for i, way in enumerate(ways or [None]):
+        connection = Connection(helpers + ([way] if way else []))
+        try:
+            await describe(connection._peer)
+        except BaseException:
+            await connection._peer.close()
+            raise
+        if way is None or i == len(ways) - 1 or " typ relay" in connection.description:
+            return connection
+        await connection._peer.close()
+
+
+# The host's side
+
+
+async def invite(relays: list[dict]) -> Connection:
+    """Make the first description. Only one computer can answer it. Networks that block UDP can add 5 seconds or more."""
+    async def describe(peer):
+        await peer.setLocalDescription(await peer.createOffer())
+
+    return await _describe(relays, describe)
+
+
+async def let_in(connection: Connection, answer: str, admit: Callable[[], int | None],
+                 seconds_left: Callable[[], float]) -> bool:
+    """Connect to the guest that wrote this answer, or refuse it and return False.
+
+    `admit` returns None to let it in, or the code to close with. We call it once
+    the guest has proved that the answer is its own.
+
+    Raises Closed if we can't connect.
+    """
+    try:
+        async with asyncio.timeout(CONNECT_SECONDS):
+            await connection._peer.setRemoteDescription(RTCSessionDescription(answer, "answer"))
+            await connection._until(connection._open)
+    except (TimeoutError, ValueError, InvalidStateError) as exn:
+        await connection.close(GAVE_UP)
+        raise Closed(None) from exn
+    except BaseException:
+        await connection.close(GAVE_UP)
+        raise
+    code = admit()
+    if code is not None:
+        await connection.close(code)
+        return False
+    connection._say(seconds_left=max(0, seconds_left()))
+    connection._last_heard = time.monotonic()
+    connection._start(connection._keep_checking())
+    return True
+
+
+# The guest's side
+
+
+async def answer(invitation: str, relays: list[dict]) -> Connection:
+    """Answer the host's description with our own, and start trying to connect.
+
+    Raises ValueError if we can't understand the invitation.
+    """
+    # The host may not get our answer for a minute. aioice gives up sooner,
+    # unless it thinks that the host may still send more addresses.
+    offer = RTCSessionDescription(invitation.replace(_NO_MORE_ADDRESSES, ""), "offer")
+
+    async def describe(peer):
+        await peer.setRemoteDescription(offer)
+        await peer.setLocalDescription(await peer.createAnswer())
+
+    return await _describe(relays, describe)
+
+
+async def wait_to_be_let_in(connection: Connection) -> float:
+    """Wait until the host lets us in, and return the seconds left as its clock has it.
+
+    Raises Closed if it won't, or if the connection fails. It may never happen, so the caller sets a limit.
+    """
+    await connection._until(connection._let_in)
+    connection._last_heard = time.monotonic()
+    connection._start(connection._keep_checking())
+    return connection._seconds_left

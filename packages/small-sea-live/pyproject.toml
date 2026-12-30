@@ -3,6 +3,7 @@ name = "small-sea-live"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "aiortc>=1.18.0",
     "iroh>=2.0.0",
 ]
 
