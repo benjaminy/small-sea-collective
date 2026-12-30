@@ -8,9 +8,10 @@ Alice writes in School Parents, Bob and Dee each carry her post into Book Club, 
 `test_hedgerow.py` runs a real Hub process for each of them and for two readers, with MinIO as storage.
 
 ```
-.venv/bin/python -m pytest -q -s Experiments/hedgerow
+PATH="$PWD/.venv/bin:$PATH" python -m pytest -q -s Experiments/hedgerow
 ```
 
+The `PATH` is there so that Git can find `small-sea-git-sign`.
 It needs MinIO and no accounts.
 Run it with `-s` to read the cards.
 
@@ -81,9 +82,11 @@ What this costs, and what it doesn't settle:
 - It proves nothing to Kim.
   Kim still has Jo's word.
 - Jo's other computers don't get it.
+- If the reminder survives but the saved copy it points to is gone, the app fails with an error.
+  It should at least say that Dee brought the card.
 
 Whether people will ask, and answer, is something only people can show.
-[Ask Jo](ask-jo.md) is a script for trying it.
+[Ask Jo](ask-jo.md) is a script for trying it, and [#332](https://github.com/benjaminy/small-sea-collective/issues/332) has the open questions.
 Nobody has run it yet.
 
 ## What we haven't tried
