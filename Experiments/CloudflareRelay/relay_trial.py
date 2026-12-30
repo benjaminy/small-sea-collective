@@ -6,11 +6,15 @@ needs Docker. Alice, Bob and a relay (coturn) each get a container, in a Docker
 network that can't reach anything else. In some trials a firewall blocks all
 UDP to and from one of them. Nothing here touches the Hub.
 
-    python3 Experiments/CloudflareRelay/relay_trial.py --cloudflare KEY_FILE
+    python3 Experiments/CloudflareRelay/relay_trial.py --cloudflare /path/to/providers.toml
 
-lets the containers reach the internet, and uses Cloudflare's relay. KEY_FILE
-lives outside the repository and holds {"key_id": "...", "api_token": "..."}.
-Don't print it or commit it.
+lets the containers reach the internet, and uses Cloudflare's relay. The file
+is the one that Experiments/real_providers uses, outside the repository. It
+needs the two values that Cloudflare shows for a new TURN app:
+
+    [cloudflare_turn]
+    key_id = "..."     # the Turn Token ID
+    api_token = "..."  # shown only once
 """
 
 import argparse
@@ -25,6 +29,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+import tomllib
 import urllib.request
 from typing import NamedTuple
 
@@ -263,7 +268,8 @@ def docker(*args, **more):
     return subprocess.run(["docker", *args], check=True, text=True, **more)
 
 
-def main(key_file):
+def main(providers):
+    key = tomllib.loads(pathlib.Path(providers).read_text())["cloudflare_turn"] if providers else None
     docker("build", "-q", "-t", IMAGE, "-", stdout=subprocess.DEVNULL, input=(
         "FROM python:3.12-slim\n"
         "RUN apt-get -qq update && apt-get -qq install -y iptables >/dev/null\n"
@@ -279,12 +285,11 @@ def main(key_file):
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         mounts = ["-v", f"{pathlib.Path(__file__).resolve()}:/relay_trial.py:ro"]
-        docker("network", "create", *([] if key_file else ["--internal"]), tag, stdout=subprocess.DEVNULL)
+        docker("network", "create", *([] if key else ["--internal"]), tag, stdout=subprocess.DEVNULL)
         try:
-            if key_file is None:
+            if key is None:
                 secret = secrets.token_hex(16)
-                key_file = folder / "secret"
-                key_file.write_text(json.dumps({"coturn": secret}))
+                key = {"coturn": secret}
                 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                                 "-subj", "/CN=relay", "-addext", "subjectAltName=DNS:relay",
                                 "-keyout", folder / "key.pem", "-out", folder / "cert.pem"],
@@ -297,10 +302,11 @@ def main(key_file):
                         "--log-file=stdout", "--no-cli", "--use-auth-secret", f"--static-auth-secret={secret}",
                         "--realm=trial", "--cert=/cert.pem", "--pkey=/key.pem", *more)
                 time.sleep(2)
+            (folder / "secret").write_text(json.dumps(key))  # none of the other providers' keys
             peers = ["--cap-add", "NET_ADMIN", *mounts]  # for the firewall
             script = [IMAGE, "python", "-u", "/relay_trial.py", "--as"]
             run("bob", *peers, *script, "bob")
-            run("alice", *peers, "-v", f"{pathlib.Path(key_file).resolve()}:/secret:ro", *script, "alice", wait=True)
+            run("alice", *peers, "-v", f"{folder}/secret:/secret:ro", *script, "alice", wait=True)
         finally:
             subprocess.run(["docker", "rm", "-f", *started], capture_output=True)
             subprocess.run(["docker", "network", "rm", tag], capture_output=True)
@@ -308,7 +314,7 @@ def main(key_file):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cloudflare", metavar="KEY_FILE")
+    parser.add_argument("--cloudflare", metavar="PROVIDERS_TOML")
     parser.add_argument("--as", dest="who", choices=("alice", "bob"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.who:
