@@ -69,7 +69,7 @@ Nothing here touches the Hub.
   See if the relay still works over TLS on port 443.
   Block it for the person who brought the relay, for the other, and for both.
   Our guess is that whoever can't send UDP needs a password, even if the relay isn't theirs.
-  With a local relay, [that was right](../Experiments/CloudflareRelay/NOTES.md#local-results-december-30-2026).
+  [That was right](../Experiments/CloudflareRelay/NOTES.md#cloudflare-results-december-30-2026), with a local relay and with Cloudflare's.
 - **Which Python package?**
   `aiortc` is the obvious one.
   We haven't confirmed that it supports TLS to a relay, so check that first.
@@ -121,9 +121,11 @@ With notifications it adds less than a second.
   He needs it if his network blocks UDP, and her Hub can't know that in advance.
   If the relay is Bob's, his Hub does the same in his reply.
   He could use her allowance until the password expires, which is fine between teammates.
-  Change this if Cloudflare turns out to behave differently from the local relay.
+  It must last as long as the session, because Cloudflare cuts the connection off soon after it expires.
   For this pilot the key comes from a file outside the repository.
   A real one belongs in the Manager.
+- **Notice silence ourselves.**
+  The Python package can say "connected" for 40 seconds or more after messages stop, so the Hub must keep its own watch.
 
 Micro tests: a stranger who has the relay's password still can't join; a swapped fingerprint is refused; a removed teammate's reply is ignored; Rendezvous passes its story either way, with no change to the app.
 

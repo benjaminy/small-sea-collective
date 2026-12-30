@@ -15,6 +15,10 @@ needs the two values that Cloudflare shows for a new TURN app:
     [cloudflare_turn]
     key_id = "..."     # the Turn Token ID
     api_token = "..."  # shown only once
+
+Each run ends by watching what happens after a password expires. That can take
+ten minutes with Cloudflare, so --only trials leaves it out, and --only expiry
+does nothing else.
 """
 
 import argparse
@@ -181,7 +185,7 @@ async def pings(channel, _me):
     return times
 
 
-async def all_trials(relay_at, short_lived, lasts, watch_seconds, stun):
+async def all_trials(relay_at, short_lived, lasts, watch_seconds, stun, only):
     """`relay_at(url)` gives a relay reached that way, and `short_lived()` one whose password lasts `lasts` seconds."""
     alice = Alice(stun)
 
@@ -190,7 +194,7 @@ async def all_trials(relay_at, short_lived, lasts, watch_seconds, stun):
 
     async with await asyncio.start_server(called, "0.0.0.0", 9000, limit=2**20):
         print(f"{PINGS} messages of {len(MESSAGE)} bytes in each trial. The names say who has a password.")
-        for trial in TRIALS:
+        for trial in () if only == "expiry" else TRIALS:
             relays = [url and relay_at(url) for url in (trial.alice, trial.bob)]
             times, hers, bobs = await alice.run(trial, relays, pings)
             if times is None:
@@ -199,31 +203,37 @@ async def all_trials(relay_at, short_lived, lasts, watch_seconds, stun):
                 print(f"{trial.name:28} there and back {statistics.median(times):6.1f} ms "
                       f"(slowest {max(times):.0f}), alice {hers}, bob {bobs}")
 
-        # By itself, so that nothing else can delay its messages.
-        issued = time.monotonic()
-        relay = short_lived()
-        last, states = 0.0, []
-
-        async def until_it_stops(channel, me):
-            def arrived(_message):
-                nonlocal last
-                last = time.monotonic() - issued
-
-            channel.on("message", arrived)
-            me.on("connectionstatechange", lambda: states.append(
-                f"{me.connectionState} at {time.monotonic() - issued:.0f} s"))
-            while time.monotonic() - issued < watch_seconds and channel.readyState == "open":
-                channel.send(MESSAGE)
-                await asyncio.sleep(1)
-            return ', '.join(states) or 'still connected'
-
-        ended, *_paths = await alice.run(Trial("expiry", UDP, UDP), [relay, relay], until_it_stops)
-        print(f"{f'the password lasts {lasts} s':28} " + (
-            f"last message came back at {last:.0f} s of {time.monotonic() - issued:.0f}. "
-            f"Alice's side: {ended}" if ended else "didn't connect"))
+        if only != "trials":
+            await expiry(alice, short_lived, lasts, watch_seconds)
         _reader, writer = await alice.callers.get()
         await say(writer, None)
         writer.close()  # the server waits for this
+
+
+async def expiry(alice, short_lived, lasts, watch_seconds):
+    """By itself, so that nothing else can delay its messages."""
+    issued = time.monotonic()
+    relay = short_lived()
+    last, states = 0.0, []
+
+    async def until_it_stops(channel, me):
+        def arrived(_message):
+            nonlocal last
+            last = time.monotonic() - issued
+
+        channel.on("message", arrived)
+        me.on("connectionstatechange", lambda: states.append(
+            f"{me.connectionState} at {time.monotonic() - issued:.0f} s"))
+        while (time.monotonic() - issued < watch_seconds and channel.readyState == "open"
+               and time.monotonic() - issued - last < 40):
+            channel.send(MESSAGE)
+            await asyncio.sleep(1)
+        return ', '.join(states) or 'still connected'
+
+    ended, *_paths = await alice.run(Trial("expiry", UDP, UDP), [relay, relay], until_it_stops)
+    print(f"{f'the password lasts {lasts} s':28} " + (
+        f"last message came back at {last:.0f} s of {time.monotonic() - issued:.0f}. "
+        f"Alice's side: {ended}" if ended else "didn't connect"))
 
 
 # Relays
@@ -251,14 +261,15 @@ def _cloudflare(key, seconds, url):
             "credential": found["credential"]}
 
 
-async def as_alice():
+async def as_alice(only):
     secret = json.loads(pathlib.Path("/secret").read_text())
     if "api_token" in secret:
-        await all_trials(lambda url: _cloudflare(secret, 600, url), lambda: _cloudflare(secret, 30, UDP), 30, 90,
-                         "stun:stun.cloudflare.com:3478")
+        await all_trials(lambda url: _cloudflare(secret, 600, url), lambda: _cloudflare(secret, 60, UDP), 60, 660,
+                         "stun:stun.cloudflare.com:3478", only)  # they allow no less than 60 seconds
     else:
         await all_trials(lambda url: _coturn("relay", secret["coturn"], 600, url),
-                         lambda: _coturn("short-relay", secret["coturn"], 10, UDP), 10, 30, "stun:relay:3478")
+                         lambda: _coturn("short-relay", secret["coturn"], 10, UDP), 10, 30, "stun:relay:3478",
+                         only)
 
 
 # Containers
@@ -268,7 +279,7 @@ def docker(*args, **more):
     return subprocess.run(["docker", *args], check=True, text=True, **more)
 
 
-def main(providers):
+def main(providers, only):
     key = tomllib.loads(pathlib.Path(providers).read_text())["cloudflare_turn"] if providers else None
     docker("build", "-q", "-t", IMAGE, "-", stdout=subprocess.DEVNULL, input=(
         "FROM python:3.12-slim\n"
@@ -306,7 +317,8 @@ def main(providers):
             peers = ["--cap-add", "NET_ADMIN", *mounts]  # for the firewall
             script = [IMAGE, "python", "-u", "/relay_trial.py", "--as"]
             run("bob", *peers, *script, "bob")
-            run("alice", *peers, "-v", f"{folder}/secret:/secret:ro", *script, "alice", wait=True)
+            run("alice", *peers, "-v", f"{folder}/secret:/secret:ro", *script, "alice",
+                *(["--only", only] if only else []), wait=True)
         finally:
             subprocess.run(["docker", "rm", "-f", *started], capture_output=True)
             subprocess.run(["docker", "network", "rm", tag], capture_output=True)
@@ -315,9 +327,10 @@ def main(providers):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cloudflare", metavar="PROVIDERS_TOML")
+    parser.add_argument("--only", choices=("trials", "expiry"))
     parser.add_argument("--as", dest="who", choices=("alice", "bob"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.who:
-        asyncio.run(as_alice() if args.who == "alice" else bob())
+        asyncio.run(as_alice(args.only) if args.who == "alice" else bob())
     else:
-        main(args.cloudflare)
+        main(args.cloudflare, args.only)

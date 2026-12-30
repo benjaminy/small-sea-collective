@@ -162,7 +162,7 @@ curl -H "Authorization: Bearer [API Token]" -H "Content-Type: application/json" 
 [`relay_trial.py`](relay_trial.py) sends 100 small messages there and back between two WebRTC peers written in Python (`aiortc` 1.18.0).
 These runs used a relay on one computer (coturn 4.19.2), in a Docker network that can't reach anything else.
 Alice and Bob each had a container.
-It hasn't been run against Cloudflare yet.
+The [same trials through Cloudflare](#cloudflare-results-december-30-2026) are below.
 
 | Who has a relay | Connected? | Path |
 | --- | --- | --- |
@@ -190,12 +190,32 @@ It hasn't been run against Cloudflare yet.
 
 - **Behind a home router, the person without a password must also learn their own public address,** or the relay won't accept their messages.
   A server tells them (STUN), and needs no password for it.
-  The script asks for this, but these containers had no router between them, so it hasn't been tested.
+  These containers had no router between them, so only the Cloudflare runs show this.
 - **`aiortc` reaches a relay over TLS.** We hadn't been able to confirm that from its documentation.
 - **When the password expired, coturn kept going.**
   The password lasted 10 seconds, and in the longest run messages still came back 45 seconds after it was issued.
-  Cloudflare's documentation says it disconnects soon after, so this needs a run there.
+  Cloudflare doesn't.
 - The times say nothing about real delays, because everything was on one computer.
+
+## Cloudflare Results (December 30, 2026)
+
+The same script, with `--cloudflare`, sent the same messages through Cloudflare's relay.
+Alice and Bob were containers on one Mac, behind one home router, so this isn't yet two people in two places.
+We ran every trial twice, with the same results.
+
+- **Who can connect is the same as with the local relay,** in all 15 trials, including those that block UDP.
+  One person's relay is enough, and whoever can't send UDP needs a password.
+- **It works over TCP on port 80 and TLS on port 443,** no slower than over UDP.
+- **A message took about 30 ms there and back,** and the slowest in each trial took between 90 and 530 ms.
+  Each message crossed the Mac's own internet connection both ways.
+- **The person without a password must know their own public address.**
+  Without Cloudflare's address server (STUN), neither one-sided trial connected, in two tries each. With it, both did.
+  Asking takes no password.
+- **Cloudflare won't make a password that lasts less than 60 seconds.** It answers "invalid argument".
+- **When the password expires, Cloudflare cuts the connection off within about two minutes,** unlike our local relay.
+  With a 60-second password, the last message came back at 157, 167 and 170 seconds. With a 120-second one, it was 146.
+- **`aiortc` was slow to notice.**
+  In all four runs it still said "connected" when we gave up, 40 seconds after the last message.
 
 ## Smoke-Test Results
 
