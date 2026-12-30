@@ -65,8 +65,11 @@ Nothing here touches the Hub.
 - **One account or two?**
   Give only Alice the relay's password, and see if Bob can still connect.
   Then give it only to Bob.
-- **A network that blocks UDP.**
-  See if the relay still works over TLS on port 443, which is what a strict office or hotel might allow.
+- **A network that blocks UDP,** as a strict office or hotel might.
+  See if the relay still works over TLS on port 443.
+  Block it for the person who brought the relay, for the other, and for both.
+  Our guess is that whoever can't send UDP needs a password, even if the relay isn't theirs.
+  With a local relay, [that was right](../Experiments/CloudflareRelay/NOTES.md#local-results-december-30-2026).
 - **Which Python package?**
   `aiortc` is the obvious one.
   We haven't confirmed that it supports TLS to a relay, so check that first.
@@ -114,7 +117,11 @@ With notifications it adds less than a second.
   Bob's Hub tries those it knows, Iroh first.
   If they have none in common, or none works, both screens say so.
 - **The relay's key stays out of apps and out of the invitation.**
-  Alice's Hub uses it to make a password that expires, and seals that for Bob only if step 2 shows that he needs one.
+  Alice's Hub uses it to make a password that expires, and seals that for Bob in every invitation.
+  He needs it if his network blocks UDP, and her Hub can't know that in advance.
+  If the relay is Bob's, his Hub does the same in his reply.
+  He could use her allowance until the password expires, which is fine between teammates.
+  Change this if Cloudflare turns out to behave differently from the local relay.
   For this pilot the key comes from a file outside the repository.
   A real one belongs in the Manager.
 

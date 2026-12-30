@@ -160,7 +160,8 @@ curl -H "Authorization: Bearer [API Token]" -H "Content-Type: application/json" 
 ## Local Results (December 30, 2026)
 
 [`relay_trial.py`](relay_trial.py) sends 100 small messages there and back between two WebRTC peers written in Python (`aiortc` 1.18.0).
-This run used a relay on one computer (coturn 4.19.2), in a Docker network that can't reach anything else.
+These runs used a relay on one computer (coturn 4.19.2), in a Docker network that can't reach anything else.
+Alice and Bob each had a container.
 It hasn't been run against Cloudflare yet.
 
 | Who has a relay | Connected? | Path |
@@ -171,12 +172,28 @@ It hasn't been run against Cloudflare yet.
 | Only Bob | Yes | Bob's relay, straight to Alice |
 
 - **One person's relay is enough, whichever person it is.**
-  The other needs no account and no password, only the relay's address, which the two exchange before connecting.
-  The other must still be able to send UDP to the relay, because the relay takes only its owner's traffic over TCP or TLS.
-  On a network that blocks UDP, that person would need a password too. We haven't tried that.
+  The other needs no account and no password, as long as their network lets them send UDP.
+- **Whoever can't send UDP needs a password for the relay, whoever brought it.**
+  With a password they reach it over TLS. Without one they can't, because the relay talks to everyone else only over UDP.
+  Here a firewall blocked all UDP to and from one or both people:
+
+  | Whose UDP is blocked | Who has a password | Connected? |
+  | --- | --- | --- |
+  | Alice | Alice | Yes |
+  | Alice | Bob | No |
+  | Alice | Both | Yes |
+  | Bob | Alice | No |
+  | Bob | Bob | Yes |
+  | Bob | Both | Yes |
+  | Both | Alice | No |
+  | Both | Both | Yes |
+
+- **Behind a home router, the person without a password must also learn their own public address,** or the relay won't accept their messages.
+  A server tells them (STUN), and needs no password for it.
+  The script asks for this, but these containers had no router between them, so it hasn't been tested.
 - **`aiortc` reaches a relay over TLS.** We hadn't been able to confirm that from its documentation.
 - **When the password expired, coturn kept going.**
-  The password lasted 10 seconds, and messages still arrived 44 seconds after connecting.
+  The password lasted 10 seconds, and in the longest run messages still came back 45 seconds after it was issued.
   Cloudflare's documentation says it disconnects soon after, so this needs a run there.
 - The times say nothing about real delays, because everything was on one computer.
 
