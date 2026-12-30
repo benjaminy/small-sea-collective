@@ -89,11 +89,13 @@ def test_the_endpoint_listens_only_where_we_asked():
 def test_a_route_is_named_without_its_address():
     assert {address: link._kind(address) for address in (
         "127.0.0.1:1", "[::1]:1", "192.168.1.5:1", "[fe80::1%en0]:1", "100.101.102.103:1", "8.8.8.8:1",
+        "[fd7a:115c:a1e0::1]:1", "[fd00::1]:1", "https://relay.example./",
         "[::ffff:192.168.1.5]:1")} == {
         "127.0.0.1:1": "this computer", "[::1]:1": "this computer",
         "192.168.1.5:1": "the local network", "[fe80::1%en0]:1": "the local network",
         "[::ffff:192.168.1.5]:1": "the local network",
-        "100.101.102.103:1": "a shared range, such as Tailscale's", "8.8.8.8:1": "the internet"}
+        "[fd00::1]:1": "the local network", "https://relay.example./": "a relay",
+        "100.101.102.103:1": link.TAILSCALE, "[fd7a:115c:a1e0::1]:1": link.TAILSCALE, "8.8.8.8:1": "the internet"}
 
 
 def test_we_hear_when_our_address_changes():
@@ -105,5 +107,20 @@ def test_we_hear_when_our_address_changes():
         assert not waiting.done()
         await listener.add_external_addr("192.0.2.7:1234")
         assert set(await asyncio.wait_for(waiting, 5)) == {*known, "192.0.2.7:1234"}
+
+    _run(story)
+
+
+def test_we_hear_which_path_is_used():
+    async def story(listener, alice, dialer, _bob):
+        letting_in = asyncio.create_task(_let_in_next(listener, lambda caller, session: None))
+        connection, _left = await link.dial(dialer, alice, link.addresses_of(listener), SESSION)
+        heard = []
+        watching = asyncio.create_task(link.watch_routes(connection, lambda *path: heard.append(path)))
+        async with asyncio.timeout(5):
+            while ("this computer", True) not in heard:
+                await asyncio.sleep(0.01)
+        watching.cancel()
+        await letting_in
 
     _run(story)

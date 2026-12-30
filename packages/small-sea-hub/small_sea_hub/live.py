@@ -51,7 +51,6 @@ class LiveSession:
     ended_because: str | None = None
     connection: object = None
     peer_key: bytes | None = None
-    route: str | None = None  # the kind of path in use, for the log
     team_facts: object = None
     changed: anyio.Event = field(default_factory=anyio.Event)
     ended: anyio.Event = field(default_factory=anyio.Event)
@@ -73,11 +72,12 @@ class LiveSession:
 
 
 class LiveSessions:
-    def __init__(self, backend, wake_berth, on_network=False):
+    def __init__(self, backend, wake_berth, on_network=False, tailscale=True):
         self.backend = backend
         self.wake_berth = wake_berth  # called with a berth ID whose list of sessions changed
         self.now = time.time
         self.bind_to = ANY_NETWORK if on_network else THIS_COMPUTER
+        self.tailscale = tailscale  # may live sessions use its addresses?
         self.open: list[LiveSession] = []
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
         self.finished: set[str] = set()  # incoming offers that this computer already used
@@ -240,7 +240,7 @@ class LiveSessions:
         session = LiveSession(
             Offer(id=secrets.token_hex(link.SESSION_ID_BYTES), berth_id=ss.berth_id.hex(),
                   from_teammate_id=from_id.hex(), to_teammate_id=to, until=until,
-                  addresses=link.addresses_of(endpoint)),
+                  addresses=link.addresses_of(endpoint, self.tailscale)),
             outgoing=True, ss_session=ss, session_hex=session_hex, ends_at=until, state="offered")
 
         async def network():
@@ -271,7 +271,7 @@ class LiveSessions:
 
         async def follow_addresses():
             while True:
-                addresses = await link.new_addresses(endpoint, session.offer.addresses)
+                addresses = await link.new_addresses(endpoint, session.offer.addresses, self.tailscale)
                 session.offer = replace(session.offer, addresses=addresses)
                 while True:
                     try:
@@ -305,9 +305,10 @@ class LiveSessions:
         async def network():
             while True:
                 latest = self._latest_offer(session) or offer
+                addresses = [a for a in latest.addresses if self.tailscale or not link.is_tailscale(a)]
                 try:
                     session.connection, left = await link.dial(
-                        endpoint, sender, latest.addresses, bytes.fromhex(offer.id))
+                        endpoint, sender, addresses, bytes.fromhex(offer.id))
                     session.ends_at = self.now() + left
                     self.finished.add(offer.id)
                     if not self.check(session):
@@ -329,16 +330,33 @@ class LiveSessions:
         await self._run(session, endpoint, network, lambda s: attach(s, queue_out), None)
         return self.describe(session)
 
-    def _log_route(self, session):
-        route = link.route_of(session.connection) if session.state == "connected" else None
-        if route is not None and route != session.route:
-            session.route = route
-            self.backend.logger.info("Live session %s goes over %s", session.offer.id[:8], route)
+    async def _log_routes(self, session):
+        """Log each kind of path the session has, and whenever it moves to another. Leave out the addresses."""
+        opened, in_use = set(), None
+
+        def heard(kind, selected):
+            nonlocal in_use
+            if kind not in opened:
+                opened.add(kind)
+                self.backend.logger.info("Live session %s can go over %s", session.offer.id[:8], kind)
+                if kind == link.TAILSCALE and not self.tailscale:
+                    self.backend.logger.warning(
+                        "Live session %s has a path that we were told to avoid", session.offer.id[:8])
+            if selected and kind != in_use:
+                in_use = kind
+                self.backend.logger.info("Live session %s goes over %s", session.offer.id[:8], kind)
+
+        while True:
+            connection, in_use = session.connection, None
+            async with anyio.create_task_group() as tasks:
+                if connection is not None:
+                    tasks.start_soon(link.watch_routes, connection, heard)
+                while session.connection is connection:
+                    await session.changed.wait()
+                tasks.cancel_scope.cancel()
 
     def _now(self, session, state):
         session.set_state(state)
-        session.route = None
-        self._log_route(session)
         self.wake_berth(session.offer.berth_id)
 
     async def _open_endpoint(self, ss_session):
@@ -348,7 +366,6 @@ class LiveSessions:
     async def _run(self, session, endpoint, network, attach, announce, follow_addresses=None):
         async def watch_clock():
             while self.check(session):
-                self._log_route(session)
                 await anyio.sleep(max(0.01, min(session.ends_at - self.now(), CHECK_SECONDS)))
 
         self.open.append(session)
@@ -364,6 +381,7 @@ class LiveSessions:
                         session.end("not_offered")
                 if refusal is None:
                     tasks.start_soon(watch_clock)
+                    tasks.start_soon(self._log_routes, session)
                     if follow_addresses is not None:
                         tasks.start_soon(follow_addresses)
                     tasks.start_soon(attach, session)

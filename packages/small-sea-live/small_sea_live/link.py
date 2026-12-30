@@ -34,8 +34,9 @@ class Closed(Exception):
         self.code = code
 
 
-# Tailscale and some internet providers give computers addresses in this range.
-_SHARED = ipaddress.ip_network("100.64.0.0/10")
+# Tailscale gives each computer an address in both.
+_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+TAILSCALE = "Tailscale, or an internet provider's shared addresses"
 
 
 class _BindTo(iroh.Preset):
@@ -56,8 +57,9 @@ async def open_endpoint(private_key: bytes, bind_to: list[str]) -> iroh.Endpoint
         relay_mode=iroh.RelayMode.disabled()))
 
 
-def addresses_of(endpoint: iroh.Endpoint) -> list[str]:
-    return list(endpoint.addr().direct_addresses())
+def addresses_of(endpoint: iroh.Endpoint, tailscale: bool = True) -> list[str]:
+    """Where this computer can be reached, with or without its Tailscale addresses."""
+    return [a for a in endpoint.addr().direct_addresses() if tailscale or not is_tailscale(a)]
 
 
 class _OnChange(iroh.AddrChangeCallback):
@@ -68,7 +70,7 @@ class _OnChange(iroh.AddrChangeCallback):
         self.changed.set()
 
 
-async def new_addresses(endpoint: iroh.Endpoint, known: list[str]) -> list[str]:
+async def new_addresses(endpoint: iroh.Endpoint, known: list[str], tailscale: bool = True) -> list[str]:
     """Wait until this computer can be reached at other addresses than these, as when it changes networks."""
     changed = asyncio.Event()
     # Iroh calls back from its own thread, and has to be told which event loop is ours.
@@ -76,7 +78,7 @@ async def new_addresses(endpoint: iroh.Endpoint, known: list[str]) -> list[str]:
     watch = endpoint.watch_addr(_OnChange(changed))
     try:
         while True:
-            addresses = addresses_of(endpoint)
+            addresses = addresses_of(endpoint, tailscale)
             if addresses and set(addresses) != set(known):
                 return addresses
             await changed.wait()
@@ -85,19 +87,50 @@ async def new_addresses(endpoint: iroh.Endpoint, known: list[str]) -> list[str]:
         await asyncio.shield(watch.stop())  # finishes even if we're being cancelled
 
 
-def route_of(connection: iroh.Connection) -> str | None:
-    """What kind of path the messages take now, or None if Iroh hasn't settled on one."""
-    path = next((p for p in connection.paths() if p.is_selected), None)
-    return path and ("a relay" if path.is_relay else _kind(path.remote_addr))
+class _OnPath(iroh.PathEventCallback):
+    def __init__(self, loop, heard):
+        self.loop, self.heard = loop, heard
+
+    async def on_event(self, event):
+        if event.is_opened() or event.is_selected():
+            self.loop.call_soon_threadsafe(self.heard, _kind(event.remote_addr), event.is_selected())
+
+
+async def watch_routes(connection: iroh.Connection, heard: Callable[[str, bool], None]) -> None:
+    """Until cancelled, say what kind of path each one is as it opens, and whether messages now go over it.
+
+    The same one may be reported twice.
+    """
+    loop = asyncio.get_running_loop()
+    iroh_ffi.uniffi_set_default_event_loop(loop)
+    watch = connection.watch_path_events(_OnPath(loop, heard))
+    try:
+        for path in connection.paths():  # those that opened before we were listening
+            heard(_kind(path.remote_addr), path.is_selected)
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.shield(watch.stop())
+
+
+def _ip(address: str):
+    ip = ipaddress.ip_address(address.rsplit(":", 1)[0].strip("[]").split("%")[0])
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def is_tailscale(address: str) -> bool:
+    """It may also be an internet provider's, which uses the same IPv4 range."""
+    return any(_ip(address) in network for network in _TAILSCALE)
 
 
 def _kind(address: str) -> str:
-    ip = ipaddress.ip_address(address.rsplit(":", 1)[0].strip("[]").split("%")[0])
-    ip = getattr(ip, "ipv4_mapped", None) or ip
+    try:
+        ip = _ip(address)
+    except ValueError:
+        return "a relay"  # it has a URL instead
     if ip.is_loopback:
         return "this computer"
-    if ip.version == 4 and ip in _SHARED:
-        return "a shared range, such as Tailscale's"
+    if is_tailscale(address):
+        return TAILSCALE
     return "the local network" if ip.is_private or ip.is_link_local else "the internet"
 
 

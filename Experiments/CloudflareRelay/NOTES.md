@@ -157,6 +157,29 @@ curl -H "Authorization: Bearer [API Token]" -H "Content-Type: application/json" 
 {"iceServers":[{"urls":["stun:stun.cloudflare.com:3478","stun:stun.cloudflare.com:53"]},{"urls":["turn:turn.cloudflare.com:3478?transport=udp","turn:turn.cloudflare.com:3478?transport=tcp","turns:turn.cloudflare.com:5349?transport=tcp","turn:turn.cloudflare.com:53?transport=udp","turn:turn.cloudflare.com:80?transport=tcp","turns:turn.cloudflare.com:443?transport=tcp"],"username":"[Big random number]","credential":"[Big random number]"}]}
 
 
+## Local Results (December 30, 2026)
+
+[`relay_trial.py`](relay_trial.py) sends 100 small messages there and back between two WebRTC peers written in Python (`aiortc` 1.18.0).
+This run used a relay on one computer (coturn 4.19.2), in a Docker network that can't reach anything else.
+It hasn't been run against Cloudflare yet.
+
+| Who has a relay | Connected? | Path |
+| --- | --- | --- |
+| Neither | Yes | Direct |
+| Both | Yes, over UDP, TCP and TLS | Relay to relay |
+| Only Alice | Yes | Alice's relay, straight to Bob |
+| Only Bob | Yes | Bob's relay, straight to Alice |
+
+- **One person's relay is enough, whichever person it is.**
+  The other needs no account and no password, only the relay's address, which the two exchange before connecting.
+  The other must still be able to send UDP to the relay, because the relay takes only its owner's traffic over TCP or TLS.
+  On a network that blocks UDP, that person would need a password too. We haven't tried that.
+- **`aiortc` reaches a relay over TLS.** We hadn't been able to confirm that from its documentation.
+- **When the password expired, coturn kept going.**
+  The password lasted 10 seconds, and messages still arrived 44 seconds after connecting.
+  Cloudflare's documentation says it disconnects soon after, so this needs a run there.
+- The times say nothing about real delays, because everything was on one computer.
+
 ## Smoke-Test Results
 
 Record account-backed WebRTC/TURN results here.

@@ -46,10 +46,11 @@ def test_alice_hears_at_once_that_bob_stopped(team, storage):
 
 def test_an_invitation_is_cleared_once_storage_is_back(team, storage):
     with hubs(team.alice, team.bob) as (alice_hub, bob_hub):
-        alice, bob = connected(alice_hub, bob_hub, team.bob, seconds=90)
+        alice, bob = connected(alice_hub, bob_hub, team.bob, seconds=200)
         with frozen(storage["process"]):
             with bob_hub.asleep():
                 state(alice, "interrupted", timeout=40)
                 alice.close()
                 until(lambda: alice_hub.live() == [], "Alice's Hub stopped")
-        assert state(bob, "ended", timeout=25)["ended_because"] == "offer_gone"
+        # Iroh sometimes starts its 30-second wait for a silent computer again when Bob's wakes.
+        assert state(bob, "ended", timeout=90)["ended_because"] == "offer_gone"

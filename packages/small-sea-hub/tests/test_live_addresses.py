@@ -3,6 +3,7 @@
 Loopback has no second network to move to, so a pretend link stands in for Iroh.
 """
 
+import logging
 import types
 from dataclasses import replace
 
@@ -32,7 +33,11 @@ def sessions(monkeypatch):
     monkeypatch.setattr(live, "get_current_team_device_key", lambda *team: (b"private", ALICES_KEY))
     monkeypatch.setattr(live, "RETRY_SECONDS", 0.01)
     monkeypatch.setattr(live, "CHECK_SECONDS", 0.01)
-    monkeypatch.setattr(link, "route_of", lambda connection: None)
+
+    async def watch_routes(connection, heard):
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(link, "watch_routes", watch_routes)
     found = live.LiveSessions(backend, lambda berth: None)
     found.person = person
 
@@ -87,9 +92,9 @@ async def test_bob_rejoins_at_alices_new_address(sessions, monkeypatch):
 
 async def test_alice_rewrites_her_invitation_even_if_storage_is_away_at_first(sessions, monkeypatch):
     moved, stored, failures = anyio.Event(), [], [OSError("no network yet")] * 2
-    monkeypatch.setattr(link, "addresses_of", lambda endpoint: HOME)
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: HOME)
 
-    async def new_addresses(endpoint, known):
+    async def new_addresses(endpoint, known, tailscale):
         await (moved.wait() if known == HOME else anyio.sleep_forever())
         return CAFE
 
@@ -112,3 +117,38 @@ async def test_alice_rewrites_her_invitation_even_if_storage_is_away_at_first(se
     await sessions.offer("session", BOB.hex(), 9e12, attach)
     (first, at_home), (second, at_cafe) = stored[:2]
     assert (first, at_home, at_cafe) == (second, HOME, CAFE)
+
+
+async def test_told_to_avoid_tailscale_we_neither_offer_nor_dial_it_and_warn_if_it_is_used(sessions, monkeypatch, caplog):
+    tailscale = ["100.101.102.103:1", "[fd7a:115c:a1e0::1]:1"]
+    dialed, told = [], anyio.Event()
+    sessions.tailscale = False
+    sessions.backend.logger = logging.getLogger("hub")
+
+    async def dial(endpoint, key, addresses, session_id):
+        dialed.append(addresses)
+        return "connection", 60.0
+
+    async def watch_routes(connection, heard):
+        heard(link.TAILSCALE, True)  # as if Iroh had found its own way there
+        told.set()
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(link, "dial", dial)
+    monkeypatch.setattr(link, "receive", lambda connection: anyio.sleep_forever())
+    monkeypatch.setattr(link, "close", lambda connection, code: None)
+    monkeypatch.setattr(link, "watch_routes", watch_routes)
+    sessions.took_in(sessions.person, ALICES_KEY, [replace(OFFER, addresses=[*tailscale, *HOME])])
+
+    async def attach(session, incoming):
+        with anyio.fail_after(5):
+            await told.wait()
+        session.end("stopped_here")
+
+    await sessions.accept("session", OFFER.id, attach)
+    assert dialed == [HOME]
+    assert "told to avoid" in caplog.text
+
+    endpoint = types.SimpleNamespace(
+        addr=lambda: types.SimpleNamespace(direct_addresses=lambda: [*tailscale, *HOME]))
+    assert link.addresses_of(endpoint, tailscale=False) == HOME

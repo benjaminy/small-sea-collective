@@ -34,6 +34,12 @@ PATH="$PWD/.venv/bin:$PATH" python Experiments/rendezvous/try_it.py join bob.tar
 Then open each person's app on their own laptop.
 The file holds Bob's private keys and the first laptop serves storage to the network, so use this only at home and only for these made-up people.
 A real Bob would join from his own laptop and never move his keys.
+
+If the laptops can reach each other over Tailscale, add `--avoid-tailscale` to both commands to see whether they connect without it.
+Storage and notifications may still use it, as they do if `--address` is a Tailscale address.
+Each Hub's log says every kind of path that a session could use or did use, and warns if one of them was Tailscale's.
+If a laptop sends its ordinary traffic through Tailscale (an exit node or a subnet route), the log can't tell, so turn that off first.
+
 When you stop, each Hub's log is copied to `Scratch/rendezvous/`.
 
 ## Findings (December 29, 2026)
@@ -109,6 +115,14 @@ If storage doesn't answer at all, her app says only that it is inviting them, fo
 When Bob stopped, Alice's Hub cleared her invitation before telling her app.
 With storage down, her screen said for 19 seconds or more that he could still see her.
 The Hub now tells her at once, and clears the invitation in the background until it succeeds.
+
+**A computer that wakes may take another 30 seconds to notice that it's alone.**
+If Alice stops while Bob's computer sleeps, his Hub usually notices within 5 seconds of waking.
+In about 1 run in 7 it still said "connected" long after that, and in the one that we timed it took 30 seconds.
+It seems that Iroh sometimes starts its wait for a silent computer over again.
+Two runs on a busy computer took more than 45 seconds, which we can't explain.
+Meanwhile Bob sees Alice's position getting older, but not that sharing is over.
+The Hub could notice that its own clock had jumped, and check the connection at once. We haven't built that.
 
 **An invitation now follows Alice to another network.**
 Her Hub rewrites it with her new addresses, and Bob's dials those.
