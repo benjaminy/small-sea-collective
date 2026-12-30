@@ -32,6 +32,7 @@ def sessions(monkeypatch):
     monkeypatch.setattr(live, "get_current_team_device_key", lambda *team: (b"private", ALICES_KEY))
     monkeypatch.setattr(live, "RETRY_SECONDS", 0.01)
     monkeypatch.setattr(live, "CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(link, "route_of", lambda connection: None)
     found = live.LiveSessions(backend, lambda berth: None)
     found.person = person
 

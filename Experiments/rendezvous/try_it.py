@@ -5,6 +5,15 @@
 makes Alice, Bob and Carol, starts their Hubs and a local MinIO, and says how to
 open each person's app in another terminal. Ctrl-C deletes all of it.
 
+To put Bob on another laptop, on the same home network:
+
+    start --away bob          here, which writes Scratch/rendezvous/bob.tar.gz
+    join bob.tar.gz           there, after copying that file across
+    open alice, open bob      each on their own laptop
+
+That file holds Bob's private keys. He's made up, but don't use it for anything
+else. This laptop then serves storage to the network, so do it only at home.
+
 `time` instead measures how long Bob waits to see Alice, with nobody at the
 keyboard. Add --ntfy to either for a local notification server, in Docker.
 """
@@ -15,9 +24,14 @@ import contextlib
 import json
 import math
 import pathlib
+import shutil
+import socket
 import statistics
 import sys
+import tarfile
+import tempfile
 import time
+from types import SimpleNamespace
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(pathlib.Path(__file__).parent)]
@@ -30,52 +44,109 @@ HELP = "share NAME [minutes]   see NAME   stop NAME (stop sharing)   leave NAME 
 
 
 @contextlib.contextmanager
-def _services(ntfy):
-    from test_support import minio_server_gen, ntfy_server
+def _services(ntfy, host="127.0.0.1"):
+    from test_support import minio_server_gen, ntfy_running
     with contextlib.contextmanager(minio_server_gen.__wrapped__)() as start_minio:
-        if ntfy:
-            with contextlib.contextmanager(ntfy_server.__wrapped__)() as server:
-                yield start_minio, server["url"]
-        else:
-            yield start_minio, None
+        with ntfy_running(host) if ntfy else contextlib.nullcontext({"url": None}) as server:
+            yield lambda: start_minio(host=host), server["url"]
 
 
 @contextlib.contextmanager
-def _festival(start_minio, ntfy_url, names=tuple(WHERE)):
+def _festival(start_minio, ntfy_url, names=tuple(WHERE), away=None):
     """People, and a Hub for each that looks for news as often as it would in real use."""
     from live_test_support import Hub, festival
     running = {}
     with festival(start_minio(), ntfy_url) as people:
         try:
+            if away:
+                pack(getattr(people, away), FOLDER / f"{away}.tar.gz")
+                shutil.rmtree(getattr(people, away).root)  # one computer must not run in two places
             for name in names:
-                running[name] = Hub(getattr(people, name), look_every=60)
+                if name != away:
+                    running[name] = Hub(getattr(people, name), look_every=60, **_reach(bool(away)))
             yield people, running
         finally:
             for hub in running.values():
                 hub.stop()
 
 
+def _reach(network):
+    return {"on_network": network, "local_only": not network}
+
+
+def pack(person, path):
+    """Put a person's whole installation in one file, for another laptop."""
+    about = {k: getattr(person, k) for k in ("name", "hex", "teammate_id")}
+    (person.root / "person.json").write_text(json.dumps(about))
+    path.touch(mode=0o600)
+    with tarfile.open(path, "w:gz") as tar:
+        tar.add(person.root, arcname="person")
+
+
+def unpack(path, folder):
+    with tarfile.open(path) as tar:
+        tar.extractall(folder, filter="data")
+    root = pathlib.Path(folder) / "person"
+    return SimpleNamespace(root=root, **json.loads((root / "person.json").read_text()))
+
+
+def _my_address():
+    """This computer's address on the home network. Nothing is sent to find out."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        return probe.getsockname()[0]
+
+
 def _opened(hub):
     return str(hub.http.base_url).rstrip("/"), hub.app["Authorization"].removeprefix("Bearer ")
 
 
-def start(ntfy):
+def start(ntfy, away, address):
     FOLDER.mkdir(parents=True, exist_ok=True)
-    with _services(ntfy) as services, _festival(*services) as (_people, running):
-        for name, hub in running.items():
-            (FOLDER / f"{name}.json").write_text(json.dumps(_opened(hub)))
-        print("\nReady. In another terminal for each person:\n")
-        for name in running:
-            print(f"  .venv/bin/python Experiments/rendezvous/try_it.py open {name}")
-        print("\nCtrl-C here deletes these people.")
+    try:
+        with (_services(ntfy, (address or _my_address()) if away else "127.0.0.1") as services,
+              _festival(*services, away=away) as (_people, running)):
+            if away:
+                print(f"\nCopy {FOLDER / away}.tar.gz to the other laptop, and there run:\n")
+                print(f"  PATH=\"$PWD/.venv/bin:$PATH\" python Experiments/rendezvous/try_it.py join {away}.tar.gz")
+            _wait_for_apps(running)
+    finally:
+        if away:
+            (FOLDER / f"{away}.tar.gz").unlink(missing_ok=True)
+
+
+def join(path):
+    """Run the Hub of somebody who was made on another laptop."""
+    from live_test_support import Hub
+    FOLDER.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        person = unpack(path, folder)
+        hub = Hub(person, look_every=60, **_reach(True))
         try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            pass
+            _wait_for_apps({person.name: hub})
         finally:
-            for name in running:
-                (FOLDER / f"{name}.json").unlink(missing_ok=True)
+            hub.stop()
+
+
+def _wait_for_apps(running):
+    for name, hub in running.items():
+        (FOLDER / f"{name}.json").write_text(json.dumps(_opened(hub)))
+    print("\nReady. In another terminal for each person:\n")
+    for name, hub in running.items():
+        print(f"  .venv/bin/python Experiments/rendezvous/try_it.py open {name}")
+        print(f"    (their Hub's log is {hub.person.root}/Logging/small_sea_hub.log)")
+    print("\nCtrl-C here deletes these people.", flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for name, hub in running.items():
+            (FOLDER / f"{name}.json").unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                shutil.copy(hub.person.root / "Logging" / "small_sea_hub.log", FOLDER / f"{name}-hub.log")
+        print(f"\nThe logs are in {FOLDER}.")
 
 
 class Log:
@@ -201,16 +272,20 @@ def time_it(ntfy, times):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["start", "open", "time"])
-    parser.add_argument("name", nargs="?", choices=list(WHERE), help="whose app to open")
+    parser.add_argument("what", choices=["start", "open", "time", "join"])
+    parser.add_argument("name", nargs="?", help="whose app to open, or the file to join from")
+    parser.add_argument("--away", choices=list(WHERE), help="who will be on another laptop")
+    parser.add_argument("--address", help="with --away: this laptop's address on the home network, if we guess wrong")
     parser.add_argument("--ntfy", action="store_true", help="use a local notification server, in Docker")
     parser.add_argument("--times", type=int, default=5, help="how many pairs of people to time at once")
     args = parser.parse_args()
     if args.what == "start":
-        start(args.ntfy)
+        start(args.ntfy, args.away, args.address)
     elif args.what == "time":
         time_it(args.ntfy, args.times)
-    elif args.name is None:
+    elif args.what == "join" and args.name:
+        join(args.name)
+    elif args.name not in WHERE:
         parser.error("say whose app to open, such as: open alice")
     else:
         asyncio.run(open_app(args.name))

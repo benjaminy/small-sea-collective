@@ -22,6 +22,8 @@ from small_sea_manager.provisioning import get_current_team_device_key
 
 CHECK_SECONDS = 5  # an ordinary timer may stop while a computer sleeps, so look at the clock this often
 
+THIS_COMPUTER, ANY_NETWORK = ["127.0.0.1:0", "[::1]:0"], ["0.0.0.0:0", "[::]:0"]
+
 RETRY_SECONDS = 1  # between attempts to reconnect; each attempt also waits for an answer
 
 # What the other side's code means here. A lost connection has none.
@@ -49,6 +51,7 @@ class LiveSession:
     ended_because: str | None = None
     connection: object = None
     peer_key: bytes | None = None
+    route: str | None = None  # the kind of path in use, for the log
     team_facts: object = None
     changed: anyio.Event = field(default_factory=anyio.Event)
     ended: anyio.Event = field(default_factory=anyio.Event)
@@ -70,11 +73,11 @@ class LiveSession:
 
 
 class LiveSessions:
-    def __init__(self, backend, wake_berth):
+    def __init__(self, backend, wake_berth, on_network=False):
         self.backend = backend
         self.wake_berth = wake_berth  # called with a berth ID whose list of sessions changed
         self.now = time.time
-        self.bind_to = ["127.0.0.1:0", "[::1]:0"]  # this computer only, for now
+        self.bind_to = ANY_NETWORK if on_network else THIS_COMPUTER
         self.open: list[LiveSession] = []
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
         self.finished: set[str] = set()  # incoming offers that this computer already used
@@ -326,8 +329,16 @@ class LiveSessions:
         await self._run(session, endpoint, network, lambda s: attach(s, queue_out), None)
         return self.describe(session)
 
+    def _log_route(self, session):
+        route = link.route_of(session.connection) if session.state == "connected" else None
+        if route is not None and route != session.route:
+            session.route = route
+            self.backend.logger.info("Live session %s goes over %s", session.offer.id[:8], route)
+
     def _now(self, session, state):
         session.set_state(state)
+        session.route = None
+        self._log_route(session)
         self.wake_berth(session.offer.berth_id)
 
     async def _open_endpoint(self, ss_session):
@@ -337,6 +348,7 @@ class LiveSessions:
     async def _run(self, session, endpoint, network, attach, announce, follow_addresses=None):
         async def watch_clock():
             while self.check(session):
+                self._log_route(session)
                 await anyio.sleep(max(0.01, min(session.ends_at - self.now(), CHECK_SECONDS)))
 
         self.open.append(session)

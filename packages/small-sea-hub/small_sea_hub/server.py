@@ -790,7 +790,8 @@ async def lifespan(app: FastAPI):
     app.state.watcher_lock = anyio.Lock()
     app.state.watcher_passes_started = 0
     app.state.retrying_pushes = False
-    app.state.live = LiveSessions(app.state.backend, lambda berth: _pulse_berth_event(app, berth))
+    app.state.live = LiveSessions(
+        app.state.backend, lambda berth: _pulse_berth_event(app, berth), on_network=Settings().live_on_network)
     app.state.logger = app.state.backend.logger
     logger = app.state.backend.logger
     logger.info("Starting up...")

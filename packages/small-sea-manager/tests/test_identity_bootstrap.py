@@ -177,8 +177,8 @@ def test_localfolder_identity_bootstrap_roundtrip(playground_dir):
             (joined_device_id,),
         ).fetchone()
     assert row is not None
-    assert pathlib.Path(row[0]).exists()
-    assert pathlib.Path(row[1]).exists()
+    for name in row:
+        assert (local2.parents[2] / "FakeEnclave" / name).exists()
 
     manager2 = TeamManager(root2, alice_hex)
     create_team_result = manager2.create_team("JoinedDeviceTeam")

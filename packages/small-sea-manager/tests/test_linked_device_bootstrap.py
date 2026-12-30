@@ -271,7 +271,8 @@ def test_linking_publishes_the_new_devices_prekey_bundle_only_if_it_signed_it(pl
     with sqlite3.connect(device_local_db_path(root2, alice_hex)) as conn:
         ((team_device_key,),) = conn.execute("SELECT team_device_private_key FROM linked_team_bootstrap_session")
     with provisioning.attached_note_to_self_connection(root2, alice_hex) as conn:
-        note_to_self_key = provisioning._read_local_secret(pathlib.Path(provisioning._current_device_row(conn)[4]))
+        note_to_self_key = provisioning._read_enclave_secret(
+            root2, alice_hex, provisioning._current_device_row(conn)[4])
     changed = {key: value for key, value in request.items()
                if key not in ("note_to_self_signature", "team_device_signature")}
     if bad == "altered":

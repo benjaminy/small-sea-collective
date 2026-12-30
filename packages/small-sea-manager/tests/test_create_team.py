@@ -238,7 +238,7 @@ def test_create_team(playground_dir):
         (bytes.fromhex(team_id_hex),),
     ).fetchone()
     assert team_device_key_secret is not None
-    assert pathlib.Path(team_device_key_secret[0]).exists()
+    assert (local_db.parents[2] / "FakeEnclave" / team_device_key_secret[0]).exists()
 
     # TeamAppBerth for CoolProject must NOT be in NoteToSelf — it belongs in the team DB.
     other_team_berths = conn.execute(

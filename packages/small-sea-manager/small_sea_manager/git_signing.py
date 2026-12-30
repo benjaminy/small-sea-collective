@@ -44,8 +44,8 @@ def nts_signed_repo(root_dir, participant_hex, repo: Repo) -> Repo:
     """Sign as this device's NoteToSelf signing key."""
     from small_sea_manager import provisioning as p
     with p.attached_note_to_self_connection(root_dir, participant_hex) as conn:
-        key_path = pathlib.Path(p._current_device_row(conn)[4])
-    return signed_repo(repo, p._read_local_secret(key_path),
+        key_ref = p._current_device_row(conn)[4]
+    return signed_repo(repo, p._read_enclave_secret(root_dir, participant_hex, key_ref),
                        p._fake_enclave_dir(root_dir, participant_hex))
 
 

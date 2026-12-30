@@ -84,3 +84,26 @@ def test_the_endpoint_listens_only_where_we_asked():
         assert sorted(link.addresses_of(listener)) == sorted(listener.bound_sockets())
 
     _run(story)
+
+
+def test_a_route_is_named_without_its_address():
+    assert {address: link._kind(address) for address in (
+        "127.0.0.1:1", "[::1]:1", "192.168.1.5:1", "[fe80::1%en0]:1", "100.101.102.103:1", "8.8.8.8:1",
+        "[::ffff:192.168.1.5]:1")} == {
+        "127.0.0.1:1": "this computer", "[::1]:1": "this computer",
+        "192.168.1.5:1": "the local network", "[fe80::1%en0]:1": "the local network",
+        "[::ffff:192.168.1.5]:1": "the local network",
+        "100.101.102.103:1": "a shared range, such as Tailscale's", "8.8.8.8:1": "the internet"}
+
+
+def test_we_hear_when_our_address_changes():
+    """Iroh calls back on a thread of its own, which a pretend link wouldn't show."""
+    async def story(listener, _alice, _dialer, _bob):
+        known = link.addresses_of(listener)
+        waiting = asyncio.create_task(link.new_addresses(listener, known))
+        await asyncio.sleep(0.2)
+        assert not waiting.done()
+        await listener.add_external_addr("192.0.2.7:1234")
+        assert set(await asyncio.wait_for(waiting, 5)) == {*known, "192.0.2.7:1234"}
+
+    _run(story)

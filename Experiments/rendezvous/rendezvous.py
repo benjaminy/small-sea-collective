@@ -79,7 +79,7 @@ class Sharing(_Session):
             "starting": f"Inviting {self.name}. They can't see the invitation yet.",
             "connected": f"{self.name} can see where you are, on one of their computers, until {self.until()}.",
             "interrupted": f"{self.name} isn't receiving right now. Sharing resumes by itself until {self.until()}.",
-        }.get(self.state, f"Waiting for {self.name} to answer.")
+        }.get(self.state, f"Waiting for {self.name} to answer. The invitation can take a minute to reach them.")
 
 
 class Following(_Session):
@@ -215,12 +215,14 @@ class Rendezvous:
     async def who_can_see_me(self) -> list[str]:
         """Ask the Hub, which also knows of sessions that another window opened. Then add those that ended here."""
         names, lines, open_to = await self.teammates(), [], set()
-        ours = {sharing.id for sharing in self.sharing.values()}
         for entry in (await self._get("/live"))["live"]:
             if entry["direction"] == "outgoing":
                 sharing = Sharing(names.get(entry["with"], "Someone who has left the team"))
                 sharing.report(entry)
-                lines.append(sharing.line() + ("" if entry["id"] in ours else " You started this in another window."))
+                mine = self.sharing.get(entry["with"])
+                # The Hub can list a new session just before it tells us the session's ID.
+                ours = mine is not None and mine.id in (None, entry["id"])
+                lines.append(sharing.line() + ("" if ours else " You started this in another window."))
                 open_to.add(entry["with"])
         return lines + [s.line() for i, s in self.sharing.items() if i not in open_to]
 

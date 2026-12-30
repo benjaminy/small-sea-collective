@@ -50,8 +50,8 @@ def test_manager_bootstrap_and_merge_signed(playground_dir, monkeypatch):
     nts = Repo(nts_dir / ".git", nts_dir)
 
     with attached_note_to_self_connection(root, participant) as conn:
-        nts_key = provisioning._read_local_secret(
-            pathlib.Path(provisioning._current_device_row(conn)[4]))
+        nts_key = provisioning._read_enclave_secret(
+            root, participant, provisioning._current_device_row(conn)[4])
     base = nts.head()
     provisioning.create_team(root, participant, "ProjectY")
     local_head = note_to_self_sync.commit_core_db(root, participant, nts, "local change")

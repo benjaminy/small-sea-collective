@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS note_to_self_sync_state (
     updated_at TEXT NOT NULL
 );
 
+-- Each private_key_ref below names a file in this person's FakeEnclave folder.
 CREATE TABLE IF NOT EXISTS note_to_self_device_key_secret (
     device_id BLOB PRIMARY KEY,
     encryption_private_key_ref TEXT NOT NULL,

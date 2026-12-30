@@ -340,6 +340,15 @@ def _read_local_secret(path: pathlib.Path) -> bytes:
     return path.read_bytes()
 
 
+def _read_enclave_secret(root_dir, participant_hex, ref: str) -> bytes:
+    """Read a key by the reference in a database, which is the name of a file.
+
+    Older databases hold a full path. Only its last part counts, so that a
+    person's folder still works after it moves.
+    """
+    return _read_local_secret(_fake_enclave_dir(root_dir, participant_hex) / pathlib.Path(ref).name)
+
+
 def _participant_key_from_public(public_key: bytes) -> ParticipantKey:
     key_id = key_id_from_public(public_key)
     return ParticipantKey(
@@ -2281,7 +2290,7 @@ def _initialize_user_db(root_dir, ident, nickname, device_label):
                     device_id, encryption_private_key_ref, signing_private_key_ref
                 ) VALUES (?, ?, ?)
                 """,
-                (device_id, str(encryption_key_path), str(signing_key_path)),
+                (device_id, encryption_key_path.name, signing_key_path.name),
             )
             conn.commit()
 
@@ -2489,7 +2498,8 @@ def issue_welcome_bundle(
     if epoch_key is None:
         raise ValueError("This device holds no NoteToSelf key to hand to the joining device")
     authorizing_device_id = authorizing_device[0]
-    authorizing_signing_private_key = _read_local_secret(pathlib.Path(authorizing_device[4]))
+    authorizing_signing_private_key = _read_enclave_secret(
+        root_dir, participant_hex, authorizing_device[4])
     authorizing_device_label = authorizing_device[5]
 
     now = datetime.now(timezone.utc)
@@ -2604,8 +2614,8 @@ def prepare_identity_bootstrap(root_dir, welcome_bundle_b64):
             """,
             (
                 bytes.fromhex(bundle.joining_device_id_hex),
-                str(final_encryption_key_path),
-                str(final_signing_key_path),
+                final_encryption_key_path.name,
+                final_signing_key_path.name,
             ),
         )
         conn.commit()
@@ -2782,7 +2792,8 @@ def prepare_linked_device_team_join(root_dir, participant_hex, team_name):
     with attached_note_to_self_connection(root_dir, participant_hex) as conn:
         device_row = _current_device_row(conn)
         device_id = device_row[0]
-        note_to_self_signing_private_key = _read_local_secret(pathlib.Path(device_row[4]))
+        note_to_self_signing_private_key = _read_enclave_secret(
+            root_dir, participant_hex, device_row[4])
 
         already_linked = conn.execute(
             "SELECT 1 FROM local.team_device_key_secret WHERE team_id = ? AND device_id = ?",
@@ -3302,7 +3313,7 @@ def finalize_linked_device_bootstrap(root_dir, participant_hex, team_name, boots
                 INSERT INTO local.team_device_key_secret (team_id, device_id, private_key_ref)
                 VALUES (?, ?, ?)
                 """,
-                (team_id, device_id, str(key_path)),
+                (team_id, device_id, key_path.name),
             )
             conn.commit()
 
@@ -4986,7 +4997,7 @@ def _generate_initial_team_device_key(
                 team_id, device_id, private_key_ref
             ) VALUES (?, ?, ?)
             """,
-            (team_id, device_id, str(device_key_path)),
+            (team_id, device_id, device_key_path.name),
         )
         conn.commit()
 
@@ -5018,7 +5029,7 @@ def get_current_team_device_key(root_dir, participant_hex, team_name):
         ).fetchone()
     if row is None:
         raise ValueError(f"No current device key found for team '{team_name}'")
-    return _read_local_secret(pathlib.Path(row[0])), row[1]
+    return _read_enclave_secret(root_dir, participant_hex, row[0]), row[1]
 
 
 def get_workhorse_signing_key(root_dir, participant_hex, berth_id: bytes) -> bytes:

@@ -10,10 +10,12 @@ Nothing here knows about teams. The caller decides whom to let in.
 """
 
 import asyncio
+import ipaddress
 import re
 from typing import Callable
 
 import iroh
+from iroh import iroh_ffi
 
 ALPN = b"small-sea-live/1"
 SESSION_ID_BYTES = 32
@@ -30,6 +32,10 @@ class Closed(Exception):
     def __init__(self, code: int | None):
         super().__init__(f"closed with code {code}")
         self.code = code
+
+
+# Tailscale and some internet providers give computers addresses in this range.
+_SHARED = ipaddress.ip_network("100.64.0.0/10")
 
 
 class _BindTo(iroh.Preset):
@@ -65,6 +71,8 @@ class _OnChange(iroh.AddrChangeCallback):
 async def new_addresses(endpoint: iroh.Endpoint, known: list[str]) -> list[str]:
     """Wait until this computer can be reached at other addresses than these, as when it changes networks."""
     changed = asyncio.Event()
+    # Iroh calls back from its own thread, and has to be told which event loop is ours.
+    iroh_ffi.uniffi_set_default_event_loop(asyncio.get_running_loop())
     watch = endpoint.watch_addr(_OnChange(changed))
     try:
         while True:
@@ -74,7 +82,23 @@ async def new_addresses(endpoint: iroh.Endpoint, known: list[str]) -> list[str]:
             await changed.wait()
             changed.clear()
     finally:
-        watch.stop()
+        await asyncio.shield(watch.stop())  # finishes even if we're being cancelled
+
+
+def route_of(connection: iroh.Connection) -> str | None:
+    """What kind of path the messages take now, or None if Iroh hasn't settled on one."""
+    path = next((p for p in connection.paths() if p.is_selected), None)
+    return path and ("a relay" if path.is_relay else _kind(path.remote_addr))
+
+
+def _kind(address: str) -> str:
+    ip = ipaddress.ip_address(address.rsplit(":", 1)[0].strip("[]").split("%")[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback:
+        return "this computer"
+    if ip.version == 4 and ip in _SHARED:
+        return "a shared range, such as Tailscale's"
+    return "the local network" if ip.is_private or ip.is_link_local else "the internet"
 
 
 def close(connection: iroh.Connection, code: int) -> None:

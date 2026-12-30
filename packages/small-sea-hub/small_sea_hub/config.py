@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     sandbox_mode: bool = False
     log_level: str = "INFO"  # console log level; file always gets DEBUG
     watcher_interval: int = 60  # seconds between peer-signal poll rounds; 0 never polls
+    live_on_network: bool = False  # let teammates' computers reach this one for live sessions
     look_interval: int = 300  # seconds between telling waiting apps to look in storage anyway; 0 never does
 
     def get_root_dir(self) -> str:

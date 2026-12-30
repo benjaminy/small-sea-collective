@@ -353,7 +353,7 @@ def minio_server_gen():
     """
     servers = []
 
-    def start_server(root_dir=None, port=None):
+    def start_server(root_dir=None, port=None, host="127.0.0.1"):
         root_dir_created = False
         if root_dir is None:
             root_dir = tempfile.mkdtemp()
@@ -380,13 +380,13 @@ def minio_server_gen():
                 "server",
                 root_dir,
                 "--address",
-                f"127.0.0.1:{port}",
+                f"{host}:{port}",
                 "--console-address",
                 f"127.0.0.1:{console_port}",
             ],
             env=env,
         )
-        endpoint = f"http://127.0.0.1:{port}"
+        endpoint = f"http://{host}:{port}"
         try:
             _wait_for_minio_ready(proc, endpoint, access_key, secret_key)
         except Exception:
@@ -424,6 +424,12 @@ def _shut_down(proc):
 
 @pytest.fixture(scope="session")
 def ntfy_server():
+    with ntfy_running() as server:
+        yield server
+
+
+@contextlib.contextmanager
+def ntfy_running(host="127.0.0.1"):
     import httpx
 
     (port,) = reserve_ports([None])
@@ -452,7 +458,7 @@ def ntfy_server():
                 "--name",
                 container_name,
                 "-p",
-                f"127.0.0.1:{port}:80",
+                f"{host}:{port}:80",
                 # ntfy allows 60 requests per client address before refilling
                 # slowly, and every Hub in a test run shares one address.
                 "-e",
@@ -467,7 +473,7 @@ def ntfy_server():
         subprocess.run(["docker", "rm", "-f", container_name])
         raise
 
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://{host}:{port}"
 
     # Health check — wait up to 15 seconds
     for _ in range(30):
@@ -482,6 +488,7 @@ def ntfy_server():
         subprocess.run(["docker", "rm", "-f", container_name])
         raise RuntimeError("ntfy server failed to start")
 
-    yield {"port": port, "url": url}
-
-    subprocess.run(["docker", "rm", "-f", container_name])
+    try:
+        yield {"port": port, "url": url}
+    finally:
+        subprocess.run(["docker", "rm", "-f", container_name])

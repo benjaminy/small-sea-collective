@@ -5,6 +5,7 @@ one Hub to another. Run with -s to read what each person sees. `Hub.asleep`
 freezes a Hub, which stands in for a computer that is asleep or out of range.
 """
 
+import asyncio
 import base64
 import contextlib
 import functools
@@ -13,7 +14,7 @@ import time
 
 import anyio
 import pytest
-from rendezvous import AlreadyOpen, Following, Rendezvous
+from rendezvous import AlreadyOpen, Following, Rendezvous, Sharing
 from small_sea_manager import provisioning
 
 from live_test_support import APP, TEAM, festival, hubs, learn_core_from, new_computer, until
@@ -183,7 +184,7 @@ def test_nobody_can_see_me_without_my_screen_saying_so(team):
                     alices.stop(sharing)
                     await _until(following.over, "Bob was told")
                     (line,) = await alices.who_can_see_me()
-                    assert line == "Waiting for bob to answer. You started this in another window."
+                    assert line == "Waiting for bob to answer. The invitation can take a minute to reach them. You started this in another window."
 
                 async def nobody():
                     return await alices.who_can_see_me() == ["bob can't see where you are: you stopped."]
@@ -308,3 +309,24 @@ def test_removing_bob_stops_the_sharing_and_says_why(minio_server_gen):
                 assert sharing.ended_because == "removed"
 
         anyio.run(story)
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_the_app_knows_its_own_sharing_while_it_starts(told):
+    """The Hub can list a new session just before, or just after, it tells the app the session's ID."""
+    async def story():
+        app = Rendezvous("http://hub", "token")
+        app.sharing["b0b"] = mine = Sharing("bob")
+
+        async def hub_says(path):
+            if path == "/session/peers":
+                return {"peers": [{"teammate_id": "b0b", "label": "bob"}]}
+            if told:
+                mine.report({"id": "1", "state": "offered"})
+            return {"live": [{"id": "1", "with": "b0b", "direction": "outgoing", "state": "offered"}]}
+
+        app._get = hub_says
+        (line,) = await app.who_can_see_me()
+        assert "another window" not in line
+
+    asyncio.run(story())

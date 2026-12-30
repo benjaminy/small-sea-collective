@@ -22,12 +22,12 @@ The [Rendezvous README](../Experiments/rendezvous/README.md#findings-on-one-lapt
   With notifications he waited about a quarter of a second.
   After that, connecting took under 0.2 seconds either way.
 - Losing storage doesn't stop a session that has already started.
-- Alice's invitation follows her to a new address, tested with a pretend network.
+- Alice's invitation follows her to a new address. Tested with a pretend network, and with real Iroh only as far as hearing about the new address.
 - `try_it.py` makes throwaway people, opens the app in a terminal, and logs each change with its time.
 
 ## 2. Two laptops on one home network
 
-### Build
+### Build (done)
 
 - **A Hub setting to listen on the network.**
   It's off unless a person turns it on.

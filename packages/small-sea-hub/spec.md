@@ -535,7 +535,11 @@ most remaining services without individual implementations. Planned for the futu
 ## Real-Time Connectivity
 
 An app can send small messages straight to one teammate's computer until an end time.
-So far this works only between Hubs on the same computer: there are no relays and no way through a home router yet.
+By default the Hub accepts live connections only from its own computer.
+With `SMALL_SEA_LIVE_ON_NETWORK=true` it accepts them from the network too, which so far we've tried only between Hubs on one computer.
+Either way, apps can reach the Hub's own API only from the same computer.
+There are no relays yet.
+The Hub's log says what kind of path a session takes, such as the local network or the internet, without the address.
 The code is in [`live.py`](small_sea_hub/live.py), and [`link.py`](../small-sea-live/small_sea_live/link.py) wraps [Iroh](https://github.com/n0-computer/iroh-ffi), which makes the connection.
 
 The app opens a WebSocket at `/live` with its session token, and says whom to share with and until when, or which offer it accepts.

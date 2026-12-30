@@ -24,6 +24,18 @@ PATH="$PWD/.venv/bin:$PATH" python Experiments/rendezvous/try_it.py start
 Add `--ntfy` to the first command for a local notification server, in Docker.
 Without one, an invitation can take a minute to arrive.
 
+To put Bob on a second laptop on the same home network, make both people on the first and carry him across:
+
+```
+PATH="$PWD/.venv/bin:$PATH" python Experiments/rendezvous/try_it.py start --away bob    # first laptop
+PATH="$PWD/.venv/bin:$PATH" python Experiments/rendezvous/try_it.py join bob.tar.gz     # second laptop
+```
+
+Then open each person's app on their own laptop.
+The file holds Bob's private keys and the first laptop serves storage to the network, so use this only at home and only for these made-up people.
+A real Bob would join from his own laptop and never move his keys.
+When you stop, each Hub's log is copied to `Scratch/rendezvous/`.
+
 ## Findings (December 29, 2026)
 
 **It is enough.**
@@ -100,7 +112,13 @@ The Hub now tells her at once, and clears the invitation in the background until
 
 **An invitation now follows Alice to another network.**
 Her Hub rewrites it with her new addresses, and Bob's dials those.
-We tested this with a pretend network, because one computer has nowhere to move to.
+We first tested this with a pretend network, and it passed while the real thing was broken: Iroh reports a new address from a thread of its own, and that report failed, so the Hub never heard.
+A micro test with real Iroh now covers the report.
+Nobody has yet carried a computer from one network to another.
+
+**A person's folder couldn't be moved.**
+The database held the full path of each private key, so Bob stopped working when his folder went somewhere else.
+It now holds only the name of the key's file.
 
 **Iroh asks the router for a port whenever it starts.**
 It does so even when it listens only inside the computer, as in all of these tests.
