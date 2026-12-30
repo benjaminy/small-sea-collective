@@ -332,6 +332,44 @@ silent misresolution is not. Code must not grant access by arbitrary row order,
 collapse distinct identities by friendly name, or discard one side of a
 conflict just because the rare case is inconvenient.
 
+### Start Small, and Use Whatever People Have
+
+**A cloud storage account should be enough to start.**
+Someone with an ordinary computer, one such account and no special know-how should be able to join a team and get work done.
+
+**Anything more that people have should make it better.**
+We want Small Sea to be able to use, in time, whatever services and equipment a team can bring.
+For example:
+
+| Someone has | It could give their team |
+| --- | --- |
+| A cloud storage account | Everything a team needs to share work, though news may take a minute to arrive |
+| A notification service, such as ntfy | News within a second or so |
+| Tailscale, or a similar private network | Direct connections between the computers that are on it |
+| A paid relay, such as Cloudflare's | Live connections where direct ones fail |
+| A cloud account and some skill | Their own Small Sea relay |
+| A desktop that's always on, and a router they're happy to configure | Their team's own relay, notifications or storage at home |
+
+This is where we want to go.
+Today the Hub can use several storage services and two notification services, and live connections work only between Hubs on one computer.
+
+When designing a feature, ask two questions: what happens for a team with only cloud storage, and what gets better when somebody brings more?
+
+- **Never require the extras.**
+  With only storage, a feature may be slow, or may have to say that it isn't available.
+  A shared document still works, while a live call may not.
+- **Never rule them out.**
+  Not needing to configure a router is a promise to beginners, and no reason to stop someone who wants to.
+- **Let one person's effort help the others.**
+  If Alice runs a relay, Bob should be able to use it without setting anything up.
+  Some services, such as Tailscale, help only the people who have them, so they can't be the only way.
+- **Say what people are getting.**
+  If Bob's invitation may take a minute, the app should say so, and could say what would speed it up.
+- **Let people stop using an extra without losing work.**
+  When it goes away, the team falls back to what's left.
+- **A service carries things, and decides nothing.**
+  A server on Alice's desktop has no more say over the team than a storage company does ([No Team Server](#no-team-server)).
+
 ### The Hub as the Sole Gateway
 **All internet communication for Small Sea components must go through the Hub.**
 Applications, synchronization protocols, and internal packages must never make

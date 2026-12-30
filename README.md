@@ -12,6 +12,9 @@ Our challenge is making it possible to build rich applications with _general-pur
 - Peer-to-peer streaming connections (Tailscale, ZeroTier, etc.)
 - Identity verification (certificate authorities)
 
+A cloud storage account should be enough to get started.
+Whatever else people have, from a notification service to a relay on their own desktop, should [make things better without being required](architecture.md#start-small-and-use-whatever-people-have).
+
 In visual terms, while conventional SaaS application architectures look like this:
 
 <table>
