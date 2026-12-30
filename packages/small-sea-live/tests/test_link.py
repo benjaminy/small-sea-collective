@@ -6,6 +6,7 @@ import os
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import pytest
+from iroh import iroh_ffi
 from small_sea_live import link
 
 LOOPBACK = ["127.0.0.1:0", "[::1]:0"]
@@ -101,12 +102,18 @@ def test_a_route_is_named_without_its_address():
 def test_we_hear_when_our_address_changes():
     """Iroh calls back on a thread of its own, which a pretend link wouldn't show."""
     async def story(listener, _alice, _dialer, _bob):
-        known = link.addresses_of(listener)
-        waiting = asyncio.create_task(link.new_addresses(listener, known))
+        added = "192.0.2.7:1234"
+
+        async def hear_it():
+            known = link.addresses_of(listener)
+            while added not in known:  # Iroh may find others by itself
+                known = await link.new_addresses(listener, known)
+
+        waiting = asyncio.create_task(hear_it())
         await asyncio.sleep(0.2)
         assert not waiting.done()
-        await listener.add_external_addr("192.0.2.7:1234")
-        assert set(await asyncio.wait_for(waiting, 5)) == {*known, "192.0.2.7:1234"}
+        await listener.add_external_addr(added)
+        await asyncio.wait_for(waiting, 5)
 
     _run(story)
 
@@ -116,7 +123,7 @@ def test_we_hear_which_path_is_used():
         letting_in = asyncio.create_task(_let_in_next(listener, lambda caller, session: None))
         connection, _left = await link.dial(dialer, alice, link.addresses_of(listener), SESSION)
         heard = []
-        watching = asyncio.create_task(link.watch_routes(connection, lambda *path: heard.append(path)))
+        watching = asyncio.create_task(link.watch_routes(connection, lambda *path: heard.append(path), None))
         async with asyncio.timeout(5):
             while ("this computer", True) not in heard:
                 await asyncio.sleep(0.01)
@@ -124,3 +131,13 @@ def test_we_hear_which_path_is_used():
         await letting_in
 
     _run(story)
+
+
+def test_we_hear_that_reports_about_paths_were_lost():
+    async def main():
+        lost = asyncio.get_running_loop().create_future()
+        on_path = link._OnPath(asyncio.get_running_loop(), None, lost.set_result)
+        await on_path.on_event(iroh_ffi.PathEvent.LAGGED(3))
+        assert await asyncio.wait_for(lost, 5) == 3
+
+    asyncio.run(main())

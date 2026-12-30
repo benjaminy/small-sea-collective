@@ -1,5 +1,6 @@
 ;; Let a program talk only to this computer, on macOS:
-;;   sandbox-exec -f devtools/local-only.sb python -m pytest ...
+;;   sandbox-exec -f devtools/local-only.sb python ...
+;; The micro tests do this to themselves, in the root conftest.py.
 ;; Iroh asks the home router to open a port whenever it starts, even if it
 ;; listens only on loopback, and its Python package can't turn that off.
 (version 1)

@@ -108,7 +108,8 @@ def start(ntfy, away, address, avoid_tailscale):
               _festival(*services, away=away, avoid_tailscale=avoid_tailscale) as (_people, running)):
             if away:
                 print(f"\nCopy {FOLDER / away}.tar.gz to the other laptop, and there run:\n")
-                print(f"  PATH=\"$PWD/.venv/bin:$PATH\" python Experiments/rendezvous/try_it.py join {away}.tar.gz")
+                print(f"  PATH=\"$PWD/.venv/bin:$PATH\" python Experiments/rendezvous/try_it.py join {away}.tar.gz"
+                      + (" --avoid-tailscale" if avoid_tailscale else ""))
             _wait_for_apps(running)
     finally:
         if away:

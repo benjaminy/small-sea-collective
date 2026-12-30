@@ -88,22 +88,26 @@ async def new_addresses(endpoint: iroh.Endpoint, known: list[str], tailscale: bo
 
 
 class _OnPath(iroh.PathEventCallback):
-    def __init__(self, loop, heard):
-        self.loop, self.heard = loop, heard
+    def __init__(self, loop, heard, missed):
+        self.loop, self.heard, self.missed = loop, heard, missed
 
     async def on_event(self, event):
+        if event.is_lagged():
+            self.loop.call_soon_threadsafe(self.missed, event.missed)
         if event.is_opened() or event.is_selected():
             self.loop.call_soon_threadsafe(self.heard, _kind(event.remote_addr), event.is_selected())
 
 
-async def watch_routes(connection: iroh.Connection, heard: Callable[[str, bool], None]) -> None:
+async def watch_routes(connection: iroh.Connection, heard: Callable[[str, bool], None],
+                       missed: Callable[[int], None]) -> None:
     """Until cancelled, say what kind of path each one is as it opens, and whether messages now go over it.
 
-    The same one may be reported twice.
+    The same one may be reported twice. If Iroh drops some of its reports, `missed` hears how many.
+    A path that opened and closed before we were called is never reported.
     """
     loop = asyncio.get_running_loop()
     iroh_ffi.uniffi_set_default_event_loop(loop)
-    watch = connection.watch_path_events(_OnPath(loop, heard))
+    watch = connection.watch_path_events(_OnPath(loop, heard, missed))
     try:
         for path in connection.paths():  # those that opened before we were listening
             heard(_kind(path.remote_addr), path.is_selected)

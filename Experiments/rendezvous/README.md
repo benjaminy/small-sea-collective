@@ -38,6 +38,8 @@ A real Bob would join from his own laptop and never move his keys.
 If the laptops can reach each other over Tailscale, add `--avoid-tailscale` to both commands to see whether they connect without it.
 Storage and notifications may still use it, as they do if `--address` is a Tailscale address.
 Each Hub's log says every kind of path that a session could use or did use, and warns if one of them was Tailscale's.
+If it warns that reports were lost, that run can't show whether Tailscale was avoided.
+It also can't see a path that opened and closed in the moment before it began to listen.
 If a laptop sends its ordinary traffic through Tailscale (an exit node or a subnet route), the log can't tell, so turn that off first.
 
 When you stop, each Hub's log is copied to `Scratch/rendezvous/`.

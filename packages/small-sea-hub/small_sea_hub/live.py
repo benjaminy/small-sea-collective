@@ -346,11 +346,16 @@ class LiveSessions:
                 in_use = kind
                 self.backend.logger.info("Live session %s goes over %s", session.offer.id[:8], kind)
 
+        def missed(count):
+            self.backend.logger.warning(
+                "Live session %s: %d reports about its paths were lost, so this log may leave some out",
+                session.offer.id[:8], count)
+
         while True:
             connection, in_use = session.connection, None
             async with anyio.create_task_group() as tasks:
                 if connection is not None:
-                    tasks.start_soon(link.watch_routes, connection, heard)
+                    tasks.start_soon(link.watch_routes, connection, heard, missed)
                 while session.connection is connection:
                     await session.changed.wait()
                 tasks.cancel_scope.cancel()

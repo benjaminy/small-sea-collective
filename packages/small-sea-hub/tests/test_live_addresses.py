@@ -34,7 +34,7 @@ def sessions(monkeypatch):
     monkeypatch.setattr(live, "RETRY_SECONDS", 0.01)
     monkeypatch.setattr(live, "CHECK_SECONDS", 0.01)
 
-    async def watch_routes(connection, heard):
+    async def watch_routes(connection, heard, missed):
         await anyio.sleep_forever()
 
     monkeypatch.setattr(link, "watch_routes", watch_routes)
@@ -129,8 +129,9 @@ async def test_told_to_avoid_tailscale_we_neither_offer_nor_dial_it_and_warn_if_
         dialed.append(addresses)
         return "connection", 60.0
 
-    async def watch_routes(connection, heard):
+    async def watch_routes(connection, heard, missed):
         heard(link.TAILSCALE, True)  # as if Iroh had found its own way there
+        missed(3)
         told.set()
         await anyio.sleep_forever()
 
@@ -148,6 +149,7 @@ async def test_told_to_avoid_tailscale_we_neither_offer_nor_dial_it_and_warn_if_
     await sessions.accept("session", OFFER.id, attach)
     assert dialed == [HOME]
     assert "told to avoid" in caplog.text
+    assert "3 reports about its paths were lost" in caplog.text
 
     endpoint = types.SimpleNamespace(
         addr=lambda: types.SimpleNamespace(direct_addresses=lambda: [*tailscale, *HOME]))
