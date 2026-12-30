@@ -298,9 +298,10 @@ class LiveSessions:
         def seconds_left():
             return session.ends_at - self.now()
 
+        calling = set()
+
         async def call_back():
             """Dial the computers that say they couldn't reach us."""
-            calling = set()
             async with anyio.create_task_group() as calls:
                 while True:
                     replied = session.replied = anyio.Event()
@@ -310,6 +311,12 @@ class LiveSessions:
                     await replied.wait()
 
         async def call(sender):
+            try:
+                await call_until_reply_goes(sender)
+            finally:
+                calling.discard(sender)  # it may leave another reply
+
+        async def call_until_reply_goes(sender):
             while (reply := self._replies(session).get(sender)) is not None:
                 if session.state == "connected" and session.peer_key == sender:
                     await session.changed.wait()
@@ -389,15 +396,14 @@ class LiveSessions:
                     await queue_in.send(await link.receive(connection))
             except link.Closed as closed:
                 live.remove(connection)
-                if closed.code != link.REPLACED:
-                    refused(closed)
+                refused(closed)
                 if not live and session.ended_because is None:
                     self._now(session, "interrupted")
             finally:
                 self._hang_up(session, connection)
 
         def refused(closed):
-            if closed.code is not None:
+            if closed.code not in (None, link.REPLACED):
                 session.end(_ENDED_BY_CODE.get(closed.code, "stopped_there"))
 
         async def reply():

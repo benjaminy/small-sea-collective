@@ -26,10 +26,11 @@ HANDSHAKE_SECONDS = 10
 # What one side can tell the other by closing. A stranger learns only REFUSED.
 STOPPED, TIME_RAN_OUT, REFUSED, ANSWERED_ELSEWHERE = 1, 2, 3, 4
 REPLACED = 5  # we have a newer connection to the same computer
+GAVE_UP = 6  # this attempt took too long or failed, which says nothing about the session
 
 
 class Closed(Exception):
-    """The other side closed the connection with this code, or None if it was simply lost."""
+    """The other side closed the connection with this code, or None if it was lost or never finished."""
 
     def __init__(self, code: int | None):
         super().__init__(f"closed with code {code}")
@@ -147,7 +148,8 @@ def close(connection: iroh.Connection, code: int) -> None:
 def _why_closed(connection) -> Closed:
     # Iroh gives the code only inside text: "closed by peer: 3", or "closed by peer: why (code 3)".
     match = re.search(r"^closed by peer: (?:.*\(code )?(\d+)\)?$", connection.close_reason() or "", re.DOTALL)
-    return Closed(int(match[1]) if match else None)
+    code = int(match[1]) if match else None
+    return Closed(None if code == GAVE_UP else code)
 
 
 async def _dial(endpoint, public_key, addresses):
@@ -194,7 +196,7 @@ async def let_in(incoming: iroh.Incoming, admit: Admit, seconds_left: Callable[[
             return connection if await _admit(connection, admit, seconds_left) else None
     except (iroh.IrohError, TimeoutError):
         if connection is not None:
-            close(connection, REFUSED)
+            close(connection, GAVE_UP)
         return None
 
 
@@ -253,7 +255,7 @@ def _gave_up_on(connection) -> Closed:
     if connection is None:
         return Closed(None)
     why = _why_closed(connection)
-    close(connection, STOPPED)
+    close(connection, GAVE_UP)
     return why
 
 

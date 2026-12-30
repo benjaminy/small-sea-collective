@@ -175,7 +175,8 @@ The [same trials through Cloudflare](#cloudflare-results-december-30-2026) are b
   The other needs no account and no password, as long as their network lets them send UDP.
 - **Whoever can't send UDP needs a password for the relay, whoever brought it.**
   With a password they reach it over TLS. Without one they can't, because the relay talks to everyone else only over UDP.
-  Here a firewall blocked all UDP to and from one or both people:
+  Here a firewall blocked all UDP to and from one or both people.
+  "No" means that they couldn't open a WebRTC data channel within 12 seconds:
 
   | Whose UDP is blocked | Who has a password | Connected? |
   | --- | --- | --- |
@@ -201,21 +202,26 @@ The [same trials through Cloudflare](#cloudflare-results-december-30-2026) are b
 
 The same script, with `--cloudflare`, sent the same messages through Cloudflare's relay.
 Alice and Bob were containers on one Mac, behind one home router, so this isn't yet two people in two places.
-We ran every trial twice, with the same results.
+We ran every trial at least twice, and whether each connected never varied.
+In the last two runs the script could tell "never connected" from "connected, but messages stopped coming back".
+Every failure was the first kind.
 
-- **Who can connect is the same as with the local relay,** in all 15 trials, including those that block UDP.
+- **Who can connect is the same as with the local relay,** in the 15 trials that offer STUN, including those that block UDP.
   One person's relay is enough, and whoever can't send UDP needs a password.
 - **It works over TCP on port 80 and TLS on port 443,** no slower than over UDP.
-- **A message took about 30 ms there and back,** and the slowest in each trial took between 90 and 530 ms.
+- **A message took about 20 to 30 ms there and back.**
+  The slowest in a trial usually took 40 to 100 ms, but some took several hundred, and one took a second.
   Each message crossed the Mac's own internet connection both ways.
 - **The person without a password must know their own public address.**
-  Without Cloudflare's address server (STUN), neither one-sided trial connected, in two tries each. With it, both did.
+  Without Cloudflare's address server (STUN), neither one-sided trial connected, in four tries each. With it, both did.
   Asking takes no password.
 - **Cloudflare won't make a password that lasts less than 60 seconds.** It answers "invalid argument".
 - **When the password expires, Cloudflare cuts the connection off within about two minutes,** unlike our local relay.
-  With a 60-second password, the last message came back at 157, 167 and 170 seconds. With a 120-second one, it was 146.
+  With a 60-second password, the last message came back at 126, 157, 167 and 170 seconds. With a 120-second one, it was 146.
 - **`aiortc` was slow to notice.**
-  In all four runs it still said "connected" when we gave up, 40 seconds after the last message.
+  In the first four runs it still said "connected" when we gave up, 40 seconds after the last message.
+  In a fifth we kept watching, and it closed the connection 97 seconds after the last message.
+  Its own checks go out about every 5 seconds, whether or not the app sends anything, and it gives up after six in a row fail.
 
 ## Smoke-Test Results
 

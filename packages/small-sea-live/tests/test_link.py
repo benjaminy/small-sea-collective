@@ -114,6 +114,35 @@ def test_a_guest_takes_calls_only_from_its_host():
     _run(story)
 
 
+def test_giving_up_on_a_slow_handshake_does_not_look_like_stopping(monkeypatch):
+    monkeypatch.setattr(link, "HANDSHAKE_SECONDS", 0.5)
+
+    async def story(host, alice, guest, bob):
+        async def silent(endpoint):
+            connection = await (await (await endpoint.accept_next()).accept()).connect()
+            return await link.wait_closed(connection)
+
+        def admit(*_caller):
+            return None
+
+        with pytest.raises(link.Closed):
+            waiting = asyncio.create_task(silent(guest))
+            await link.call_back(host, bob, link.addresses_of(guest), admit, lambda: 12.5)
+        assert await waiting is None
+
+        with pytest.raises(link.Closed):
+            waiting = asyncio.create_task(silent(host))
+            await link.dial(guest, alice, link.addresses_of(host), SESSION)
+        assert await waiting is None
+
+        letting_in = asyncio.create_task(_let_in_next(host, admit))
+        asks_nothing = await link._dial(guest, alice, link.addresses_of(host))
+        assert await link.wait_closed(asks_nothing) is None
+        assert await letting_in is None
+
+    _run(story)
+
+
 def test_the_endpoint_listens_only_where_we_asked():
     async def story(listener, _alice, _dialer, _bob):
         assert {a.rsplit(":", 1)[0] for a in listener.bound_sockets()} == {"127.0.0.1", "[::1]"}

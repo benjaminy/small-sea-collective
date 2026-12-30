@@ -90,6 +90,89 @@ async def test_bob_rejoins_at_alices_new_address(sessions, monkeypatch):
     assert dialed[0] == HOME and dialed[-1] == CAFE
 
 
+async def test_alice_calls_again_when_bobs_reply_goes_and_another_comes(sessions, monkeypatch):
+    called = []
+
+    async def call_back(endpoint, key, addresses, admit, seconds_left):
+        called.append(addresses)
+        raise link.Closed(None)
+
+    async def write(session):
+        return set()
+
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: HOME)
+    monkeypatch.setattr(link, "new_addresses", lambda *args: anyio.sleep_forever())
+    monkeypatch.setattr(link, "call_back", call_back)
+    monkeypatch.setattr(sessions, "_write", write)
+
+    async def attach(session):
+        def bob_says(*addresses):
+            sessions.took_in(sessions.person, b"bob", [], [
+                Reply(session.offer.id, BOB.hex(), ALICE.hex(), ALICES_KEY.hex(), a) for a in addresses])
+
+        with anyio.fail_after(5):
+            bob_says(HOME)
+            while not called:
+                await anyio.sleep(0.01)
+            bob_says()
+            await anyio.sleep(0.1)  # long enough for her to notice
+            bob_says(CAFE)
+            while CAFE not in called:
+                await anyio.sleep(0.01)
+        session.end("stopped_here")
+
+    await sessions.offer("session", BOB.hex(), 9e12, attach)
+    assert called[0] == HOME and called[-1] == CAFE
+
+
+async def test_bob_stays_when_alices_call_replaces_his_own_unfinished_attempt(sessions, monkeypatch):
+    replaced, attempts = anyio.Event(), []
+
+    async def dial(endpoint, key, addresses, session_id):
+        attempts.append(addresses)
+        if len(attempts) == 1:
+            raise link.Closed(None)  # so he leaves a reply
+        await replaced.wait()
+        raise link.Closed(link.REPLACED)
+
+    async def take_call(incoming, key, session_id):
+        while len(attempts) < 2:
+            await anyio.sleep(0.01)
+        return "her call", 60.0
+
+    async def write(session):
+        return set()
+
+    calls = ["ring"]
+
+    async def accept_next():
+        return calls.pop() if calls else await anyio.sleep_forever()
+
+    async def open_endpoint(private_key, bind_to):
+        return types.SimpleNamespace(accept_next=accept_next, close=lambda: anyio.sleep(0))
+
+    monkeypatch.setattr(link, "open_endpoint", open_endpoint)
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: HOME)
+    monkeypatch.setattr(link, "new_addresses", lambda *args: anyio.sleep_forever())
+    monkeypatch.setattr(link, "dial", dial)
+    monkeypatch.setattr(link, "take_call", take_call)
+    monkeypatch.setattr(link, "receive", lambda connection: anyio.sleep_forever())
+    monkeypatch.setattr(link, "close", lambda connection, code: None)
+    monkeypatch.setattr(sessions, "_write", write)
+    sessions.took_in(sessions.person, ALICES_KEY, [OFFER])
+
+    async def attach(session, incoming):
+        with anyio.fail_after(5):
+            while session.state != "connected":
+                await session.changed.wait()
+        replaced.set()
+        await anyio.sleep(0.1)
+        assert session.state == "connected"
+        session.end("stopped_here")
+
+    assert (await sessions.accept("session", OFFER.id, attach))["ended_because"] == "stopped_here"
+
+
 async def test_alice_rewrites_her_invitation_even_if_storage_is_away_at_first(sessions, monkeypatch):
     moved, stored, failures = anyio.Event(), [], [OSError("no network yet")] * 2
     monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: HOME)

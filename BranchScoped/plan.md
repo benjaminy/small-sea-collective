@@ -130,10 +130,13 @@ The 10 seconds are now the longest part when notifications work, so in step 4 Bo
   It must last as long as the session, because Cloudflare cuts the connection off soon after it expires.
   For this pilot the key comes from a file outside the repository.
   A real one belongs in the Manager.
-- **Notice silence ourselves.**
-  The Python package can say "connected" for 40 seconds or more after messages stop, so the Hub must keep its own watch.
+- **Notice a lost connection sooner, without mistaking a quiet app for one.**
+  The Python package checks the connection by itself, but took [97 seconds](../Experiments/CloudflareRelay/NOTES.md#cloudflare-results-december-30-2026) to notice that a relay had cut it off.
+  If that's too slow, the two Hubs send each other small checks of their own, which apps never see.
+  Only missing checks count as a lost connection.
+  An app may have nothing to say for ten minutes, and its session is still fine.
 
-Micro tests: a stranger who has the relay's password still can't join; a swapped fingerprint is refused; a removed teammate's reply is ignored; Rendezvous passes its story either way, with no change to the app.
+Micro tests: a stranger who has the relay's password still can't join; a swapped fingerprint is refused; a removed teammate's reply is ignored; a session whose app sends nothing stays connected; Rendezvous passes its story either way, with no change to the app.
 
 Then run it between the two laptops, with no relay, with Alice's, and with Bob's.
 

@@ -40,6 +40,7 @@ from typing import NamedTuple
 PINGS = 100
 MESSAGE = b"x" * 100  # about the size of a position
 CONNECT_SECONDS = 12
+QUIET_SECONDS = 150  # after a password expires, how long to wait for aiortc to notice that nothing arrives
 IMAGE = "small-sea-relay-trial"
 UDP, TCP, TLS = "turn:{}:{}?transport=udp", "turn:{}:{}?transport=tcp", "turns:{}:{}?transport=tcp"
 
@@ -49,6 +50,7 @@ class Trial(NamedTuple):
     alice: str | None = None  # how Alice reaches the relay, if she has a password for it
     bob: str | None = None
     blocked: tuple = ()  # who can't send or receive UDP
+    stun: bool = True  # may someone without a password ask for their public address?
 
 
 TRIALS = [
@@ -58,6 +60,8 @@ TRIALS = [
     Trial("both, over TLS", TLS, TLS),
     Trial("only alice", UDP, None),
     Trial("only bob", None, UDP),
+    Trial("only alice, no STUN", UDP, None, stun=False),
+    Trial("only bob, no STUN", None, UDP, stun=False),
     Trial("bob blocked: no relay", None, None, ("bob",)),
     Trial("alice blocked: only alice", TLS, None, ("alice",)),
     Trial("alice blocked: only bob", None, UDP, ("alice",)),
@@ -81,7 +85,7 @@ def peer(relay, stun):
     from aiortc import RTCConfiguration, RTCIceServer, RTCIceTransportPolicy, RTCPeerConnection
 
     if relay is None:
-        return RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls=stun)]))
+        return RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls=stun)] if stun else []))
     return RTCPeerConnection(RTCConfiguration(
         iceServers=[RTCIceServer(**relay)], iceTransportPolicy=RTCIceTransportPolicy.RELAY))
 
@@ -144,27 +148,32 @@ class Alice:
         self.stun, self.callers = stun, asyncio.Queue()
 
     async def run(self, trial, relays, use):
-        """Connect, let `use(channel, her peer)` send messages, and return Bob's path and what it returned."""
+        """Connect, and let `use(channel, her peer)` send messages.
+
+        Return what it returned, or None if they never connected, and how each side says it reaches the other.
+        """
         from aiortc import RTCSessionDescription
 
         block_udp("alice" in trial.blocked)
         reader, writer = await self.callers.get()
-        me = peer(relays[0], self.stun)
+        stun = self.stun if trial.stun else None
+        me = peer(relays[0], stun)
         channel, opened = me.createDataChannel("trial"), asyncio.Event()
         channel.on("open", opened.set)
         used = None
         try:
             async with asyncio.timeout(CONNECT_SECONDS):
                 await me.setLocalDescription(await me.createOffer())
-            await say(writer, {"offer": described(me.localDescription), "relay": relays[1], "stun": self.stun,
+            await say(writer, {"offer": described(me.localDescription), "relay": relays[1], "stun": stun,
                                "blocked": "bob" in trial.blocked})
             answer = await hear(reader)
             async with asyncio.timeout(CONNECT_SECONDS):
                 await me.setRemoteDescription(RTCSessionDescription(**answer))
                 await opened.wait()
-            used = await use(channel, me)
         except TimeoutError:
             pass
+        else:
+            used = await use(channel, me)
         await say(writer, "finished")
         bobs_path = await hear(reader)
         hers = path_of(me)
@@ -174,14 +183,18 @@ class Alice:
 
 
 async def pings(channel, _me):
+    """Return how long each message took. There are fewer than PINGS if they stopped coming back."""
     answers, times = asyncio.Queue(), []
     channel.on("message", answers.put_nowait)
-    async with asyncio.timeout(60):
-        for _ in range(PINGS):
-            sent = time.perf_counter()
-            channel.send(MESSAGE)
-            assert await answers.get() == MESSAGE
-            times.append(1000 * (time.perf_counter() - sent))
+    try:
+        async with asyncio.timeout(60):
+            for _ in range(PINGS):
+                sent = time.perf_counter()
+                channel.send(MESSAGE)
+                assert await answers.get() == MESSAGE
+                times.append(1000 * (time.perf_counter() - sent))
+    except TimeoutError:
+        pass
     return times
 
 
@@ -199,6 +212,8 @@ async def all_trials(relay_at, short_lived, lasts, watch_seconds, stun, only):
             times, hers, bobs = await alice.run(trial, relays, pings)
             if times is None:
                 print(f"{trial.name:28} didn't connect")
+            elif len(times) < PINGS:
+                print(f"{trial.name:28} connected, but only {len(times)} messages came back, alice {hers}, bob {bobs}")
             else:
                 print(f"{trial.name:28} there and back {statistics.median(times):6.1f} ms "
                       f"(slowest {max(times):.0f}), alice {hers}, bob {bobs}")
@@ -225,7 +240,7 @@ async def expiry(alice, short_lived, lasts, watch_seconds):
         me.on("connectionstatechange", lambda: states.append(
             f"{me.connectionState} at {time.monotonic() - issued:.0f} s"))
         while (time.monotonic() - issued < watch_seconds and channel.readyState == "open"
-               and time.monotonic() - issued - last < 40):
+               and time.monotonic() - issued - last < QUIET_SECONDS):
             channel.send(MESSAGE)
             await asyncio.sleep(1)
         return ', '.join(states) or 'still connected'

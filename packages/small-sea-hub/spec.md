@@ -557,6 +557,7 @@ The reply says where to reach it, and the sender's Hub calls back.
 Both keep trying, so it's enough if either can reach the other.
 The sender's Hub ignores a reply unless it answers an open offer and comes from a computer of the person invited, by its own view of the team.
 If two of that person's computers reply, it takes the first that it connects to, and calls the other to say so.
+An attempt to connect that fails or takes too long, or that another connection replaces, never ends the session.
 The Hub that replied gives up as `unreachable` after 150 seconds if it never connects.
 It rewrites the reply if its addresses change, and clears it when the session ends.
 
