@@ -11,6 +11,9 @@ Now we put it on two laptops, with made-up positions.
 2. When one drops out, moves or sleeps, does each screen tell the truth?
 3. How far do we get before we need a relay?
 
+The Hub gives apps storage, notifications and live connections.
+We'd also like to learn which of the three does most to spoil the experience.
+
 ## What we found while planning
 
 We tried a few things on one Mac.
@@ -23,7 +26,7 @@ We tried a few things on one Mac.
   If we only rewrote it with the new ones, a Bob who was trying to reconnect would take it for a different invitation and end the session as `offer_gone`.
 - **Iroh may open a door in the home router.**
   Within 0.2 seconds it listed a public address with a different port, though we had turned off every outside service.
-  Presumably it asked the router for one.
+  Presumably it asked the router for one, but we haven't shown that.
   If so, some laptops on different networks could connect with no relay.
   It also means that sharing opens a port in somebody's router, and the Python package has no switch for that.
 - **Tailscale would spoil the result.**
@@ -34,14 +37,14 @@ We tried a few things on one Mac.
 ## 1. Rehearse on one laptop
 
 Build only what the trip needs.
+Until step 2 is settled, Iroh listens only inside the computer.
 
-- **A Hub setting to listen on the network.**
-  It's off unless a person turns it on.
-  It affects only live sessions: apps still reach the Hub only from the same computer.
 - **An invitation that follows Alice.**
   When her addresses change, her Hub rewrites the invitation.
   Bob's Hub knows it by its ID, and dials the newest addresses.
 - **A terminal screen for Rendezvous**, with a made-up walk for each person.
+  One command makes throwaway people and another opens the app, so that we can use it again after this experiment.
+  Leave it plain.
   It shows what the app already says, and writes every change to a log with the time.
   The Hub's log adds whether the connection ran over the local network, the internet or a relay.
   Logs hold no real addresses, only what kind each was.
@@ -55,10 +58,58 @@ Use Cloudflare R2 with the test account, and keep the credentials out of the rep
 This would be the first time that invitations and the new encryption meet a real provider.
 Rehearse with MinIO first and then with R2, both on one laptop, so that a storage surprise doesn't look like a network one.
 
-Micro tests: the setting is off by default; the Hub's own API can't be reached from the network even when it's on; a stranger who dials gets nothing; Bob rejoins after Alice's addresses change; an invitation with new addresses is still the same one.
+### Time the whole wait
 
-## 2. Try it on one home network
+| From | To | What it measures |
+| --- | --- | --- |
+| Alice shares | Bob's screen shows the invitation | How long discovery takes |
+| Bob's screen shows it | Bob accepts | Bob |
+| Bob accepts | Bob sees Alice's first position | Connecting, and the first message |
+| Bob accepts | Alice's screen says that Bob can see her | When she knows |
 
+Alice's screen changes when they connect.
+Nothing tells her that a position arrived.
+
+Measure discovery with a local notification server and without one.
+Without one, the Hub looks every 60 seconds.
+On one laptop the times share a clock.
+On two, note how far apart the clocks are.
+
+### Take the storage away
+
+Alice and Bob are connected, and storage stops answering.
+From reading the code, we guess:
+
+| Question | Guess |
+| --- | --- |
+| Does sharing continue? | Yes |
+| Can either of them stop? | Yes, while they're connected |
+| If the connection drops, can Bob come back? | Yes, unless Alice's address changed |
+| Can Alice share with somebody new? | No |
+| Alice stops while Bob is away and storage is down. What does Bob see? | He keeps trying until the end time. Her Hub tries once to clear the invitation, and gives up |
+
+Micro tests: each of those guesses; Bob rejoins after Alice's addresses change; an invitation with new addresses is still the same one.
+
+## 2. Find out what Iroh asks of the router
+
+Do this before Iroh listens on any network, because it may change something outside the computer without anyone choosing that.
+It happens inside the Hub, so nothing goes around the Hub.
+But the Hub should know what it does on a person's behalf.
+
+1. Read Iroh's source: what does it ask for, when, and does it take it back?
+2. Have the user record what this Mac sends to the router while a session opens and closes.
+   That needs their password.
+3. A person decides whether it's acceptable, and what a user should be told.
+   If it isn't, look for a way to turn it off, and let that count when we compare libraries.
+
+Then add **a Hub setting to listen on the network**.
+It's off unless a person turns it on.
+It affects only live sessions: apps still reach the Hub only from the same computer.
+Micro tests: the setting is off by default; the Hub's own API can't be reached from the network even when it's on; a stranger who dials gets nothing.
+
+## 3. Try it on one home network
+
+Time the whole wait, as in the rehearsal.
 Run each trial three times.
 Write down a guess first.
 
@@ -71,13 +122,14 @@ Write down a guess first.
 | Close Alice's lid for 5 minutes | Bob's screen shows her last position getting older |
 | Close Bob's lid, and open it after the end time | Within about 5 seconds, his screen says that sharing is over. It never shows the old position as live |
 | Close Alice's lid past the end time | Bob's screen ends on time. She sends nothing when she wakes |
+| Cut both laptops off from storage during a session, then turn off Bob's Wi-Fi for 2 minutes | The same as in the rehearsal: he comes back |
 | Alice stops while Bob's lid is closed | He learns that the invitation is gone, and not why |
 
 A sleeping Mac may wake briefly by itself.
 Look in the logs for positions sent while Alice's lid was closed.
 She might reasonably think that a closed laptop shares nothing.
 
-## 3. Cross networks without a relay
+## 4. Cross networks without a relay
 
 Put one laptop on home Wi-Fi and the other on a phone's hotspot.
 Tailscale stays off.
@@ -89,12 +141,12 @@ Tailscale stays off.
 
 Alice listens and Bob dials, so the first two may well differ.
 Our guess is that Bob reaches Alice at home if her router opens a port, and can't reach her on the hotspot.
-Write down which kind of address worked.
+Write down which kind of address worked, and how long each connection and reconnection took.
 Two networks can't tell us how often this works for people in general.
 
-## 4. Decide about a relay
+## 5. Decide about a relay
 
-Come here with the results of step 3, and stop for a person to decide.
+Come here with the results of step 4, and stop for a person to decide.
 
 A relay helps two computers find a direct path, and passes their encrypted messages along if there isn't one.
 [Iroh's makers](https://docs.iroh.computer/concepts/relays) say that about 9 in 10 "networking conditions" allow a direct path, without saying how they know.
@@ -113,7 +165,12 @@ We dial each computer by its lasting key for the team, so it could follow Alice 
 
 [Tailscale](https://tailscale.com/docs/reference/derp-servers) made similar choices: its relays know each computer by its public key, can't read the traffic, and can be replaced by your own.
 
-**If step 3 needs a relay, we suggest one run through the public ones**, with throwaway people and made-up positions, to see whether it fixes what failed.
+**Would we want a relay even where a direct path works?**
+Tailscale [starts every connection through one](https://tailscale.com/docs/reference/connection-types), then tries to move to a direct path.
+If ours take 15 seconds to come back after a change of network, a relay could carry the first positions meanwhile.
+Look at the times from step 4 with that in mind, and build nothing for it yet.
+
+**If step 4 needs a relay, we suggest one run through the public ones**, with throwaway people and made-up positions, to see whether it fixes what failed.
 That sends the test computers' keys and addresses to the relay's operator, so ask first.
 It wouldn't settle what Small Sea should use.
 
@@ -122,7 +179,7 @@ Alice's invitation is already sealed and signed, so it could carry a new key for
 Bob's side is harder: he would connect with a new key too, then prove inside the connection which computer he is.
 WebRTC [vouches for temporary keys](https://www.rfc-editor.org/rfc/rfc8827) this way, and a [later attack](https://www.rfc-editor.org/rfc/rfc8844) shows what such a proof must name.
 
-## 5. Write down what happened
+## 6. Write down what happened
 
 - Put the results in the Rendezvous README, with the guesses beside them, including the wrong ones.
 - Update [what we haven't proved](../Documentation/crypto/live-and-carried.md#what-we-havent-proved) and the Hub spec.
@@ -135,7 +192,7 @@ WebRTC [vouches for temporary keys](https://www.rfc-editor.org/rfc/rfc8827) this
   It needs this repository, its Python packages and Git.
 - About two hours with both laptops and a phone.
   The trials need lids closed and Wi-Fi switched by hand.
-- Three answers: may a session open a port in your router, may we use the R2 test account, and, only if step 3 needs it, may we use the public relays?
+- Three answers: may a session open a port in your router, may we use the R2 test account, and, only if step 4 needs it, may we use the public relays?
 
 ## Leave for later
 
