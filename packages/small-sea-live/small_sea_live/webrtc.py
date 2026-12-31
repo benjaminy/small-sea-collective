@@ -15,12 +15,15 @@ Nothing here knows about teams, or whose relay it is.
 
 import asyncio
 import json
+import socket
 import time
 from typing import Callable
 
+from aioice import stun
 from aiortc import (
     RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription)
 from aiortc.exceptions import InvalidStateError
+from aiortc.rtcicetransport import parse_stun_turn_uri
 
 from small_sea_live.link import GAVE_UP, MAX_MESSAGE_BYTES, RELAY, Closed, is_tailscale, kind_of
 
@@ -31,6 +34,12 @@ LOST_SECONDS = 20
 # aioice waits longer and longer between tries, up to 32 seconds, so that's how
 # long it can take after the host has the answer.
 CONNECT_SECONDS = 40
+
+# A router or relay forgets an address that nobody uses, and an answer may take
+# hours to come. aioice sends nothing until then. RFC 8445 says 15 seconds.
+KEEP_SECONDS = 15
+
+MOST_WAYS = 6  # to reach a relay, because each that doesn't answer takes 5 seconds
 
 _NO_MORE_ADDRESSES = "a=end-of-candidates\r\n"
 
@@ -60,6 +69,11 @@ class Connection:
     @property
     def description(self) -> str:
         return self._peer.localDescription.sdp
+
+    @property
+    def has_relay(self) -> bool:
+        """Did a relay give us an address?"""
+        return " typ relay" in self.description
 
     def _state_changed(self):
         if self._peer.connectionState in ("failed", "closed"):
@@ -111,6 +125,28 @@ class Connection:
             await asyncio.sleep(CHECK_SECONDS)
             if time.monotonic() - self._last_heard > LOST_SECONDS:
                 self._end(None)
+
+    async def _keep_addresses(self):
+        """Until we connect, send something from each address that a server gave us."""
+        ice = self._peer.sctp.transport.transport._connection  # aiortc has no public way to do this
+        nothing = bytes(stun.Message(message_method=stun.Method.BINDING, message_class=stun.Class.INDICATION))
+        while not self._open.is_set() and not self._closed.is_set():
+            helper = None
+            if ice.stun_server:
+                try:
+                    found = await asyncio.get_running_loop().getaddrinfo(
+                        *ice.stun_server, family=socket.AF_INET, type=socket.SOCK_DGRAM)
+                    helper = found[0][4]
+                except OSError:
+                    pass  # we may be between networks
+            for protocol in list(ice._protocols):
+                if protocol.local_candidate.type == "relay":
+                    to_relay = protocol.transport._TurnTransport__inner_protocol
+                    if not to_relay.transport.is_closing():
+                        to_relay._send(nothing)
+                elif helper and "." in protocol.local_candidate.host and not protocol.transport.is_closing():
+                    protocol.transport.sendto(nothing, helper)
+            await asyncio.sleep(KEEP_SECONDS)
 
     async def _until(self, event: asyncio.Event):
         """Wait for this, or raise Closed if the connection closes first."""
@@ -202,13 +238,23 @@ def without_tailscale(description: str) -> str:
     return "".join(line for line in description.splitlines(keepends=True) if keep(line))
 
 
+def _readable(url: str) -> bool:
+    try:
+        parse_stun_turn_uri(url)
+        return True
+    except ValueError:
+        return False
+
+
 async def _describe(relays, describe) -> Connection:
     """Make our description, trying each relay address in turn until one works.
 
     A network may block some of them. aiortc looks at only the first of each kind.
+    We skip any that it can't read, because some may be from a teammate.
     """
-    helpers = [r for r in relays if "username" not in r]
-    ways = [{**r, "urls": [url]} for r in relays if "username" in r for url in r["urls"]]
+    each = [{**r, "urls": [url]} for r in relays for url in r["urls"] if _readable(url)]
+    helpers = [r for r in each if "username" not in r]
+    ways = [r for r in each if "username" in r][:MOST_WAYS]
     for i, way in enumerate(ways or [None]):
         connection = Connection(helpers + ([way] if way else []))
         try:
@@ -216,7 +262,8 @@ async def _describe(relays, describe) -> Connection:
         except BaseException:
             close(connection, GAVE_UP)
             raise
-        if way is None or i == len(ways) - 1 or " typ relay" in connection.description:
+        if way is None or i == len(ways) - 1 or connection.has_relay:
+            connection._start(connection._keep_addresses())
             return connection
         close(connection, GAVE_UP)
 

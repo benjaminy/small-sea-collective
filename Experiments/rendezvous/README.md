@@ -106,6 +106,23 @@ With storage alone it took 45 to 57 seconds, in four tries.
 Both Hubs gave out addresses where nobody listens, but WebRTC could connect directly, on the same computer.
 So this says nothing yet about real routers, where a late answer could take up to 30 seconds more.
 
+**If they can't connect directly at all, one person's relay is enough.** (December 30, 2026)
+Both Hubs ran on one Mac and had no addresses except the relay's, so every message went through it.
+These are the seconds from when Bob accepted until he was connected:
+
+| Whose relay | With notifications, Cloudflare | Storage alone, Cloudflare | Storage alone, local coturn |
+| --- | --- | --- | --- |
+| Alice's | 10.7, 10.7 | 78 | 77, 78 |
+| Bob's | 12.1, 12.1 | 111 | 107, 112, 116 |
+
+Bob's takes longer because Alice's Hub first learns of it from his reply, and then has to write a new invitation.
+
+At first, every try with storage alone failed.
+The invitation had waited more than a minute without sending anything, and by then the way back from the relay was gone.
+In a separate test with the local relay, tries after 90, 120 and 150 idle seconds all failed.
+With a small packet every 15 seconds, as WebRTC's rules advise, all three worked.
+Home routers forget idle connections too, so this isn't only about relays, but we haven't tested one.
+
 **Finding the invitation takes far longer than connecting.**
 We timed five pairs of people at once, with and without a notification server, all on one computer.
 

@@ -222,6 +222,8 @@ Every failure was the first kind.
   In the first four runs it still said "connected" when we gave up, 40 seconds after the last message.
   In a fifth we kept watching, and it closed the connection 97 seconds after the last message.
   Its own checks go out about every 5 seconds, whether or not the app sends anything, and it gives up after six in a row fail.
+- **It won't make a password that lasts more than 48 hours either.** 172,800 seconds worked, and 172,801 got the same answer.
+- **Two real Hubs connect through it, whoever brings it.** [Rendezvous](../rendezvous/README.md#findings-on-one-laptop-before-trying-two) has the times.
 
 ## Smoke-Test Results
 

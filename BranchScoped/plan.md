@@ -140,7 +140,7 @@ Micro tests: a stranger who has the relay's password still can't join; a swapped
 
 Then run it between the two laptops, with no relay, with Alice's, and with Bob's.
 
-**The Hub now uses WebRTC when Iroh can't connect, but without a relay so far.**
+**The Hub now uses WebRTC when Iroh can't connect.**
 The connection is in [`webrtc.py`](../packages/small-sea-live/small_sea_live/webrtc.py), and [the Hub spec](../packages/small-sea-hub/spec.md#real-time-connectivity) says how the Hub uses it.
 Rendezvous passes its story either way, with [the same app](../Experiments/rendezvous/README.md#findings-on-one-laptop-before-trying-two).
 What we learned:
@@ -154,11 +154,16 @@ What we learned:
 - While connected over WebRTC, neither Hub keeps trying Iroh.
   A session on a relay stays there even if a direct path becomes possible.
 
-Still to do: the relay's password.
+**One person's relay now helps both, whoever brings it.**
+We tried it on one Mac with [a local relay and with Cloudflare's](../Experiments/rendezvous/README.md#findings-on-one-laptop-before-trying-two).
+What we learned:
 
-- Alice's Hub asks the relay's company for one, and seals it for Bob in the offer. His Hub does the same in his reply.
-- If only Bob has a relay, Alice's Hub first learns of it from his reply, and then writes a new invitation.
-  That costs one more trip through storage.
+- If only Bob has a relay, that costs one more trip through storage. With storage alone he waited nearly two minutes.
+- `aioice` lets an unanswered invitation's address go stale, so we now send a small packet every 15 seconds.
+- Each failed attempt costs both Hubs a write to storage, so the wait between them now grows.
+- `aioice` logs internet addresses, and the Hub's log now leaves those out.
+
+Still to do: run it between the two laptops.
 
 ### A hard case to think through, and not build
 

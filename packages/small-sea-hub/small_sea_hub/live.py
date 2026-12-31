@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 
 import anyio
 from small_sea_hub.backend import SmallSeaSessionNotFoundExn
+from small_sea_hub.relay import MOST_SECONDS
 from small_sea_live import link, webrtc
 from small_sea_manager import live_offers
 from small_sea_manager.live_offers import Offer, Reply
@@ -34,9 +35,21 @@ THIS_COMPUTER, ANY_NETWORK = ["127.0.0.1:0", "[::1]:0"], ["0.0.0.0:0", "[::]:0"]
 # our reply only once a minute, and may have to look twice if storage is slow.
 UNREACHABLE_SECONDS = 150
 
+# How much longer if we have a relay. If they don't, their Hub first learns of
+# ours from our reply, and then we need another invitation and reply.
+RELAY_SECONDS = 120
+
+# A relay may cut us off when its password expires, so it should last longer
+# than the session. The two clocks may disagree, so it lasts at least 10 minutes.
+SPARE_SECONDS, LEAST_SECONDS = 60, 600
+
 DESCRIBE_SECONDS = 5  # how long a reply waits for its WebRTC part
 
 RETRY_SECONDS = 1  # between attempts to reconnect; each attempt also waits for an answer
+
+# An attempt with WebRTC can fail at once, and each one costs both Hubs a write to
+# storage. So the wait after a failure doubles each time, up to this.
+MOST_RETRY_SECONDS = 30
 
 # What the other side's code means here. A lost connection has none.
 _ENDED_BY_CODE = {link.STOPPED: "stopped_there", link.TIME_RAN_OUT: "time_ran_out",
@@ -68,6 +81,8 @@ class LiveSession:
     ended_because: str | None = None
     connection: object = None
     reply: Reply | None = None  # what we left for the sender, if we couldn't reach them
+    relays: list = field(default_factory=list)  # our own, with a password for this session
+    relays_until: float = 0
     peer_key: bytes | None = None
     team_facts: object = None
     changed: anyio.Event = field(default_factory=anyio.Event)
@@ -96,13 +111,14 @@ class LiveSession:
 
 
 class LiveSessions:
-    def __init__(self, backend, wake_berth, on_network=False, tailscale=True):
+    def __init__(self, backend, wake_berth, on_network=False, tailscale=True, relay=None):
         self.backend = backend
         self.wake_berth = wake_berth  # called with a berth ID whose list of sessions changed
         self.now = time.time
         self.bind_to = ANY_NETWORK if on_network else THIS_COMPUTER
         self.webrtc = on_network  # aiortc can't listen on this computer alone
         self.tailscale = tailscale  # may live sessions use its addresses?
+        self.relay = relay  # this person's own, if they have one (see relay.py)
         self.open: list[LiveSession] = []
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
         self.replies: dict[tuple, list[Reply]] = {}  # likewise, from computers that couldn't reach us
@@ -360,28 +376,41 @@ class LiveSessions:
 
         async def invite(key):
             """Keep a WebRTC invitation open for this computer, and make another whenever one is used up."""
+            pause = RETRY_SECONDS
             while session.peer_key in (None, key):
                 addresses = session.offer.addresses  # first, in case we move meanwhile
-                connection = await webrtc.invite([])
+                ours = await self._own_relays(session)
+                reply = self._replies(session).get(key)
+                theirs = reply.relays if reply else []
+                connection = await webrtc.invite(ours + theirs)
                 try:
                     description = self._usable_description(connection.description)
-                    session.offer = replace(session.offer, webrtc={**session.offer.webrtc, key.hex(): description})
+                    session.offer = replace(
+                        session.offer, relays=ours, webrtc={**session.offer.webrtc, key.hex(): description})
                     await self._write_until_stored(session)
-                    answer = await answer_to(description, key, addresses)
+                    answer = await answer_to(description, key, addresses, None if connection.has_relay else theirs)
                     if answer and await webrtc.let_in(
                             connection, self._usable_description(answer), lambda: admit_by_webrtc(key), seconds_left):
                         await hold(connection)
+                    pause = RETRY_SECONDS
                 except link.Closed:
-                    pass  # we could each have moved since
+                    pause = min(2 * pause, MOST_RETRY_SECONDS)  # we could each have moved since
                 finally:
                     self._hang_up(session, connection)
-                await anyio.sleep(RETRY_SECONDS)
+                with anyio.move_on_after(pause):
+                    while session.offer.addresses == addresses:
+                        await session.news.wait()
 
-        async def answer_to(description, key, addresses):
-            """Wait for that computer's answer. Return None if we've moved, because then we need a new invitation."""
+        async def answer_to(description, key, addresses, tried):
+            """Wait for that computer's answer. Return None if we need a new invitation first.
+
+            That's when we've moved, or have no relay and it now offers others than those we `tried`.
+            """
             while session.offer.addresses == addresses:
                 news = session.news
                 reply = self._replies(session).get(key)
+                if reply is not None and tried is not None and reply.relays != tried:
+                    return None
                 if reply is not None and reply.webrtc_invitation == description:
                     return reply.webrtc_answer
                 await news.wait()
@@ -426,6 +455,7 @@ class LiveSessions:
 
         live = []  # usually one, but we may reach them just as they reach us
         unreached, started = anyio.Event(), self.now()
+        patience = UNREACHABLE_SECONDS + (RELAY_SECONDS if self.relay else 0)
         _private_key, own_key = get_current_team_device_key(*self._team(ss))
 
         async def dial():
@@ -442,7 +472,7 @@ class LiveSessions:
                     refused(closed)
                     if closed.code is None:
                         unreached.set()
-                    if session.state == "connecting" and self.now() - started > UNREACHABLE_SECONDS:
+                    if session.state == "connecting" and self.now() - started > patience:
                         session.end("unreachable")
                 await anyio.sleep(RETRY_SECONDS)
 
@@ -501,15 +531,16 @@ class LiveSessions:
                 if live or latest in (None, answered):
                     await news.wait()
                     continue
-                answered = latest
+                answered, theirs = latest, self._latest_offer(session).relays
+                ours = await self._own_relays(session)
                 try:
-                    connection = await webrtc.answer(self._usable_description(latest), [])
+                    connection = await webrtc.answer(self._usable_description(latest), ours + theirs)
                 except ValueError:
                     self.backend.logger.warning("Could not read a WebRTC invitation")
                     continue
                 try:
                     session.reply = replace(
-                        session.reply, webrtc_invitation=latest,
+                        session.reply, relays=ours, webrtc_invitation=latest,
                         webrtc_answer=self._usable_description(connection.description))
                     await self._write_until_stored(session)
                     left = await let_in(connection, latest)
@@ -566,6 +597,19 @@ class LiveSessions:
 
     def _usable_description(self, description: str) -> str:
         return description if self.tailscale else webrtc.without_tailscale(description)
+
+    async def _own_relays(self, session) -> list[dict]:
+        """This person's relay, with a password that outlasts the session. Empty if they have none, or it fails."""
+        if self.relay is not None and session.relays_until - self.now() < SPARE_SECONDS:
+            ends_at = session.offer.until if session.ends_at == float("inf") else session.ends_at
+            seconds = int(max(ends_at - self.now() + SPARE_SECONDS, LEAST_SECONDS))
+            try:
+                session.relays = await self.relay.with_password(seconds)
+                session.relays_until = self.now() + min(seconds, MOST_SECONDS)
+            except Exception as exn:  # we may still connect without it
+                self.backend.logger.warning("Could not get a password for our relay: %s", type(exn).__name__)
+                return []
+        return session.relays
 
     async def _log_routes(self, session):
         """Log each kind of path the session has, and whenever it moves to another. Leave out the addresses."""

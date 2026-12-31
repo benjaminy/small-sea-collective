@@ -31,12 +31,15 @@ from test_support import _shut_down, announce_core_route, publish_main, reserve_
 LOCAL_ONLY = ["sandbox-exec", "-f", str(pathlib.Path(__file__).parent / "devtools/local-only.sb")]
 if sys.platform != "darwin" or subprocess.run([*LOCAL_ONLY, "true"], capture_output=True).returncode:
     LOCAL_ONLY = []  # not a Mac, or these tests are already running inside it
+if "SMALL_SEA_REAL_PROVIDERS" in os.environ:
+    LOCAL_ONLY = []  # as in conftest.py
 
 TEAM, APP = "Festival", "Rendezvous"
 
 # A Hub whose clock is wrong by the number of seconds in its second argument, and
 # which may give out an address where nobody can reach it, as if behind a strict router.
 # If nobody can reach the other Hub either, only WebRTC is left, on loopback here.
+# Or it may have no address of its own at all, so that only a relay is left.
 HUB = """
 import sys, time, uvicorn
 import small_sea_hub.live as live
@@ -44,10 +47,10 @@ offset = float(sys.argv[2])
 class Clock:
     time = staticmethod(lambda: time.time() + offset)
 live.time = Clock
-if sys.argv[3] == "hidden":
+if sys.argv[3]:
     live.link.addresses_of = lambda endpoint, tailscale=True: ["127.0.0.1:9"]
     import aioice.ice
-    aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"]
+    aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if sys.argv[3] == "hidden" else []
     live.webrtc.CHECK_SECONDS, live.webrtc.LOST_SECONDS = 0.5, 3
 uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """
@@ -119,15 +122,16 @@ def festival(minio, ntfy_url=None):
 
 class Hub:
     def __init__(self, person, clock_offset=0, bare=False, look_every=1, on_network=False, local_only=True, avoid_tailscale=False,
-                 hidden=False):
+                 hidden=False, relay_only=False, relay=None):
         self.person = person
         (port,) = reserve_ports([None])
         env = {**os.environ, "SMALL_SEA_ROOT_DIR": str(person.root), "SMALL_SEA_AUTO_APPROVE_SESSIONS": "true",
                "SMALL_SEA_WATCHER_INTERVAL": str(look_every),
                **({"SMALL_SEA_LIVE_ON_NETWORK": "true"} if on_network else {}),
-               **({"SMALL_SEA_LIVE_AVOID_TAILSCALE": "true"} if avoid_tailscale else {})}
+               **({"SMALL_SEA_LIVE_AVOID_TAILSCALE": "true"} if avoid_tailscale else {}),
+               **({"SMALL_SEA_LIVE_RELAY": str(relay)} if relay else {})}
         self.process = subprocess.Popen([*(LOCAL_ONLY if local_only else []), sys.executable, "-c", HUB, str(port), str(clock_offset),
-                                         "hidden" if hidden else ""], env=env)
+                                         "relay only" if relay_only else "hidden" if hidden else ""], env=env)
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
         until(self._answers, "the Hub started")
         if bare:
@@ -209,11 +213,13 @@ def state(socket, wanted, timeout=15):
 
 
 @contextlib.contextmanager
-def hubs(*people, bob_clock=0, **settings):
+def hubs(*people, bob_clock=0, relays=None, **settings):
+    """`relays` gives the file that holds a person's relay key, by their name."""
     running = []
     try:
         for person in people:
-            running.append(Hub(person, bob_clock if person.name == "bob" else 0, **settings))
+            running.append(Hub(person, bob_clock if person.name == "bob" else 0,
+                               relay=(relays or {}).get(person.name), **settings))
         yield running
     finally:
         for hub in running:

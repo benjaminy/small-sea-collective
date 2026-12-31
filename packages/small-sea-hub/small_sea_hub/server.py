@@ -50,6 +50,7 @@ from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
                                   PublicationPendingExn)
 from small_sea_hub.config import Settings
 from small_sea_hub.live import LiveRefused, LiveSessions
+from small_sea_hub.relay import Relay
 
 _templates = Jinja2Templates(directory=str(pathlib.Path(__file__).parent / "templates"))
 
@@ -793,7 +794,8 @@ async def lifespan(app: FastAPI):
     settings = Settings()
     app.state.live = LiveSessions(
         app.state.backend, lambda berth: _pulse_berth_event(app, berth),
-        on_network=settings.live_on_network, tailscale=not settings.live_avoid_tailscale)
+        on_network=settings.live_on_network, tailscale=not settings.live_avoid_tailscale,
+        relay=Relay(settings.live_relay) if settings.live_relay else None)
     app.state.logger = app.state.backend.logger
     logger = app.state.backend.logger
     logger.info("Starting up...")

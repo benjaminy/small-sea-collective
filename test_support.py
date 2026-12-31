@@ -492,3 +492,32 @@ def ntfy_running(host="127.0.0.1"):
         yield {"port": port, "url": url}
     finally:
         subprocess.run(["docker", "rm", "-f", container_name])
+
+
+@contextlib.contextmanager
+def coturn_running():
+    """A relay (TURN) on this computer. Yields its port and the secret that makes passwords."""
+    (port,) = reserve_ports([None])
+    name, secret = f"coturn-test-{os.getpid()}-{port}", secrets.token_hex(16)
+    try:
+        subprocess.run(
+            ["docker", "run", "-d", "--name", name,
+             "-p", f"127.0.0.1:{port}:3478/udp", "-p", f"127.0.0.1:{port}:3478/tcp",
+             "coturn/coturn", "-n", "--log-file=stdout", "--no-cli", "--realm=test",
+             "--use-auth-secret", f"--static-auth-secret={secret}"],
+            check=True, stdout=subprocess.DEVNULL)
+        question = bytes.fromhex("000100002112a442") + secrets.token_bytes(12)  # what's my address? (RFC 8489)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("127.0.0.1", port))
+            probe.settimeout(0.5)
+            for _ in range(30):
+                with contextlib.suppress(OSError):
+                    probe.send(question)
+                    probe.recv(1000)
+                    break
+                time.sleep(0.2)  # it may be refused at once
+            else:
+                raise RuntimeError("coturn failed to start")
+        yield port, secret
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL)

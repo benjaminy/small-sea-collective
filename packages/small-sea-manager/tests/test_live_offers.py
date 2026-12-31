@@ -48,7 +48,7 @@ def test_every_computer_of_the_recipient_can_read_an_offer_and_the_sender_cannot
     laptop = bob.link_laptop()
     bob.hear(laptop)
     alice.hear(bob)
-    offer = _offer(alice, bob)
+    offer = _offer(alice, bob, relays=[{"urls": ["turn:r"], "username": "u", "credential": "p"}])
     payload = _seal(alice, offer)
     assert len(json.loads(payload)["body"]["envelopes"]) == 2
     assert _open(bob, payload, alice) == _open(laptop, payload, alice) == [offer]
@@ -88,7 +88,8 @@ def test_an_offer_must_agree_with_the_file_that_holds_it(team):
     alice.hear(bob)
     with pytest.raises(OffersRefused):
         _open(bob, _seal(alice, _offer(alice, bob, from_teammate_id="00" * 16)), alice)
-    for broken in ({"id": "ab"}, {"until": "soon"}, {"addresses": "127.0.0.1:1"}, {"webrtc": {_device(bob)[1].hex(): 1}}):
+    for broken in ({"id": "ab"}, {"until": "soon"}, {"addresses": "127.0.0.1:1"}, {"webrtc": {_device(bob)[1].hex(): 1}},
+                   {"relays": ["turn:r"]}, {"relays": [{"urls": "turn:r"}]}, {"relays": [{"urls": [], "more": "x"}]}):
         with pytest.raises(OffersRefused):
             _open(bob, _seal(alice, _offer(alice, bob, **broken)), alice)
 

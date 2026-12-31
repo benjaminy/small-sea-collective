@@ -538,7 +538,7 @@ An app can send small messages straight to one teammate's computer until an end 
 By default the Hub accepts live connections only from its own computer.
 With `SMALL_SEA_LIVE_ON_NETWORK=true` it accepts them from the network too, which so far we've tried only between Hubs on one computer.
 Either way, apps can reach the Hub's own API only from the same computer.
-There are no relays yet.
+Then `SMALL_SEA_LIVE_RELAY=<file>` lets it use this person's relay, either Cloudflare's or one they run. [`relay.py`](small_sea_hub/relay.py) says what the file holds.
 The Hub's log says what kinds of path a session has and which it uses, such as the local network or the internet, without the address.
 `SMALL_SEA_LIVE_AVOID_TAILSCALE=true` is for trials: the Hub then doesn't offer or dial Tailscale addresses, and warns in its log if a session gets such a path anyway.
 The code is in [`live.py`](small_sea_hub/live.py), and [`link.py`](../small-sea-live/small_sea_live/link.py) wraps [Iroh](https://github.com/n0-computer/iroh-ffi), which makes the connection.
@@ -567,8 +567,19 @@ A reply answers one.
 Each names the certificate that its writer will use, so both Hubs know who is there because the offer and reply were sealed and signed.
 An invitation works once, so the sender's Hub writes another after a failure or a loss, or when its addresses change, and the other Hub answers it without asking anyone.
 If both ways work at about the same time, the sender's Hub keeps Iroh's connection.
+When attempts keep failing, the sender's Hub waits longer each time before the next invitation, up to 30 seconds.
 
-The Hub that replied gives up as `unreachable` after 150 seconds if it never connects.
+One person's relay is enough for both.
+Their Hub makes a password that expires, and seals it for the other in the offer or the reply.
+The key that makes passwords never leaves the Hub that holds it.
+The password lasts a little longer than the session, and at least 10 minutes.
+Nobody can take it back before then, so a teammate could use the relay for something else, even after being removed.
+A password can last at most 48 hours, which is Cloudflare's limit, so a longer session is cut off then and reconnects with a new one.
+If only the one who accepts has a relay, the sender's Hub learns of it from the reply and writes a new invitation, which takes another trip through storage.
+Whoever runs the relay sees both computers' internet addresses, and when and how much they send, but not what.
+Both Hubs ask the relay for an address as soon as they prepare for WebRTC, so it sees them even if they then connect directly.
+
+The Hub that replied gives up as `unreachable` after 150 seconds if it never connects, or 270 if its person has a relay.
 It rewrites the reply if its addresses change, and clears it when the session ends.
 
 Whoever can read a teammate's storage sees that this file changed and how many envelopes it holds, but not whether they are offers or replies.

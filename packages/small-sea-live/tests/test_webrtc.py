@@ -4,7 +4,7 @@ import asyncio
 import re
 
 import pytest
-from aioice import ice
+from aioice import ice, stun
 from small_sea_live import link, webrtc
 
 
@@ -137,3 +137,53 @@ def test_tailscale_addresses_can_be_left_out():
         f"a=candidate:1 1 udp 1 {ip} 50000 typ host\r\n" for ip in ("192.0.2.1", "100.64.1.2", "fd7a:115c:a1e0::1", "x.local"))
     left = webrtc.without_tailscale(description)
     assert [line.split()[4] for line in left.splitlines()[1:]] == ["192.0.2.1", "x.local"]
+
+
+def test_a_relay_address_that_makes_no_sense_is_skipped():
+    async def story(host, _guest):
+        relays = [{"urls": ["stun:"]}, {"urls": ["http://r", "turn:127.0.0.1:99999"], "username": "u", "credential": "p"}]
+        guest = await webrtc.answer(host.description, relays)
+        assert not guest.has_relay
+        assert await _meet(host, guest) == [True, 12.5]
+        webrtc.close(guest, link.STOPPED)
+
+    _run(story)
+
+
+def test_an_unanswered_invitation_keeps_its_public_address(monkeypatch):
+    """A router forgets an address that nobody uses."""
+    monkeypatch.setattr(webrtc, "KEEP_SECONDS", 0.05)
+
+    class Helper(asyncio.DatagramProtocol):
+        """It tells whoever asks what their address is, and counts what else arrives."""
+        kept = 0
+
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def datagram_received(self, data, sender):
+            message = stun.parse_message(data)
+            if message.message_class == stun.Class.INDICATION:
+                self.kept += 1
+                return
+            answer = stun.Message(message_method=stun.Method.BINDING, message_class=stun.Class.RESPONSE,
+                                  transaction_id=message.transaction_id)
+            answer.attributes["XOR-MAPPED-ADDRESS"] = sender
+            self.transport.sendto(bytes(answer), sender)
+
+    async def main():
+        transport, helper = await asyncio.get_running_loop().create_datagram_endpoint(
+            Helper, local_addr=("127.0.0.1", 0))
+        host = await webrtc.invite([{"urls": ["stun:127.0.0.1:%d" % transport.get_extra_info("sockname")[1]]}])
+        async with asyncio.timeout(5):
+            while helper.kept < 3:
+                await asyncio.sleep(0.02)
+        webrtc.close(host, link.STOPPED)
+        await webrtc.finished(host)
+        await asyncio.sleep(0.1)
+        after = helper.kept
+        await asyncio.sleep(0.2)
+        assert helper.kept == after
+        transport.close()
+
+    asyncio.run(main())

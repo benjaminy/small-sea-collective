@@ -39,6 +39,8 @@ class Offer:
     addresses: list[str]
     # A WebRTC invitation for each of the recipient's computers, by device key. Each is sent only its own.
     webrtc: dict[str, str] = field(default_factory=dict)
+    # The sender's own relays, for the recipient to use too, with a password that expires. See small_sea_live.webrtc.
+    relays: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class Reply:
     addresses: list[str]
     webrtc_invitation: str = ""  # the one that this answers, because the sender may since have made another
     webrtc_answer: str = ""
+    relays: list[dict] = field(default_factory=list)  # likewise, those of whoever replies
 
 
 def live_path(sender_device_key_id: bytes) -> str:
@@ -165,7 +168,7 @@ def unseal(root_dir, participant_hex, team_name, payload: bytes, *,
                          and all(isinstance(v, str) for v in found.webrtc.values()))
             valid = (valid and (contents["for_device"], found.from_teammate_id, found.to_teammate_id) == (
                 public_key.hex(), sender_teammate_id.hex(), self_in_team.hex())
-                and isinstance(found.addresses, list) and all(isinstance(a, str) for a in found.addresses))
+                and _strings(found.addresses) and isinstance(found.relays, list) and all(map(_is_relay, found.relays)))
         except (KeyError, TypeError, ValueError) as exn:
             raise OffersRefused("An offer or reply is malformed") from exn
         if not valid:
@@ -173,6 +176,16 @@ def unseal(root_dir, participant_hex, team_name, payload: bytes, *,
             raise OffersRefused("An offer or reply names other people or computers than its file does")
         kept.append(found)
     return offers, replies
+
+
+def _strings(found) -> bool:
+    return isinstance(found, list) and all(isinstance(s, str) for s in found)
+
+
+def _is_relay(found) -> bool:
+    return (isinstance(found, dict) and _strings(found.get("urls"))
+            and set(found) in ({"urls"}, {"urls", "username", "credential"})
+            and all(isinstance(v, str) for k, v in found.items() if k != "urls"))
 
 
 def _own_prekeys(root_dir, participant_hex, team_id):

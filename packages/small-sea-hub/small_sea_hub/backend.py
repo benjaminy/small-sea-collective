@@ -2816,4 +2816,9 @@ def setup_logging(
     # header names the account's access key ID.
     logging.getLogger("botocore").setLevel(logging.INFO)
 
+    # These would log the internet addresses of teammates' computers, and httpx
+    # the ID of a relay's key.
+    for name in ("aioice", "aiortc", "httpx"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
     return logger
