@@ -52,7 +52,7 @@ def _services(ntfy, host="127.0.0.1"):
 
 
 @contextlib.contextmanager
-def _festival(start_minio, ntfy_url, names=tuple(WHERE), away=None, avoid_tailscale=False):
+def _festival(start_minio, ntfy_url, names=tuple(WHERE), away=None, **reach):
     """People, and a Hub for each that looks for news as often as it would in real use."""
     from live_test_support import Hub, festival
     running = {}
@@ -63,15 +63,15 @@ def _festival(start_minio, ntfy_url, names=tuple(WHERE), away=None, avoid_tailsc
                 shutil.rmtree(getattr(people, away).root)  # one computer must not run in two places
             for name in names:
                 if name != away:
-                    running[name] = Hub(getattr(people, name), look_every=60, **_reach(bool(away), avoid_tailscale))
+                    running[name] = Hub(getattr(people, name), look_every=60, **_reach(bool(away), **reach))
             yield people, running
         finally:
             for hub in running.values():
                 hub.stop()
 
 
-def _reach(network, avoid_tailscale):
-    return {"on_network": network, "local_only": not network, "avoid_tailscale": avoid_tailscale}
+def _reach(network, **reach):
+    return {"on_network": network, "local_only": not network, **reach}
 
 
 def pack(person, path):
@@ -101,28 +101,28 @@ def _opened(hub):
     return str(hub.http.base_url).rstrip("/"), hub.app["Authorization"].removeprefix("Bearer ")
 
 
-def start(ntfy, away, address, avoid_tailscale):
+def start(ntfy, away, address, relay, **reach):
     FOLDER.mkdir(parents=True, exist_ok=True)
     try:
         with (_services(ntfy, (address or _my_address()) if away else "127.0.0.1") as services,
-              _festival(*services, away=away, avoid_tailscale=avoid_tailscale) as (_people, running)):
+              _festival(*services, away=away, relay=relay, **reach) as (_people, running)):
             if away:
                 print(f"\nCopy {FOLDER / away}.tar.gz to the other laptop, and there run:\n")
                 print(f"  PATH=\"$PWD/.venv/bin:$PATH\" python Experiments/rendezvous/try_it.py join {away}.tar.gz"
-                      + (" --avoid-tailscale" if avoid_tailscale else ""))
+                      + "".join(f" --{name.replace('_', '-')}" for name, on in reach.items() if on))
             _wait_for_apps(running)
     finally:
         if away:
             (FOLDER / f"{away}.tar.gz").unlink(missing_ok=True)
 
 
-def join(path, avoid_tailscale):
+def join(path, **reach):
     """Run the Hub of somebody who was made on another laptop."""
     from live_test_support import Hub
     FOLDER.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         person = unpack(path, folder)
-        hub = Hub(person, look_every=60, **_reach(True, avoid_tailscale))
+        hub = Hub(person, look_every=60, **_reach(True, **reach))
         try:
             _wait_for_apps({person.name: hub})
         finally:
@@ -279,15 +279,20 @@ if __name__ == "__main__":
     parser.add_argument("--address", help="with --away: this laptop's address on the home network, if we guess wrong")
     parser.add_argument("--avoid-tailscale", action="store_true",
                         help="with --away or join: keep live sessions off Tailscale. Storage may still use it")
+    parser.add_argument("--relay", metavar="FILE",
+                        help="with --away or join: a file with the key to a relay for the people here (see relay.py in the Hub)")
+    parser.add_argument("--relay-only", action="store_true",
+                        help="with --away or join: hide this computer's own addresses, so that only a relay can connect them")
     parser.add_argument("--ntfy", action="store_true", help="use a local notification server, in Docker")
     parser.add_argument("--times", type=int, default=5, help="how many pairs of people to time at once")
     args = parser.parse_args()
+    reach = {"avoid_tailscale": args.avoid_tailscale, "relay_only": args.relay_only}
     if args.what == "start":
-        start(args.ntfy, args.away, args.address, args.avoid_tailscale)
+        start(args.ntfy, args.away, args.address, args.relay, **reach)
     elif args.what == "time":
         time_it(args.ntfy, args.times)
     elif args.what == "join" and args.name:
-        join(args.name, args.avoid_tailscale)
+        join(args.name, relay=args.relay, **reach)
     elif args.name not in WHERE:
         parser.error("say whose app to open, such as: open alice")
     else:

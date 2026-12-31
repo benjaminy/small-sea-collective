@@ -163,7 +163,17 @@ What we learned:
 - Each failed attempt costs both Hubs a write to storage, so the wait between them now grows.
 - `aioice` logs internet addresses, and the Hub's log now leaves those out.
 
-Still to do: run it between the two laptops.
+**While preparing, both Hubs contact the relay.**
+Even when Iroh connects directly, Alice's Hub goes on sending the relay 4 small packets a minute, to keep one invitation ready for the computer that's connected.
+Her invitations to Bob's other computers now close.
+
+Still open: should someone who sets up a relay contact it for every session, or only after a direct connection fails?
+The first connects sooner. The second tells the relay's company less, but without notifications it could take a minute or more longer.
+Decide after the two laptops, and before the Manager gets a screen for this.
+The same goes for the 10 seconds that Iroh gets to itself.
+
+Still to do: run it between the two laptops, with [this script](two-laptops.md).
+One round has a relay that isn't needed, to see what the relay hears anyway.
 
 ### A hard case to think through, and not build
 

@@ -51,6 +51,7 @@ if sys.argv[3]:
     live.link.addresses_of = lambda endpoint, tailscale=True: ["127.0.0.1:9"]
     import aioice.ice
     aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if sys.argv[3] == "hidden" else []
+if sys.argv[3] == "hidden":
     live.webrtc.CHECK_SECONDS, live.webrtc.LOST_SECONDS = 0.5, 3
 uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """

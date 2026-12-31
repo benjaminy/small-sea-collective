@@ -42,6 +42,9 @@ If it warns that reports were lost, that run can't show whether Tailscale was av
 It also can't see a path that opened and closed in the moment before it began to listen.
 If a laptop sends its ordinary traffic through Tailscale (an exit node or a subnet route), the log can't tell, so turn that off first.
 
+With `--away` or `join`, `--relay FILE` gives the people on that laptop a relay, and `--relay-only` lets nothing but a relay connect them.
+[`relay.py`](../../packages/small-sea-hub/small_sea_hub/relay.py) says what the file holds.
+
 When you stop, each Hub's log is copied to `Scratch/rendezvous/`.
 
 ## Findings (December 29, 2026)
