@@ -167,13 +167,52 @@ What we learned:
 Even when Iroh connects directly, Alice's Hub goes on sending the relay 4 small packets a minute, to keep one invitation ready for the computer that's connected.
 Her invitations to Bob's other computers now close.
 
-Still open: should someone who sets up a relay contact it for every session, or only after a direct connection fails?
-The first connects sooner. The second tells the relay's company less, but without notifications it could take a minute or more longer.
-Decide after the two laptops, and before the Manager gets a screen for this.
-The same goes for the 10 seconds that Iroh gets to itself.
+**Between the two laptops, a relay was enough every time.** (December 31, 2026)
+We followed [this script](two-laptops.md), and [the README has the times](../Experiments/rendezvous/README.md#findings-between-two-laptops).
 
-Still to do: run it between the two laptops, with [this script](two-laptops.md).
-One round has a relay that isn't needed, to see what the relay hears anyway.
+- Over Tailscale, all three tries connected. With neither Tailscale nor a relay, our one try failed, as we guessed it might.
+- With Alice's relay they connected directly, in 17 to 20 seconds. The relay helped them find each other, and carried nothing.
+- With only the relay allowed, they connected through it, in 12 to 14 seconds with Alice's and 16 to 24 with Bob's.
+
+Still to do:
+
+- The longer session: Wi-Fi off, the lid closed, and a move to another network.
+- A session that Iroh connects while Alice has a relay, to see what the relay hears when it isn't needed.
+  We meant round C to show that, but there Iroh couldn't connect.
+
+### To decide: when may a Hub contact the relay?
+
+Connecting sooner means telling the relay's company more.
+Whenever a Hub contacts the relay, the company learns that computer's internet address, and that it's preparing a session.
+If both Hubs do, it can probably tell who is meeting whom.
+
+Today Alice's Hub contacts her relay as soon as she shares.
+Bob's Hub gives Iroh 10 seconds to itself first, and those 10 seconds are most of the wait.
+Over Tailscale, Iroh needed at most 1.3 seconds.
+
+The times are for Alice's relay, with notifications.
+Except in the row for today, they are estimates from the two-laptop times, and nobody has built or timed those choices.
+
+| Choice | Bob waits, when Iroh can't connect | What the company learns, when Iroh can |
+| --- | --- | --- |
+| 1. As now | 12 to 20 seconds | Alice's address |
+| 2. Bob's Hub starts WebRTC along with Iroh | 2 to 10 | Both addresses, every time |
+| 3. Bob's Hub gives Iroh 2 seconds first | 4 to 12 | Alice's address, and Bob's only if Iroh is slow |
+| 4. Neither contacts it until Iroh has failed | Longer than now, because Alice's invitation has to be written again. With storage alone, a minute or more longer | Nothing |
+
+**Claude recommends 3.**
+It saves about 8 of the 10 seconds, and when Iroh connects quickly the company learns no more than it does today.
+Two seconds is a guess: the only real network we've timed Iroh on is Tailscale's.
+
+What 3 doesn't settle is that Alice's Hub contacts the relay whenever she shares.
+We could accept that, because she chose to set up the relay, and have the Manager say so when she does.
+Bob didn't choose it, and nothing tells him that his Hub may contact her relay's company.
+
+Decide this before the Manager gets a screen for relays.
+
+**Whatever we choose, one fix costs no privacy.**
+WebRTC seems to wait 5 seconds for a public address from a network that never answers, perhaps Tailscale's.
+Confirm that first. If it's right, stop asking from there.
 
 ### A hard case to think through, and not build
 

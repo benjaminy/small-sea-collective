@@ -174,10 +174,52 @@ We saw it look for a router (UPnP), and [its source](https://docs.rs/crate/portm
 Rust programs can turn that off, and the Python package can't.
 On a Mac, the Hubs in these tests now run in a [sandbox](../../devtools/local-only.sb) that lets them talk only to this computer.
 
+## Findings between two laptops
+
+On December 31, 2026 we followed [this script](../../BranchScoped/two-laptops.md) with real laptops on two networks.
+The home one was on fiber, and the other on a slow Starlink connection.
+Storage and notifications ran on the home laptop, and always went over Tailscale.
+Alice was at home, except in the last row.
+
+**With a relay to help, they connected in all nine tries.**
+These are the seconds from when Bob accepted until he was connected:
+
+| What the live session could use | Seconds | How it went |
+| --- | --- | --- |
+| Anything | 1.3, 0.4, 0.4 | Tailscale, by Iroh |
+| Anything but Tailscale | gave up after 156, in one try | |
+| The same, and Alice's relay | 17.1, 17.1, 20.0 | directly over the internet, by WebRTC |
+| Only Alice's relay | 14.2, 12.1, 13.0 | Cloudflare's relay, by WebRTC |
+| Only Bob's relay, with Bob at home | 21.0, 24.3, 16.1 | Cloudflare's relay, by WebRTC |
+
+**A relay can help two computers connect directly.**
+With Alice's relay configured, all three sessions went straight between the laptops, and the relay carried none of them.
+Without it, they never connected.
+We think that's because our Hubs then have nobody to ask for their public addresses: we turned off Iroh's relays, and the server that WebRTC would ask.
+We haven't tested that explanation, or tried a pair of routers that blocks direct connections.
+
+**The relay's company learns both laptops' addresses even when it carries nothing.**
+Both Hubs contacted Cloudflare in every session that had a relay, including the three that then went directly.
+
+**Connecting is slower than on one laptop, mostly because of fixed waits.**
+This comes from reading the code and comparing the rounds, not from a test of its own.
+
+- Bob's Hub gives Iroh 10 seconds to itself before it prepares WebRTC.
+- To learn the laptop's public address, WebRTC asks from each of its network addresses, and waits up to 5 seconds for all the answers.
+  With only the relay allowed it doesn't ask, and both Hubs were ready about 5 seconds sooner.
+- If the relay is Bob's, Alice's Hub learns of it from his reply, and both Hubs prepare a second time.
+
+**Two screens misled us when they couldn't connect.**
+Alice's said "Waiting for bob to answer" the whole time, though he had accepted and his Hub was trying.
+When his Hub gave up, his screen showed the same invitation again, as if it were new.
+We haven't changed either.
+
+We haven't yet turned off Wi-Fi, closed the lid, or changed networks in the middle of a session.
+
 ## What we simulated
 
 Freezing a Hub's process stood in for a computer that is asleep or out of range.
 We first tried a fake network that could drop packets.
 Iroh found another path around it within about two seconds, which is good for Bob and no use for a test.
 
-We haven't tried different computers, a real radio, a computer that really sleeps, a phone or GPS.
+We haven't tried a computer that really sleeps, a phone or GPS.
