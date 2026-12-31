@@ -3,7 +3,7 @@
 import pathlib
 import secrets
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -74,6 +74,16 @@ def create_app(
         except sync.FilesSyncError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    def _niche_id(request: Request, team_name: str, niche: str) -> str:
+        """The folder that a page's address means, by ID or by an unambiguous name."""
+        try:
+            return sync.resolve_niche(_vr(request), _team_context(request, team_name), niche)
+        except sync.NicheNameError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    def _label(request: Request, team_name: str, niche_id: str) -> str:
+        return files.niche_label(_vr(request), _team_context(request, team_name), niche_id)
+
     def _session_fragment(request: Request, team_name: str, error: str | None = None):
         return templates.TemplateResponse(
             "fragments/team_session.html",
@@ -85,7 +95,7 @@ def create_app(
             },
         )
 
-    async def _build_peers(request: Request, team_name: str, niche_name: str) -> list[dict]:
+    async def _build_peers(request: Request, team_name: str, niche_id: str) -> list[dict]:
         """Return peer list annotated with update status, or [] if no active session."""
         vr, ph = _vr(request), _ph(request)
         if _session_state(request, team_name) != "active":
@@ -101,7 +111,7 @@ def create_app(
                     vr,
                     ph,
                     _team_context(request, team_name),
-                    niche_name,
+                    niche_id,
                     peer["teammate_id"],
                     current_signal_count=int(peer.get("signal_count", 0)),
                 )
@@ -109,15 +119,16 @@ def create_app(
             peers = []
         return peers
 
-    async def _peer_panel_response(request: Request, team_name: str, niche_name: str):
+    async def _peer_panel_response(request: Request, team_name: str, niche_id: str):
         return templates.TemplateResponse(
             "fragments/peer_panel.html",
             {
                 "request": request,
                 "team_name": team_name,
-                "niche_name": niche_name,
+                "niche_id": niche_id,
+                "niche_name": _label(request, team_name, niche_id),
                 "team_session_status": _session_state(request, team_name),
-                "peers": await _build_peers(request, team_name, niche_name),
+                "peers": await _build_peers(request, team_name, niche_id),
             },
         )
 
@@ -154,14 +165,12 @@ def create_app(
                     + ", ".join(exc.paths)
                 )
             return f"Merge left unresolved conflicts in the {exc.scope}."
-        if isinstance(exc, sync.UnauthorizedHistoryError):
-            return str(exc)
         return str(exc)
 
     async def _niche_detail_response(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str,
         *,
         sync_notice: str | None = None,
         sync_error: str | None = None,
@@ -174,26 +183,26 @@ def create_app(
         context = _team_context(request, team_name)
         team_session_status = _session_state(request, team_name)
         load_peers = load_peers or bool(waiting)
-        peers = await _build_peers(request, team_name, niche_name) if load_peers else None
+        peers = await _build_peers(request, team_name, niche_id) if load_peers else None
         labels = {peer["teammate_id"]: peer["label"] for peer in peers or []}
         review_id = None
         if waiting:
             review_id = secrets.token_urlsafe()
-            reviews[team_name, niche_name] = (
+            reviews[team_name, niche_id] = (
                 review_id, sync.cached_session_token(team_name), [row["commit"] for row in waiting]
             )
             if from_teammate_id:
                 label = labels.get(from_teammate_id, "Teammate")
                 review_source = f"Changes received from {label} ({from_teammate_id[:12]})"
-        checkout = files.get_checkout(vr, ph, context, niche_name)
+        checkout = files.get_checkout(vr, ph, context, niche_id)
         checkout_status = (
-            files.status(vr, ph, context, niche_name, checkout)
+            files.status(vr, ph, context, niche_id, checkout)
             if checkout is not None
             else []
         )
-        commits = files.log(vr, ph, context, niche_name)
+        commits = files.log(vr, ph, context, niche_id)
         try:
-            self_conflict = sync.self_conflict_status(vr, ph, context, niche_name)
+            self_conflict = sync.self_conflict_status(vr, ph, context, niche_id)
         except sync.FilesSyncError:
             self_conflict = None
         return templates.TemplateResponse(
@@ -201,7 +210,8 @@ def create_app(
             {
                 "request": request,
                 "team_name": team_name,
-                "niche_name": niche_name,
+                "niche_id": niche_id,
+                "niche_name": _label(request, team_name, niche_id),
                 "checkout": checkout,
                 "checkout_status": checkout_status,
                 "commits": commits,
@@ -264,6 +274,58 @@ def create_app(
             return _index_response(request, login_error=error)
         return RedirectResponse("/", status_code=303)
 
+    def _team_section(request: Request, team_name: str, *, error=None, notice=None):
+        vr, ph = _vr(request), _ph(request)
+        context = _team_context(request, team_name)
+        return templates.TemplateResponse(
+            "fragments/team_section.html",
+            {
+                "request": request,
+                "team": {"name": team_name, "niches": _niches_with_info(vr, ph, context)},
+                "error": error,
+                "notice": notice,
+            },
+        )
+
+    @app.post("/teams/{team_name}/shared", response_class=HTMLResponse)
+    async def look_for_shared(request: Request, team_name: str):
+        """List the folders teammates have shared that this device doesn't have yet."""
+        folders, problems = [], []
+        status = _session_state(request, team_name)
+        if status == "active":
+            try:
+                folders, problems = await sync.look_for_shared_folders(
+                    _vr(request), _ph(request), team_name,
+                    hub_port=_hub_port(request), _http_client=_http_client(request),
+                )
+            except (sync.FilesSyncError, *sync.FETCH_ERRORS) as exc:
+                problems = [str(exc)]
+        return templates.TemplateResponse(
+            "fragments/shared_folders.html",
+            {
+                "request": request,
+                "team_name": team_name,
+                "team_session_status": status,
+                "session_error": None,
+                "folders": folders,
+                "problems": problems,
+            },
+        )
+
+    @app.post("/teams/{team_name}/shared/{niche}/open", response_class=HTMLResponse)
+    async def open_shared(
+        request: Request, team_name: str, niche_id: str = Depends(_niche_id),
+        from_teammate_id: str = Form(...), dest_path: str = Form(...),
+    ):
+        try:
+            dest = await sync.open_shared_folder(
+                _vr(request), _ph(request), team_name, niche_id, from_teammate_id, dest_path,
+                hub_port=_hub_port(request), _http_client=_http_client(request),
+            )
+        except (sync.FilesSyncError, *sync.FETCH_ERRORS, OSError) as exc:
+            return _team_section(request, team_name, error=str(exc))
+        return _team_section(request, team_name, notice=f"Your copy of {_label(request, team_name, niche_id)} is in {dest}")
+
     @app.post("/teams/{team_name}/niches", response_class=HTMLResponse)
     async def create_niche(
         request: Request, team_name: str, niche_name: str = Form(...)
@@ -276,27 +338,20 @@ def create_app(
             )
             files.create_niche(vr, ph, context, niche_name, signer=signer)
             error = None
-        except ValueError as e:
+        except (ValueError, sync.FilesSyncError) as e:
             error = str(e)
-        return templates.TemplateResponse(
-            "fragments/team_section.html",
-            {
-                "request": request,
-                "team": {"name": team_name, "niches": _niches_with_info(vr, ph, context)},
-                "error": error,
-            },
-        )
+        return _team_section(request, team_name, error=error)
 
-    @app.get("/teams/{team_name}/niches/{niche_name}", response_class=HTMLResponse)
-    async def niche_detail(request: Request, team_name: str, niche_name: str):
-        return await _niche_detail_response(request, team_name, niche_name)
+    @app.get("/teams/{team_name}/niches/{niche}", response_class=HTMLResponse)
+    async def niche_detail(request: Request, team_name: str, niche_id: str = Depends(_niche_id)):
+        return await _niche_detail_response(request, team_name, niche_id)
 
     @app.get(
-        "/teams/{team_name}/niches/{niche_name}/peer_panel", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/peer_panel", response_class=HTMLResponse
     )
-    async def peer_panel(request: Request, team_name: str, niche_name: str):
+    async def peer_panel(request: Request, team_name: str, niche_id: str = Depends(_niche_id)):
         """Lightweight fragment endpoint for background peer-panel polling."""
-        return await _peer_panel_response(request, team_name, niche_name)
+        return await _peer_panel_response(request, team_name, niche_id)
 
     async def _start_login(request: Request, team_name: str) -> str | None:
         """Request a Hub session; return an error message, or None on success."""
@@ -345,6 +400,7 @@ def create_app(
         if not was_materialized:
             # The team just appeared; reload so the index lists it with its niches.
             response.headers["HX-Refresh"] = "true"
+        response.headers["HX-Trigger"] = "team-connected"
         return response
 
     @app.post(
@@ -367,65 +423,67 @@ def create_app(
         return _session_fragment(request, team_name)
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/checkouts", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/checkouts", response_class=HTMLResponse
     )
     async def add_checkout(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str = Depends(_niche_id),
         dest_path: str = Form(...),
     ):
         vr, ph = _vr(request), _ph(request)
         context = _team_context(request, team_name)
         try:
-            files.add_checkout(vr, ph, context, niche_name, dest_path)
+            files.add_checkout(vr, ph, context, niche_id, dest_path)
             error = None
-        except (ValueError, files.DuplicateCheckoutError) as e:
+        except (ValueError, files.LocalFilesInTheWayError) as e:
             error = str(e)
-        checkout = files.get_checkout(vr, ph, context, niche_name)
+        checkout = files.get_checkout(vr, ph, context, niche_id)
         return templates.TemplateResponse(
             "fragments/checkouts.html",
             {
                 "request": request,
                 "team_name": team_name,
-                "niche_name": niche_name,
+                "niche_id": niche_id,
+                "niche_name": _label(request, team_name, niche_id),
                 "checkout": checkout,
                 "error": error,
             },
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/checkouts/remove",
+        "/teams/{team_name}/niches/{niche}/checkouts/remove",
         response_class=HTMLResponse,
     )
     async def remove_checkout(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str = Depends(_niche_id),
         checkout_path: str = Form(...),
     ):
         vr, ph = _vr(request), _ph(request)
         context = _team_context(request, team_name)
-        files.remove_checkout(vr, ph, context, niche_name, checkout_path)
-        checkout = files.get_checkout(vr, ph, context, niche_name)
+        files.remove_checkout(vr, ph, context, niche_id, checkout_path)
+        checkout = files.get_checkout(vr, ph, context, niche_id)
         return templates.TemplateResponse(
             "fragments/checkouts.html",
             {
                 "request": request,
                 "team_name": team_name,
-                "niche_name": niche_name,
+                "niche_id": niche_id,
+                "niche_name": _label(request, team_name, niche_id),
                 "checkout": checkout,
                 "error": None,
             },
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/publish", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/publish", response_class=HTMLResponse
     )
     async def publish(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str = Depends(_niche_id),
         checkout_path: str = Form(...),
         message: str = Form(None),
     ):
@@ -436,21 +494,22 @@ def create_app(
                 team_name, _hub_port(request), _http_client=_http_client(request)
             )
             commit_hash = files.publish(
-                vr, ph, context, niche_name, checkout_path, message=message, signer=signer,
+                vr, ph, context, niche_id, checkout_path, message=message, signer=signer,
             )
             notice = f"Published {commit_hash[:8]}"
             error = None
         except Exception as e:
             notice = None
             error = str(e)
-        entries = files.status(vr, ph, context, niche_name, checkout_path)
-        commits = files.log(vr, ph, context, niche_name)
+        entries = files.status(vr, ph, context, niche_id, checkout_path)
+        commits = files.log(vr, ph, context, niche_id)
         return templates.TemplateResponse(
             "fragments/status_panel.html",
             {
                 "request": request,
                 "team_name": team_name,
-                "niche_name": niche_name,
+                "niche_id": niche_id,
+                "niche_name": _label(request, team_name, niche_id),
                 "checkout_path": checkout_path,
                 "entries": entries,
                 "commits": commits,
@@ -460,9 +519,9 @@ def create_app(
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/push", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/push", response_class=HTMLResponse
     )
-    async def push_sync(request: Request, team_name: str, niche_name: str):
+    async def push_sync(request: Request, team_name: str, niche_id: str = Depends(_niche_id)):
         vr, ph, hub_port, http_client = (
             _vr(request),
             _ph(request),
@@ -472,7 +531,7 @@ def create_app(
         waiting = []
         try:
             await sync.push_via_hub(
-                vr, ph, team_name, niche_name, hub_port=hub_port, _http_client=http_client
+                vr, ph, team_name, niche_id, hub_port=hub_port, _http_client=http_client
             )
             notice = "Pushed niche and registry through the Hub."
             error = None
@@ -492,7 +551,7 @@ def create_app(
         return await _niche_detail_response(
             request,
             team_name,
-            niche_name,
+            niche_id,
             sync_notice=notice,
             sync_error=error,
             waiting=waiting,
@@ -500,12 +559,12 @@ def create_app(
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/fetch", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/fetch", response_class=HTMLResponse
     )
     async def fetch_sync(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str = Depends(_niche_id),
         from_teammate_id: str = Form(...),
     ):
         vr, ph, hub_port, http_client = (
@@ -521,7 +580,7 @@ def create_app(
                 vr,
                 ph,
                 team_name,
-                niche_name,
+                niche_id,
                 teammate_id,
                 hub_port=hub_port,
                 _http_client=http_client,
@@ -530,7 +589,7 @@ def create_app(
                 vr,
                 ph,
                 _team_context(request, team_name),
-                niche_name,
+                niche_id,
                 teammate_id,
             )
             error = fetched.older_copy_warning
@@ -549,7 +608,7 @@ def create_app(
         return await _niche_detail_response(
             request,
             team_name,
-            niche_name,
+            niche_id,
             sync_notice=notice,
             sync_error=error,
             waiting=waiting,
@@ -557,20 +616,20 @@ def create_app(
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/accept", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/accept", response_class=HTMLResponse
     )
     async def accept_waiting(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str = Depends(_niche_id),
         review_id: str = Form(...),
     ):
         """Accept exactly the commits that the person was shown."""
         try:
-            review = reviews.get((team_name, niche_name))
+            review = reviews.get((team_name, niche_id))
             if not review or review[:2] != (review_id, sync.cached_session_token(team_name)):
                 raise sync.FilesSyncError("This review is no longer current. Repeat the step to review again.")
-            _, _, commits = reviews.pop((team_name, niche_name))
+            _, _, commits = reviews.pop((team_name, niche_id))
             await sync.accept_commits(
                 team_name, commits, _hub_port(request), _http_client=_http_client(request)
             )
@@ -579,13 +638,13 @@ def create_app(
         except (sync.FilesSyncError, hub_client.SmallSeaError) as exc:
             notice, error = None, str(exc)
         return await _niche_detail_response(
-            request, team_name, niche_name, sync_notice=notice, sync_error=error
+            request, team_name, niche_id, sync_notice=notice, sync_error=error
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/merge-self", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/merge-self", response_class=HTMLResponse
     )
-    async def merge_self_sync(request: Request, team_name: str, niche_name: str):
+    async def merge_self_sync(request: Request, team_name: str, niche_id: str = Depends(_niche_id)):
         """Integrate a competing head published by another of this user's devices.
 
         The head was already fetched and parked by the refused push, so this
@@ -597,7 +656,7 @@ def create_app(
         waiting = []
         try:
             result = await sync.merge_self(
-                vr, ph, team_name, niche_name,
+                vr, ph, team_name, niche_id,
                 hub_port=_hub_port(request), _http_client=_http_client(request),
             )
             merged = len(result.registry_shas) + len(result.niche_shas)
@@ -615,7 +674,7 @@ def create_app(
         return await _niche_detail_response(
             request,
             team_name,
-            niche_name,
+            niche_id,
             sync_notice=notice,
             sync_error=error,
             waiting=waiting,
@@ -624,12 +683,12 @@ def create_app(
         )
 
     @app.post(
-        "/teams/{team_name}/niches/{niche_name}/merge", response_class=HTMLResponse
+        "/teams/{team_name}/niches/{niche}/merge", response_class=HTMLResponse
     )
     async def merge_sync(
         request: Request,
         team_name: str,
-        niche_name: str,
+        niche_id: str = Depends(_niche_id),
         from_teammate_id: str = Form(...),
     ):
         vr, ph, hub_port, http_client = (
@@ -645,7 +704,7 @@ def create_app(
                 vr,
                 ph,
                 team_name,
-                niche_name,
+                niche_id,
                 teammate_id,
                 hub_port=hub_port,
                 _http_client=http_client,
@@ -659,7 +718,7 @@ def create_app(
         return await _niche_detail_response(
             request,
             team_name,
-            niche_name,
+            niche_id,
             sync_notice=notice,
             sync_error=error,
             waiting=waiting,
@@ -674,6 +733,6 @@ def _niches_with_info(files_root, participant_hex, context):
     niches = files.list_niches(files_root, participant_hex, context)
     result = []
     for n in niches:
-        checkout = files.get_checkout(files_root, participant_hex, context, n["name"])
+        checkout = files.get_checkout(files_root, participant_hex, context, n["id"])
         result.append({**n, "has_checkout": checkout is not None})
     return result

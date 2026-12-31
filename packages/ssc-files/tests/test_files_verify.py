@@ -189,7 +189,7 @@ def test_sync_transfers_surface_refusals(monkeypatch, operation):
         monkeypatch.setattr(files, step, refuse)
     peer = [PARTICIPANT] if operation == "fetch_via_hub" else []
     with pytest.raises(sync.UnauthorizedHistoryError, match="unsigned: no signature"):
-        anyio.run(getattr(sync, operation), "root", PEER, "VerifyTeam", "docs", *peer)
+        anyio.run(getattr(sync, operation), "root", PEER, "VerifyTeam", "ab" * 16, *peer)
 
 
 @pytest.mark.parametrize("operation", ["fetch", "fetch_self", "publish"])
@@ -339,9 +339,9 @@ def test_push_uses_the_signers_session_and_recognizes_its_own_settled_write(tmp_
     monkeypatch.setattr(files, "push_niche", fake_push)
     monkeypatch.setattr(files, "push_registry", fake_push)
     anyio.run(functools.partial(
-        sync.push_via_hub, str(tmp_path), PARTICIPANT, "VerifyTeam", "docs", _http_client=http))
+        sync.push_via_hub, str(tmp_path), PARTICIPANT, "VerifyTeam", "ab" * 16, _http_client=http))
 
-    assert files.last_upload(str(tmp_path), PARTICIPANT, TEAM, "docs")["head"] == _Pushed.attempted_head
+    assert files.last_upload(str(tmp_path), PARTICIPANT, TEAM, "ab" * 16)["head"] == _Pushed.attempted_head
     assert seen == [("/cloud/setup", "Bearer first-token")]
 
 

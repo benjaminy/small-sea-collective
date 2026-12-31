@@ -188,7 +188,7 @@ class Play:
             say(f"She does something else for {wait}s, with both Managers open.")
             time.sleep(wait)
         b.type_until_it_works(f"ssc-files fetch {TEAM} --from-self")
-        self.expect("B showed Alice the folder's name", f"  {NICHE}" in b.shown)
+        self.expect("B showed Alice the folder's name", any(line.startswith(f"  {NICHE}  [") for line in b.shown))
         b.type(f"ssc-files fetch {TEAM} {NICHE} --from-self")
         b.type(f"ssc-files checkout files {b.alice} {TEAM} {NICHE} {NICHE}")
         b.type_until_it_works(f"ssc-files merge {TEAM} {NICHE} --from-self")

@@ -60,17 +60,18 @@ class FolderWatch:
         self.files_root = files_root
         self.participant_hex = participant_hex
         self.team = team
-        self.niche = niche
         self.hub = {"hub_port": hub_port, "_http_client": http_client}
         self.say = say
         self.settle = settle
         self.context = sync.resolve_team_context(files_root, participant_hex, team)
+        self.niche = niche = sync.resolve_niche(files_root, self.context, niche)
+        self.name = files.niche_label(files_root, self.context, niche)
         checkout = files.get_checkout(files_root, participant_hex, self.context, niche)
         if checkout is None:
-            raise WatchStopped(f"'{niche}' has no folder on this computer. Attach one with `ssc-files checkout` first.")
+            raise WatchStopped(f"'{self.name}' has no folder on this computer. Attach one with `ssc-files checkout` first.")
         self.checkout = pathlib.Path(checkout)
         if not self.checkout.is_absolute():
-            raise WatchStopped(f"'{niche}' has a relative checkout path. Reattach it using an absolute path before watching.")
+            raise WatchStopped(f"'{self.name}' has a relative checkout path. Reattach it using an absolute path before watching.")
         self.location = self.checkout.resolve()
         if not self.checkout.is_dir():
             raise WatchStopped(f"Stopped: {self.checkout} is missing.")
@@ -105,7 +106,7 @@ class FolderWatch:
                                f"Run `ssc-files login {shlex.quote(self.team)}`.")
         self.require_checkout()
 
-        self.say(f"Watching '{self.niche}' in team '{self.team}': {self.checkout}")
+        self.say(f"Watching '{self.name}' in team '{self.team}': {self.checkout}")
         self.say("Until you press Ctrl-C, Files saves every change, new file and deletion in this folder "
                  "and sends it to your other computers. Their changes, including deletions, are applied here.")
         self.say("Uploads go to your team storage, where teammates may read them, along with the list of folder names. "
@@ -203,7 +204,7 @@ class FolderWatch:
     def require_checkout(self):
         registered = files.get_checkout(self.files_root, self.participant_hex, self.context, self.niche)
         if registered != str(self.checkout):
-            raise WatchStopped(f"Stopped: '{self.niche}' no longer uses {self.checkout}. Nothing more is saved or sent.")
+            raise WatchStopped(f"Stopped: '{self.name}' no longer uses {self.checkout}. Nothing more is saved or sent.")
         if not self.checkout.is_dir():
             raise WatchStopped(f"Stopped: {self.checkout} is missing. Its files were not deleted anywhere else.")
         if self.checkout.resolve() != self.location or not os.path.samestat(self.directory, self.checkout.stat()):

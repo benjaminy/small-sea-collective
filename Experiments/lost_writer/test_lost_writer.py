@@ -11,6 +11,7 @@ import threading
 import traceback
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from typing import ClassVar
 
 import anyio
 import boto3
@@ -43,6 +44,10 @@ class Computer:
     monkeypatch: object
     context: object = None
     folders: dict = field(default_factory=dict)
+    ids: ClassVar[dict] = {}  # of every folder in the story, by name
+
+    def __post_init__(self):
+        self.ids.update({niche: files.resolve_niche(self.device.files_root, self.context, niche) for niche in self.folders})
 
     def use(self):
         """Files keeps its settings per user, so point it at this computer before each call."""
@@ -71,7 +76,7 @@ class Computer:
         files.add_checkout(self.device.files_root, self.person, self.context, niche, str(self.folders[niche]))
 
     def create(self, niche):
-        files.create_niche(self.device.files_root, self.person, self.context, niche, signer=self.signer())
+        self.ids[niche] = files.create_niche(self.device.files_root, self.person, self.context, niche, signer=self.signer())
         self.check_out(niche)
 
     def edit(self, niche, text):
@@ -115,7 +120,7 @@ class Computer:
             async with sync.hub_http(_http_client=self.device.http) as http:
                 session = SmallSeaSession(http, sync.cached_session_token(TEAM))
                 store = (sync.make_peer_registry_remote(teammate, session) if niche is None
-                         else sync.make_peer_niche_remote(niche, teammate, session))
+                         else sync.make_peer_niche_remote(self.ids[niche], teammate, session))
                 return await read(store)
 
         return functools.partial(run, with_store)
@@ -150,7 +155,7 @@ def outcome(call):
 
 def what_can_they_do(reader, writer_id, niche, cloud):
     """Fetch, open, check and use one folder (or the registry, if niche is None), each on its own."""
-    prefix = sync.registry_path_prefix() if niche is None else sync.niche_path_prefix(niche)
+    prefix = sync.registry_path_prefix() if niche is None else sync.niche_path_prefix(reader.ids[niche])
     row = {"writer": writer_id, "fetch": "yes" if cloud.anyone_can_fetch(prefix) else "no"}
     in_store = reader.teammate_store(writer_id, niche)
 
@@ -169,7 +174,7 @@ def what_can_they_do(reader, writer_id, niche, cloud):
     if niche is None:
         fetch = lambda store: files.fetch_registry(*args, writer_id, store, signer=signer)  # noqa: E731
     else:
-        fetch = lambda store: files.fetch_niche(*args, niche, writer_id, store, signer=signer)  # noqa: E731
+        fetch = lambda store: files.fetch_niche(*args, reader.ids[niche], writer_id, store, signer=signer)  # noqa: E731
     row["check"], fetched = outcome(lambda: in_store(fetch))
     if fetched is None:
         return row
@@ -193,7 +198,7 @@ def lose_a_race(loser, winner, niche):
     real_upload = backend.upload_to_cloud
 
     def upload(session_hex, path, data, expected_etag=None):
-        if path == f"{sync.niche_path_prefix(niche)}latest-link.yaml" and not lost:
+        if path == f"{sync.niche_path_prefix(loser.ids[niche])}latest-link.yaml" and not lost:
             lost["link"] = decode_link(data)
             other = threading.Thread(target=winner.push, args=(niche,))
             other.start()
@@ -371,7 +376,7 @@ def test_the_laptop_invites_bob_after_the_phone_is_lost(tmp_path, monkeypatch, m
     print(json.dumps(report, indent=1, default=str))
 
     # The story went as planned: the phone wrote last in one folder, and Carol could read them all.
-    assert last_writer.pop("niches/plans/latest-link.yaml") == "phone" and set(last_writer.values()) == {"laptop"}
+    assert last_writer.pop(f"niches/{phone.ids[PHONES]}/latest-link.yaml") == "phone" and set(last_writer.values()) == {"laptop"}
     assert all(works(row) for row in report["Carol before"].values())
 
     failed = {}

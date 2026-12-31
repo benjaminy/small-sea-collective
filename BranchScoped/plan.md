@@ -25,6 +25,7 @@ What we want to learn:
 1. Build the one command.
 2. Go through the whole guide on one computer, as two people with local storage (MinIO), using only the real screens.
    Claude does this, to find what is broken. Claude knows the code, so it can't tell us what is confusing.
+   Use a team whose name has a space, such as Book Club, and share two folders before the other person opens either.
 3. Connect Dropbox, and repeat on two laptops. The person doing this is our first real test.
 4. The friend.
 
@@ -71,17 +72,31 @@ After that, the same command picks up where they left off.
 
 ## 2. The shared folder
 
-Files works today, but someone who joins a team can't find its folders in the web page (from reading the code; we haven't tried it).
-They see "No niches yet" and a box to add one.
-The button that checks a teammate for updates is inside a folder that is already listed.
-The command line can fetch an unlisted folder, but needs its name and the teammate's long ID.
+**Built:** the Files page now lists the folders that teammates have shared, and one button opens a copy.
+Before, a newcomer saw only "No niches yet" and a box to add one.
 
-- **Show the folders that teammates have shared,** and let a person open one. The demo can't work without this.
+If each person added a folder before seeing the other's, neither could ever receive anything from the other, even when the names differed.
+Git refused to combine two lists of folders that began separately. That's fixed.
+
+The list of folders is now a SQLite file, and a random ID identifies each folder.
+If both people chose the same name, the page shows both folders, says that they are separate, and lets each person open either.
+Files still has no way to rename or forget a folder.
+
+Opening one of a teammate's folders used to hide the rest of theirs. That's fixed too.
+So is a worse problem: bringing in a change could silently replace a file that the person's own Git settings ignore.
+Files now stops and names the file.
+
+Still to do or find out:
+
 - **Leave the four clicks alone for now.**
   The writer clicks Publish and Push; the reader clicks Check For Updates and Merge Changes.
   `ssc-files watch` does the writer's half, and never merges a teammate's work.
 - **Find out whether each person can tell** that something is waiting for them, whose turn it is, and when they are finished.
-- Find out what happens if both people add a folder with the same name before either has seen the other's.
+- The page looks for new folders when it loads or when asked, and doesn't notice one that arrives later.
+- It says "niche" and "checkout" in some places and "folder" in others. Choose after the rehearsal shows which words confuse people.
+- **Publish leaves out files that the person's own Git settings ignore, and doesn't say so.**
+  Ignoring those settings would share clutter such as `.DS_Store`. Decide after the rehearsal.
+- If the list of folders includes work by someone since removed from the team, a newcomer may have to accept it first, and this page doesn't offer that yet.
 
 ## 3. Connect your storage
 

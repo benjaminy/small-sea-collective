@@ -44,15 +44,15 @@ def test_sync_niche_between_devices(playground_dir):
     root_a = str(playground / "device-a")
     init_files(root_a, PARTICIPANT)
     materialize_team(root_a, TEAM)
-    create_niche(root_a, PARTICIPANT, TEAM, "photos", signer=local_files_signer(TEAM))
+    photos_id = create_niche(root_a, PARTICIPANT, TEAM, "photos", signer=local_files_signer(TEAM))
     checkout_a = str(playground / "checkout-a" / "photos")
-    add_checkout(root_a, PARTICIPANT, TEAM, "photos", checkout_a)
+    add_checkout(root_a, PARTICIPANT, TEAM, photos_id, checkout_a)
 
     (pathlib.Path(checkout_a) / "sunset.jpg").write_bytes(b"fake-sunset-data")
     (pathlib.Path(checkout_a) / "beach.jpg").write_bytes(b"fake-beach-data")
-    publish(root_a, PARTICIPANT, TEAM, "photos", checkout_a, message="add photos", signer=local_files_signer(TEAM))
+    publish(root_a, PARTICIPANT, TEAM, photos_id, checkout_a, message="add photos", signer=local_files_signer(TEAM))
 
-    anyio.run(functools.partial(push_niche, root_a, PARTICIPANT, TEAM, "photos", LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, root_a, PARTICIPANT, TEAM, photos_id, LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
 
     # --- Device B: join flow: fetch → attach checkout → merge ---
     root_b = str(playground / "device-b")
@@ -60,9 +60,9 @@ def test_sync_niche_between_devices(playground_dir):
     materialize_team(root_b, TEAM)
     checkout_b = str(playground / "checkout-b" / "photos")
 
-    anyio.run(functools.partial(fetch_niche, root_b, PARTICIPANT, TEAM, "photos", PARTICIPANT, LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
-    add_checkout(root_b, PARTICIPANT, TEAM, "photos", checkout_b)
-    anyio.run(functools.partial(merge_niche, root_b, PARTICIPANT, TEAM, "photos", PARTICIPANT, signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(fetch_niche, root_b, PARTICIPANT, TEAM, photos_id, PARTICIPANT, LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
+    add_checkout(root_b, PARTICIPANT, TEAM, photos_id, checkout_b)
+    anyio.run(functools.partial(merge_niche, root_b, PARTICIPANT, TEAM, photos_id, PARTICIPANT, signer=local_files_signer(TEAM)))
 
     # --- Assert both checkouts have the same files ---
     sunset_b = pathlib.Path(checkout_b) / "sunset.jpg"
@@ -111,7 +111,7 @@ def test_merge_via_hub_no_checkout_remote_only_preserves_residency(playground_di
     # No create_niche: no git dir → REMOTE_ONLY.
 
     with pytest.raises(sync.NoCheckoutError) as exc_info:
-        anyio.run(sync.merge_via_hub, root, PARTICIPANT, TEAM.team_name, "files", "some-peer-id")
+        anyio.run(sync.merge_via_hub, root, PARTICIPANT, TEAM.team_name, "ab" * 16, "some-peer-id")
 
     err = exc_info.value
     assert err.residency is NicheResidency.REMOTE_ONLY
@@ -145,22 +145,23 @@ def _two_device_conflict(playground_dir):
     root_a = str(playground / "device-a")
     init_files(root_a, PARTICIPANT)
     materialize_team(root_a, TEAM)
-    create_niche(root_a, PARTICIPANT, TEAM, "notes", signer=local_files_signer(TEAM))
+    niche = create_niche(root_a, PARTICIPANT, TEAM, "notes", signer=local_files_signer(TEAM))
     checkout_a = pathlib.Path(playground) / "checkout-a"
-    add_checkout(root_a, PARTICIPANT, TEAM, "notes", str(checkout_a))
+    add_checkout(root_a, PARTICIPANT, TEAM, niche, str(checkout_a))
     (checkout_a / "shared.txt").write_text("v1\n")
-    publish(root_a, PARTICIPANT, TEAM, "notes", str(checkout_a), message="v1", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, root_a, PARTICIPANT, TEAM, "notes", LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
+    publish(root_a, PARTICIPANT, TEAM, niche, str(checkout_a), message="v1", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, root_a, PARTICIPANT, TEAM, niche, LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
 
     root_b = str(playground / "device-b")
     init_files(root_b, PARTICIPANT)
     materialize_team(root_b, TEAM)
     checkout_b = pathlib.Path(playground) / "checkout-b"
-    anyio.run(functools.partial(fetch_niche, root_b, PARTICIPANT, TEAM, "notes", PARTICIPANT, LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
-    add_checkout(root_b, PARTICIPANT, TEAM, "notes", str(checkout_b))
-    anyio.run(functools.partial(merge_niche, root_b, PARTICIPANT, TEAM, "notes", PARTICIPANT, signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(fetch_niche, root_b, PARTICIPANT, TEAM, niche, PARTICIPANT, LocalFolderStore(str(cloud_dir)), signer=local_files_signer(TEAM)))
+    add_checkout(root_b, PARTICIPANT, TEAM, niche, str(checkout_b))
+    anyio.run(functools.partial(merge_niche, root_b, PARTICIPANT, TEAM, niche, PARTICIPANT, signer=local_files_signer(TEAM)))
 
     return {
+        "niche": niche,
         "cloud_dir": cloud_dir,
         "root_a": root_a,
         "checkout_a": checkout_a,
@@ -172,13 +173,13 @@ def _two_device_conflict(playground_dir):
 def _diverge(env, *, a_text, b_text):
     """Give each device one new commit and let device A win the cloud head."""
     (env["checkout_a"] / "a.txt").write_text(a_text)
-    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]), message="a", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    publish(env["root_a"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_a"]), message="a", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     (env["checkout_b"] / "b.txt").write_text(b_text)
-    publish(env["root_b"], PARTICIPANT, TEAM, "notes", str(env["checkout_b"]), message="b", signer=local_files_signer(TEAM))
+    publish(env["root_b"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_b"]), message="b", signer=local_files_signer(TEAM))
     with pytest.raises(PublicationIntegrationRequiredError) as exc_info:
-        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
     return exc_info.value
 
 
@@ -199,13 +200,13 @@ def test_merge_self_integrates_a_parked_sibling_device_head(playground_dir):
 
     # A separate process finds the parked head: it is a ref on disk, not a
     # field on an exception that died with the publishing process.
-    git_dir = _niche_git_dir(env["root_b"], TEAM, "notes")
+    git_dir = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     parked = _git(
         git_dir, "rev-parse", "--verify", parked_ref_name(failure.observed_link_uid)
     )
     assert parked == failure.observed_head
 
-    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
     assert result.merged_anything
     assert result.niche_shas == [failure.observed_head]
@@ -213,7 +214,7 @@ def test_merge_self_integrates_a_parked_sibling_device_head(playground_dir):
     assert (env["checkout_b"] / "b.txt").read_text() == "from B\n"
 
     # Nothing is outstanding now, and the ref is not merged a second time.
-    again = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    again = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert again.niche_shas == []
     assert not again.merged_anything
 
@@ -227,18 +228,18 @@ def test_self_conflict_status_tracks_what_merge_self_would_integrate(playground_
     """
     env = _two_device_conflict(playground_dir)
     assert not sync.self_conflict_status(
-        env["root_b"], PARTICIPANT, TEAM, "notes"
+        env["root_b"], PARTICIPANT, TEAM, env["niche"]
     ).outstanding
 
     failure = _diverge(env, a_text="from A\n", b_text="from B\n")
 
-    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, "notes")
+    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, env["niche"])
     assert status.outstanding
     assert status.niche_shas == [failure.observed_head]
 
-    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert not sync.self_conflict_status(
-        env["root_b"], PARTICIPANT, TEAM, "notes"
+        env["root_b"], PARTICIPANT, TEAM, env["niche"]
     ).outstanding
 
 
@@ -274,7 +275,7 @@ def test_web_offers_and_runs_the_self_store_merge(playground_dir, monkeypatch):
     client = TestClient(
         create_app(env["root_b"], PARTICIPANT, _http_client=_NoHubClient())
     )
-    refused = client.post(f"/teams/{TEAM.team_name}/niches/notes/push")
+    refused = client.post(f"/teams/{TEAM.team_name}/niches/{env['niche']}/push")
     assert refused.status_code == 200
     assert "Merge Changes" in refused.text
     assert "ssc-files merge" not in refused.text
@@ -283,7 +284,7 @@ def test_web_offers_and_runs_the_self_store_merge(playground_dir, monkeypatch):
     # local merge response must defer that separate refresh instead.
     sync.store_session_token(TEAM.team_name, "cached-token")
 
-    merged = client.post(f"/teams/{TEAM.team_name}/niches/notes/merge-self")
+    merged = client.post(f"/teams/{TEAM.team_name}/niches/{env['niche']}/merge-self")
     assert merged.status_code == 200
     assert "Push again to publish the result." in merged.text
     assert (env["checkout_b"] / "a.txt").read_text() == "from A\n"
@@ -296,20 +297,20 @@ def _split_shared_file(env, *, base, a_text, b_text, attributes=None):
     """Give both devices one base, then a different edit each; B parks A's head."""
     def save(device, text, message):
         (env[f"checkout_{device}"] / "shared.txt").write_text(text)
-        publish(env[f"root_{device}"], PARTICIPANT, TEAM, "notes", str(env[f"checkout_{device}"]),
+        publish(env[f"root_{device}"], PARTICIPANT, TEAM, env["niche"], str(env[f"checkout_{device}"]),
                 message=message, signer=local_files_signer(TEAM))
 
     def push(device):
-        anyio.run(functools.partial(push_niche, env[f"root_{device}"], PARTICIPANT, TEAM, "notes",
+        anyio.run(functools.partial(push_niche, env[f"root_{device}"], PARTICIPANT, TEAM, env["niche"],
                                     LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     if attributes is not None:
         (env["checkout_a"] / ".gitattributes").write_text(attributes)
     save("a", base, "base")
     push("a")
-    anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, "notes",
+    anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"],
                                 LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
-    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     save("a", a_text, "a")
     push("a")
     save("b", b_text, "b")
@@ -327,7 +328,7 @@ def test_merge_self_refusing_conflicts_combines_separate_lines(playground_dir):
     a_head = _split_shared_file(
         env, base=base, a_text=base.replace("one", "ONE"), b_text=base.replace("five", "FIVE"))
 
-    result = anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    result = anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
     assert result.niche_shas == [a_head]
     assert (env["checkout_b"] / "shared.txt").read_text() == "ONE\ntwo\nthree\nfour\nFIVE\n"
@@ -350,11 +351,11 @@ def test_merge_self_refusing_conflicts_changes_nothing(playground_dir, a_text, b
     _git(registry_git, "update-ref", "refs/cod-sync/parked/registry", _git(
         registry_git, "commit-tree", _git(registry_git, "rev-parse", "HEAD^{tree}"),
         "-p", registry_head, "-m", "parked registry head"))
-    niche_git = _niche_git_dir(env["root_b"], TEAM, "notes")
+    niche_git = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     niche_head = _git(niche_git, "rev-parse", "HEAD")
 
     with pytest.raises(sync.WouldConflictError) as exc_info:
-        anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
     assert exc_info.value.scope == "niche"
     assert exc_info.value.paths == ["shared.txt"]
@@ -362,12 +363,12 @@ def test_merge_self_refusing_conflicts_changes_nothing(playground_dir, a_text, b
     assert _resolve_ref(niche_git, "MERGE_HEAD") is None
     assert (env["checkout_b"] / "shared.txt").read_text() == b_text
     assert _git(registry_git, "rev-parse", "HEAD") == registry_head
-    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, "notes")
+    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, env["niche"])
     assert status.niche_shas == [a_head]
 
     # Without the option the same merge conflicts, so the refusal was right.
     with pytest.raises(sync.PullConflictError):
-        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
 
 def test_registry_refusal_when_niche_also_diverged(playground_dir):
@@ -383,11 +384,11 @@ def test_registry_refusal_when_niche_also_diverged(playground_dir):
         _git(registry, "update-ref", f"refs/cod-sync/parked/{name}", parked)
 
     with pytest.raises(sync.WouldConflictError) as refusal:
-        anyio.run(_merge_self_refusing, root, PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(_merge_self_refusing, root, PARTICIPANT, TEAM.team_name, env["niche"])
     assert refusal.value.scope == "registry"
     assert refusal.value.paths == []
     assert _git(registry, "rev-parse", "HEAD") == head
-    assert sync.self_conflict_status(root, PARTICIPANT, TEAM, "notes").niche_shas
+    assert sync.self_conflict_status(root, PARTICIPANT, TEAM, env["niche"]).niche_shas
 
 
 def test_merge_conflict_reports_the_plain_file_name(playground_dir):
@@ -398,7 +399,7 @@ def test_merge_conflict_reports_the_plain_file_name(playground_dir):
     _diverge(env, a_text="a\n", b_text="b\n")
 
     with pytest.raises(sync.PullConflictError) as exc_info:
-        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert exc_info.value.paths == [name]
 
 
@@ -410,13 +411,13 @@ def test_merge_self_refusing_conflicts_refuses_two_unrelated_heads(playground_di
     first = _split_shared_file(env, base=base, a_text=base.replace("one", "ONE"), b_text=b_text)
 
     # Rewind A to the base and change the same line another way.
-    a_git = _niche_git_dir(env["root_a"], TEAM, "notes")
+    a_git = _niche_git_dir(env["root_a"], TEAM, env["niche"])
     _git(a_git, "--work-tree", str(env["checkout_a"]), "reset", "--hard", f"{first}^")
     (env["checkout_a"] / "shared.txt").write_text(base.replace("one", "uno"))
-    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]),
+    publish(env["root_a"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_a"]),
             message="another a", signer=local_files_signer(TEAM))
     second = _git(a_git, "rev-parse", "HEAD")
-    niche_git = _niche_git_dir(env["root_b"], TEAM, "notes")
+    niche_git = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     _git(niche_git, "fetch", str(a_git), "main:refs/cod-sync/parked/zz-second")
     niche_head = _git(niche_git, "rev-parse", "HEAD")
 
@@ -424,18 +425,18 @@ def test_merge_self_refusing_conflicts_refuses_two_unrelated_heads(playground_di
         assert _git(niche_git, "rev-parse", "HEAD") == niche_head
         assert _resolve_ref(niche_git, "MERGE_HEAD") is None
         assert (env["checkout_b"] / "shared.txt").read_text() == b_text
-        status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, "notes")
+        status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, env["niche"])
         assert sorted(status.niche_shas) == sorted([first, second])
 
     with pytest.raises(sync.WouldConflictError) as exc_info:
-        anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(_merge_self_refusing, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert exc_info.value.paths == []
     assert_unchanged()
 
     # merge_self_niche makes the same promise to a caller that skips the preflight.
     with pytest.raises(MergeWouldConflictError):
         anyio.run(functools.partial(
-            merge_self_niche, env["root_b"], PARTICIPANT, TEAM, "notes",
+            merge_self_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"],
             signer=local_files_signer(TEAM), refuse_conflicts=True))
     assert_unchanged()
 
@@ -449,30 +450,30 @@ def test_merge_self_leaves_an_already_integrated_parked_ref_alone(playground_dir
     """
     env = _two_device_conflict(playground_dir)
     first = _diverge(env, a_text="from A\n", b_text="from B\n")
-    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
     # Device B publishes the merge; device A gets ahead again.
-    anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
     (env["checkout_a"] / "a2.txt").write_text("from A again\n")
-    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]), message="a2", signer=local_files_signer(TEAM))
+    publish(env["root_a"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_a"]), message="a2", signer=local_files_signer(TEAM))
     with pytest.raises(PublicationIntegrationRequiredError):
         # Device A has not seen B's merge commit, so its own push is refused
         # and it parks B's head; pull it in so A can win the race again.
-        anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
-    anyio.run(sync.merge_self, env["root_a"], PARTICIPANT, TEAM.team_name, "notes")
-    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+        anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    anyio.run(sync.merge_self, env["root_a"], PARTICIPANT, TEAM.team_name, env["niche"])
+    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     (env["checkout_b"] / "b2.txt").write_text("from B again\n")
-    publish(env["root_b"], PARTICIPANT, TEAM, "notes", str(env["checkout_b"]), message="b2", signer=local_files_signer(TEAM))
+    publish(env["root_b"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_b"]), message="b2", signer=local_files_signer(TEAM))
     with pytest.raises(PublicationIntegrationRequiredError) as exc_info:
-        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
     second = exc_info.value
 
-    git_dir = _niche_git_dir(env["root_b"], TEAM, "notes")
+    git_dir = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     assert _resolve_ref(git_dir, parked_ref_name(first.observed_link_uid)) is not None
     assert _resolve_ref(git_dir, parked_ref_name(second.observed_link_uid)) is not None
 
-    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert result.niche_shas == [second.observed_head]
     assert (env["checkout_b"] / "a2.txt").read_text() == "from A again\n"
 
@@ -482,23 +483,23 @@ def test_merge_self_merges_a_descendant_before_its_parked_ancestor(playground_di
     env = _two_device_conflict(playground_dir)
 
     (env["checkout_a"] / "shared.txt").write_text("intermediate\n")
-    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]), message="a1", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    publish(env["root_a"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_a"]), message="a1", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     (env["checkout_b"] / "shared.txt").write_text("resolved\n")
-    publish(env["root_b"], PARTICIPANT, TEAM, "notes", str(env["checkout_b"]), message="b", signer=local_files_signer(TEAM))
+    publish(env["root_b"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_b"]), message="b", signer=local_files_signer(TEAM))
     with pytest.raises(PublicationIntegrationRequiredError) as first_info:
-        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     (env["checkout_a"] / "shared.txt").write_text("resolved\n")
-    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]), message="a2", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    publish(env["root_a"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_a"]), message="a2", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
     with pytest.raises(PublicationIntegrationRequiredError) as second_info:
-        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+        anyio.run(functools.partial(push_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     first = first_info.value
     second = second_info.value
-    git_dir = _niche_git_dir(env["root_b"], TEAM, "notes")
+    git_dir = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     _git(
         git_dir, "merge-base", "--is-ancestor",
         first.observed_head, second.observed_head,
@@ -512,10 +513,10 @@ def test_merge_self_merges_a_descendant_before_its_parked_ancestor(playground_di
     _git(git_dir, "update-ref", "-d", parked_ref_name(first.observed_link_uid))
     _git(git_dir, "update-ref", "-d", parked_ref_name(second.observed_link_uid))
 
-    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, "notes")
+    status = sync.self_conflict_status(env["root_b"], PARTICIPANT, TEAM, env["niche"])
     assert status.niche_shas == [second.observed_head]
 
-    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
     assert result.niche_shas == [second.observed_head]
     assert (env["checkout_b"] / "shared.txt").read_text() == "resolved\n"
@@ -561,31 +562,31 @@ def test_merge_self_reports_every_unusable_checkout_state(playground_dir):
 
     # No git dir at all.
     with pytest.raises(sync.NoCheckoutError) as exc_info:
-        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, "ab" * 16)
     assert exc_info.value.residency is NicheResidency.REMOTE_ONLY
 
     # Local history, no checkout attached.
-    create_niche(root, PARTICIPANT, TEAM, "notes", signer=local_files_signer(TEAM))
+    notes_id = create_niche(root, PARTICIPANT, TEAM, "notes", signer=local_files_signer(TEAM))
     with pytest.raises(sync.NoCheckoutError) as exc_info:
-        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, notes_id)
     assert exc_info.value.residency is NicheResidency.CACHED
 
     checkout = playground / "checkout"
-    add_checkout(root, PARTICIPANT, TEAM, "notes", str(checkout))
+    add_checkout(root, PARTICIPANT, TEAM, notes_id, str(checkout))
     (checkout / "shared.txt").write_text("v1\n")
-    publish(root, PARTICIPANT, TEAM, "notes", str(checkout), message="v1", signer=local_files_signer(TEAM))
+    publish(root, PARTICIPANT, TEAM, notes_id, str(checkout), message="v1", signer=local_files_signer(TEAM))
 
     # Dirty checkout.
     (checkout / "shared.txt").write_text("uncommitted\n")
     with pytest.raises(sync.DirtyCheckoutError) as dirty_info:
-        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, notes_id)
     assert dirty_info.value.paths == ["shared.txt"]
     (checkout / "shared.txt").write_text("v1\n")
 
     # Registered checkout directory removed from disk.
     shutil.rmtree(checkout)
     with pytest.raises(sync.StaleCheckoutError) as stale_info:
-        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, root, PARTICIPANT, TEAM.team_name, notes_id)
     assert stale_info.value.checkout_path == str(checkout)
 
 
@@ -651,7 +652,7 @@ def test_cli_status_escapes_control_characters(monkeypatch):
     monkeypatch.setattr(files, "status", lambda *_: [
         {"status": "M", "path": plain}, {"status": "??", "path": name},
     ])
-    result = CliRunner().invoke(cli, ["status", "root", PARTICIPANT, TEAM.team_name, "notes", "dest"])
+    result = CliRunner().invoke(cli, ["status", "root", PARTICIPANT, TEAM.team_name, "ab" * 16, "dest"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [f"  M  {plain}", f"  ??  {name!r}"]
 
@@ -795,14 +796,14 @@ def test_fetch_self_parks_a_sibling_head_without_writing_or_moving_head(playgrou
     """
     env = _two_device_conflict(playground_dir)
     (env["checkout_a"] / "a.txt").write_text("from A\n")
-    publish(env["root_a"], PARTICIPANT, TEAM, "notes", str(env["checkout_a"]), message="a", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
-    a_head = _git(_niche_git_dir(env["root_a"], TEAM, "notes"), "rev-parse", "HEAD")
+    publish(env["root_a"], PARTICIPANT, TEAM, env["niche"], str(env["checkout_a"]), message="a", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    a_head = _git(_niche_git_dir(env["root_a"], TEAM, env["niche"]), "rev-parse", "HEAD")
 
-    git_dir_b = _niche_git_dir(env["root_b"], TEAM, "notes")
+    git_dir_b = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     b_head_before = _git(git_dir_b, "rev-parse", "HEAD")
 
-    fetched = anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, "notes", _NoWriteStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
+    fetched = anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], _NoWriteStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM)))
 
     assert fetched == a_head
     assert _git(git_dir_b, "rev-parse", "HEAD") == b_head_before
@@ -813,16 +814,16 @@ def test_fetch_self_parks_a_sibling_head_without_writing_or_moving_head(playgrou
     assert parked == a_head
 
     # Refetching the same head verifies the immutable ref rather than failing.
-    assert anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, "notes", _NoWriteStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM))) == a_head
+    assert anyio.run(functools.partial(fetch_self_niche, env["root_b"], PARTICIPANT, TEAM, env["niche"], _NoWriteStore(str(env["cloud_dir"])), signer=local_files_signer(TEAM))) == a_head
 
     # A dirty checkout still blocks integration, and the parked head survives.
     (env["checkout_b"] / "shared.txt").write_text("dirty\n")
     with pytest.raises(sync.DirtyCheckoutError):
-        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert _git(git_dir_b, "rev-parse", "HEAD") == b_head_before
     (env["checkout_b"] / "shared.txt").write_text("v1\n")
 
-    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+    result = anyio.run(sync.merge_self, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert result.niche_shas == [a_head]
     assert (env["checkout_b"] / "a.txt").read_text() == "from A\n"
 
@@ -846,7 +847,7 @@ def test_fetch_self_via_hub_keeps_the_registry_when_the_niche_fails(playground_d
     )
 
     with pytest.raises(sync.SelfFetchPartialError) as exc_info:
-        anyio.run(sync.fetch_self_via_hub, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.fetch_self_via_hub, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
 
     registry_git_b = _registry_git_dir(env["root_b"], TEAM)
     parked = _git(
@@ -860,7 +861,7 @@ def test_fetch_self_via_hub_can_fetch_registry_for_niche_discovery(playground_di
     env = _two_device_conflict(playground_dir)
     cloud = pathlib.Path(playground_dir) / "registry-cloud"
     cloud.mkdir()
-    create_niche(env["root_a"], PARTICIPANT, TEAM, "plans", signer=local_files_signer(TEAM))
+    plans = create_niche(env["root_a"], PARTICIPANT, TEAM, "plans", signer=local_files_signer(TEAM))
     anyio.run(functools.partial(push_registry, env["root_a"], PARTICIPANT, TEAM, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     monkeypatch.setattr(sync, "resolve_team_context", lambda *_a: TEAM)
@@ -882,7 +883,7 @@ def test_fetch_self_via_hub_can_fetch_registry_for_niche_discovery(playground_di
     _cli_config(monkeypatch, tmp_path)
     shown = CliRunner().invoke(cli, ["fetch", TEAM.team_name, "--from-self", "--files-root", str(env["root_b"])])
     assert shown.exit_code == 0, shown.output
-    assert "  plans\n" in shown.output
+    assert f"  plans  [{plans}]\n" in shown.output
     assert CliRunner().invoke(cli, ["fetch", TEAM.team_name, "--from-teammate", "cc" * 16]).exit_code != 0
 
     from ssc_files.files import merge_self_registry
@@ -908,7 +909,7 @@ def test_fetch_self_via_hub_does_not_treat_a_malformed_registry_as_absent(
     env = _two_device_conflict(playground_dir)
     niche_cloud = pathlib.Path(playground_dir) / "niche-cloud"
     niche_cloud.mkdir()
-    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, "notes", LocalFolderStore(str(niche_cloud)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, env["root_a"], PARTICIPANT, TEAM, env["niche"], LocalFolderStore(str(niche_cloud)), signer=local_files_signer(TEAM)))
     registry_cloud = pathlib.Path(playground_dir) / "registry-cloud"
     registry_cloud.mkdir()
 
@@ -919,10 +920,10 @@ def test_fetch_self_via_hub_does_not_treat_a_malformed_registry_as_absent(
     monkeypatch.setattr(sync, "make_niche_remote", lambda _n, _s: _NoWriteStore(str(niche_cloud)))
 
     with pytest.raises(Exception) as exc_info:
-        anyio.run(sync.fetch_self_via_hub, env["root_b"], PARTICIPANT, TEAM.team_name, "notes")
+        anyio.run(sync.fetch_self_via_hub, env["root_b"], PARTICIPANT, TEAM.team_name, env["niche"])
     assert not isinstance(exc_info.value, sync.NoPublishedHeadError)
     # The niche was not fetched behind a registry failure.
-    niche_git_b = _niche_git_dir(env["root_b"], TEAM, "notes")
+    niche_git_b = _niche_git_dir(env["root_b"], TEAM, env["niche"])
     assert _git(niche_git_b, "for-each-ref", "refs/cod-sync/parked") == ""
 
 

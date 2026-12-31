@@ -17,7 +17,7 @@
     {% endfor %}
   </ul>
   <form class="inline-form"
-        hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/publish"
+        hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/publish"
         hx-target="#{{ panel_id }}"
         hx-swap="outerHTML">
     <input type="hidden" name="checkout_path" value="{{ checkout_path }}">

@@ -33,7 +33,7 @@
       {% endif %}
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap">
         {% if peer.status != "removed" %}
-        <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/fetch"
+        <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/fetch"
               hx-target="#niche-detail"
               hx-swap="innerHTML">
           <input type="hidden" name="from_teammate_id" value="{{ peer.teammate_id }}">
@@ -43,7 +43,7 @@
         </form>
         {% endif %}
         {% if peer.update_status.ready_to_merge %}
-        <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/merge"
+        <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/merge"
               hx-target="#niche-detail"
               hx-swap="innerHTML">
           <input type="hidden" name="from_teammate_id" value="{{ peer.teammate_id }}">

@@ -22,7 +22,7 @@
   {% endif %}
   <div class="inline-form" style="margin-bottom:0.75rem">
     <form class="inline-form"
-          hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/push"
+          hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/push"
           hx-target="#niche-detail"
           hx-swap="innerHTML">
       <button class="btn btn-primary" type="submit">Push</button>
@@ -36,7 +36,7 @@
       ({% for sha in self_conflict.niche_shas + self_conflict.registry_shas %}{{ sha[:8] }}{{ ", " if not loop.last }}{% endfor %}).
       Merge them here, then push again.
     </p>
-    <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/merge-self"
+    <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/merge-self"
           hx-target="#niche-detail"
           hx-swap="innerHTML">
       <button class="btn btn-primary" type="submit">
@@ -45,8 +45,8 @@
     </form>
   </div>
   {% endif %}
-  <div id="peer-panel-{{ team_name | replace(' ', '-') | replace('/', '-') }}-{{ niche_name | replace(' ', '-') | replace('/', '-') }}"
-       hx-get="/teams/{{ team_name }}/niches/{{ niche_name }}/peer_panel"
+  <div id="peer-panel-{{ team_name | replace(' ', '-') | replace('/', '-') }}-{{ niche_id }}"
+       hx-get="/teams/{{ team_name }}/niches/{{ niche_id }}/peer_panel"
        hx-trigger="every 20s[document.visibilityState === 'visible']"
        hx-swap="innerHTML">
     {% if peers is not none %}

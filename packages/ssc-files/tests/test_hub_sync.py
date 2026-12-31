@@ -489,8 +489,8 @@ def test_cli_local_commands_resolve_offline_from_metadata(monkeypatch, tmp_path)
     assert result.exit_code != 0
 
     context = files.FilesMaterializationContext(participant, team_id, "22" * 16, "ProjectX")
-    files.create_niche(str(files_root), participant, context, "docs",
-                       signer=local_files_signer(context))
+    niche = files.create_niche(str(files_root), participant, context, "docs",
+                               signer=local_files_signer(context))
 
     checkout = tmp_path / "checkout"
     result = runner.invoke(
@@ -506,7 +506,7 @@ def test_cli_local_commands_resolve_offline_from_metadata(monkeypatch, tmp_path)
         / "teams"
         / team_id
         / "niches"
-        / "docs"
+        / niche
         / "git"
     ).is_dir()
     assert not (
@@ -551,7 +551,7 @@ def test_hub_push_pull_refreshes_checkout(playground_dir, minio_server_gen, monk
     alice_checkout = root / "alice-checkout"
     bob_checkout = root / "bob-checkout"
 
-    files.create_niche(alice_files_root, env["alice_hex"], alice_context, "docs", signer=local_files_signer(alice_context))
+    niche = files.create_niche(alice_files_root, env["alice_hex"], alice_context, "docs", signer=local_files_signer(alice_context))
     files.add_checkout(alice_files_root, env["alice_hex"], alice_context, "docs", str(alice_checkout))
     (alice_checkout / "notes.txt").write_text("v1\n")
     files.publish(alice_files_root, env["alice_hex"], alice_context, "docs", str(alice_checkout), message="init", signer=local_files_signer(alice_context))
@@ -563,7 +563,7 @@ def test_hub_push_pull_refreshes_checkout(playground_dir, minio_server_gen, monk
         env["alice_minio"]["access_key"],
         env["alice_minio"]["secret_key"],
         env["team_bucket"],
-        "niches/docs/latest-link.yaml",
+        f"niches/{niche}/latest-link.yaml",
     )
     assert b"notes.txt" not in raw_latest_link
     assert b"v1\n" not in raw_latest_link
@@ -1013,6 +1013,7 @@ def test_fetch_self_via_hub_missing_niche_keeps_registry_parked(
     a1_ctx = files.materialization_context_from_session_info(
         anyio.run(functools.partial(sync.login_team, a1_root, "ProjectX", alice, _http_client=http, pin_reader=lambda _: "")).session_info
     )
+    never_pushed = files.create_niche(a1_root, alice, a1_ctx, "never-pushed", signer=local_files_signer(a1_ctx))
     files.create_niche(a1_root, alice, a1_ctx, "docs", signer=local_files_signer(a1_ctx))
     files.add_checkout(a1_root, alice, a1_ctx, "docs", str(root / "a1-checkout"))
     (root / "a1-checkout" / "notes.txt").write_text("from A1\n")
@@ -1038,7 +1039,7 @@ def test_fetch_self_via_hub_missing_niche_keeps_registry_parked(
     parked = _git_out(registry_git, "for-each-ref", "--format=%(objectname)", "refs/cod-sync/parked")
     assert parked == a1_registry
     # The failed niche fetch leaves an empty local git dir with no refs.
-    niche_git = files._niche_git_dir(a2_root, a2_ctx, "never-pushed")
+    niche_git = files._niche_git_dir(a2_root, a2_ctx, never_pushed)
     assert niche_git.exists()
     assert _git_out(niche_git, "for-each-ref") == ""
 
@@ -1059,10 +1060,10 @@ def test_fetch_self_via_hub_fetches_a_niche_whose_registry_push_was_interrupted(
     )
     # Nothing published yet: both heads are absent, and nothing is parked.
     with pytest.raises(sync.SelfFetchNoHeadError):
-        anyio.run(functools.partial(sync.fetch_self_via_hub, a2_root, alice, "ProjectX", "docs", _http_client=http))
+        anyio.run(functools.partial(sync.fetch_self_via_hub, a2_root, alice, "ProjectX", "ab" * 16, _http_client=http))
     registry_git = files._registry_git_dir(a2_root, a2_ctx)
     assert _git_out(registry_git, "for-each-ref", "refs/cod-sync/parked") == ""
-    niche_git = files._niche_git_dir(a2_root, a2_ctx, "docs")
+    niche_git = files._niche_git_dir(a2_root, a2_ctx, "ab" * 16)
     assert _git_out(niche_git, "for-each-ref", "refs/cod-sync/parked") == ""
 
     a1_root = str(root / "files-alice-1")
@@ -1071,7 +1072,7 @@ def test_fetch_self_via_hub_fetches_a_niche_whose_registry_push_was_interrupted(
     a1_ctx = files.materialization_context_from_session_info(
         anyio.run(functools.partial(sync.login_team, a1_root, "ProjectX", alice, _http_client=http, pin_reader=lambda _: "")).session_info
     )
-    files.create_niche(a1_root, alice, a1_ctx, "docs", signer=local_files_signer(a1_ctx))
+    docs = files.create_niche(a1_root, alice, a1_ctx, "docs", signer=local_files_signer(a1_ctx))
     files.add_checkout(a1_root, alice, a1_ctx, "docs", str(root / "a1-checkout"))
     (root / "a1-checkout" / "notes.txt").write_text("from A1\n")
     files.publish(a1_root, alice, a1_ctx, "docs", str(root / "a1-checkout"), message="a1", signer=local_files_signer(a1_ctx))
@@ -1089,13 +1090,17 @@ def test_fetch_self_via_hub_fetches_a_niche_whose_registry_push_was_interrupted(
 
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(root / "alice-2.toml"))
     before = _bucket_snapshot(env["alice_minio"], env["team_bucket"])
-    result = anyio.run(functools.partial(sync.fetch_self_via_hub, a2_root, alice, "ProjectX", "docs", _http_client=http))
+    # Only the list says which folder a name means, so this computer needs the ID.
+    with pytest.raises(sync.NicheNameError, match="no list of folders yet"):
+        anyio.run(functools.partial(sync.fetch_self_via_hub, a2_root, alice, "ProjectX", "docs", _http_client=http))
+    result = anyio.run(functools.partial(sync.fetch_self_via_hub, a2_root, alice, "ProjectX", docs, _http_client=http))
     assert (result.registry_sha, result.niche_sha) == (None, a1_niche)
     assert _bucket_snapshot(env["alice_minio"], env["team_bucket"]) == before
     assert _git_out(registry_git, "for-each-ref", "refs/cod-sync/parked") == ""
+    niche_git = files._niche_git_dir(a2_root, a2_ctx, docs)
     assert _git_out(niche_git, "for-each-ref", "--format=%(objectname)", "refs/cod-sync/parked") == a1_niche
 
-    files.add_checkout(a2_root, alice, a2_ctx, "docs", str(root / "a2-checkout"))
-    merged = anyio.run(functools.partial(sync.merge_self, a2_root, alice, "ProjectX", "docs", _http_client=http))
+    files.add_checkout(a2_root, alice, a2_ctx, docs, str(root / "a2-checkout"))
+    merged = anyio.run(functools.partial(sync.merge_self, a2_root, alice, "ProjectX", docs, _http_client=http))
     assert merged.niche_shas == [a1_niche]
     assert (root / "a2-checkout" / "notes.txt").read_text() == "from A1\n"

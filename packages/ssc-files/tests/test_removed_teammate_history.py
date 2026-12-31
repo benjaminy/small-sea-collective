@@ -72,7 +72,7 @@ def test_files_history_survives_teammate_removal(seen, playground_dir, minio_ser
     bob_context = files.materialization_context_from_session_info(bob_login.session_info)
     bob_signer = anyio.run(functools.partial(sync.commit_signer, "ProjectX", _http_client=http))
     bob_checkout = tmp_path / "bob-checkout"
-    files.create_niche(bob_files_root, env["bob_hex"], bob_context, "docs", signer=bob_signer)
+    niche = files.create_niche(bob_files_root, env["bob_hex"], bob_context, "docs", signer=bob_signer)
     files.add_checkout(bob_files_root, env["bob_hex"], bob_context, "docs", str(bob_checkout))
     (bob_checkout / "notes.txt").write_text("from bob\n")
     files.publish(bob_files_root, env["bob_hex"], bob_context, "docs", str(bob_checkout), message="bob", signer=bob_signer)
@@ -103,8 +103,8 @@ def test_files_history_survives_teammate_removal(seen, playground_dir, minio_ser
     alice_login = anyio.run(functools.partial(sync.login_team, alice_files_root, "ProjectX", env["alice_hex"], _http_client=http, pin_reader=lambda _: ""))
     alice_context = files.materialization_context_from_session_info(alice_login.session_info)
     alice_checkout = tmp_path / "alice-checkout"
-    anyio.run(functools.partial(sync.fetch_via_hub, alice_files_root, env["alice_hex"], "ProjectX", "docs", env["bob_teammate_id_hex"], _http_client=http))
-    files.add_checkout(alice_files_root, env["alice_hex"], alice_context, "docs", str(alice_checkout))
+    anyio.run(functools.partial(sync.fetch_via_hub, alice_files_root, env["alice_hex"], "ProjectX", niche, env["bob_teammate_id_hex"], _http_client=http))
+    files.add_checkout(alice_files_root, env["alice_hex"], alice_context, niche, str(alice_checkout))
 
     # Alice removes Bob; the Hub reads Alice's Core database, so this takes effect locally at once.
     def peers():
@@ -118,7 +118,7 @@ def test_files_history_survives_teammate_removal(seen, playground_dir, minio_ser
 
     if seen:
         # Bob's earlier commit is still in the fetched history, and it stays valid.
-        anyio.run(functools.partial(sync.merge_via_hub, alice_files_root, env["alice_hex"], "ProjectX", "docs", env["bob_teammate_id_hex"], _http_client=http))
+        anyio.run(functools.partial(sync.merge_via_hub, alice_files_root, env["alice_hex"], "ProjectX", niche, env["bob_teammate_id_hex"], _http_client=http))
         assert (alice_checkout / "notes.txt").read_text() == "from bob\n"
         return
 
@@ -126,12 +126,12 @@ def test_files_history_survives_teammate_removal(seen, playground_dir, minio_ser
     with sqlite3.connect(app.state.backend.path_local_db) as hub_db:
         hub_db.execute("DELETE FROM known_commit")
     web = TestClient(create_app(alice_files_root, env["alice_hex"], _http_client=http))
-    niche_url = "/teams/ProjectX/niches/docs"
+    niche_url = f"/teams/ProjectX/niches/{niche}"
     panel = web.get(f"{niche_url}/peer_panel").text
     assert "Merge Changes" in panel and "Check For Updates" not in panel
     merge = lambda: web.post(f"{niche_url}/merge", data={"from_teammate_id": bob}).text
     # The registry and the niche are separate histories, so each asks in turn.
-    for shown in ("docs.json", "notes.txt"):
+    for shown in ("registry.db", "notes.txt"):
         page = merge()
         assert "Work from a removed teammate" in page and f"<strong>{name}</strong>" in page
         assert shown in page

@@ -77,14 +77,15 @@ def test_files_registry_content_merge_signed(tmp_path, test_signer):
     _verify(tmp_path, registry, "HEAD", signer, "SmallSeaCollectiveFiles/registry")
     registry_checkout = files._registry_checkout_dir(root, context)
     registry_base = _git(registry, registry_checkout, "rev-parse", "HEAD")
-    peer_registry = _side_commit(registry, registry_checkout, signer,
-                                 registry_base, "peer-registry", "peer-note",
-                                 purpose="SmallSeaCollectiveFiles/registry")
+    files.create_niche(root, PARTICIPANT, context, "theirs", signer=signer)
+    peer_registry = _git(registry, registry_checkout, "rev-parse", "HEAD")
+    _git(registry, registry_checkout, "checkout", "-B", "main", registry_base)
     files.create_niche(root, PARTICIPANT, context, "other", signer=signer)
     _git(registry, registry_checkout, "update-ref",
          f"refs/peers/{PEER}/main", peer_registry)
     anyio.run(functools.partial(files.merge_registry, root, PARTICIPANT, context, PEER, signer=signer))
     _verify(tmp_path, registry, "HEAD", signer, "SmallSeaCollectiveFiles/merge")
+    assert [n["name"] for n in files.list_niches(root, PARTICIPANT, context)] == ["docs", "other", "theirs"]
 
     (checkout / "base").write_text("base")
     base = files.publish(root, PARTICIPANT, context, "docs", checkout, signer=signer)

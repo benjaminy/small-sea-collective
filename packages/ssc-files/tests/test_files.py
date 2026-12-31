@@ -58,7 +58,7 @@ def test_create_niche(playground_dir):
         / "teams"
         / TEAM_ID
         / "niches"
-        / "photos"
+        / niche_id
         / "git"
     )
     assert git_dir.is_dir()
@@ -75,40 +75,40 @@ def test_same_friendly_name_different_teams_do_not_share_storage(playground_dir)
     alpha = FilesMaterializationContext(PARTICIPANT, "11" * 16, "22" * 16, TEAM_NAME)
     beta = FilesMaterializationContext(PARTICIPANT, "22" * 16, "22" * 16, TEAM_NAME)
 
-    create_niche(playground_dir, PARTICIPANT, alpha, "docs", signer=local_files_signer(alpha))
-    create_niche(playground_dir, PARTICIPANT, beta, "docs", signer=local_files_signer(beta))
+    docs_a = create_niche(playground_dir, PARTICIPANT, alpha, "docs", signer=local_files_signer(alpha))
+    docs_b = create_niche(playground_dir, PARTICIPANT, beta, "docs", signer=local_files_signer(beta))
 
     root = pathlib.Path(playground_dir) / "participants" / PARTICIPANT / "teams"
     assert (root / alpha.berth_id / "registry" / "git").is_dir()
     assert (root / beta.berth_id / "registry" / "git").is_dir()
-    assert (root / alpha.berth_id / "niches" / "docs" / "git").is_dir()
-    assert (root / beta.berth_id / "niches" / "docs" / "git").is_dir()
+    assert (root / alpha.berth_id / "niches" / docs_a / "git").is_dir()
+    assert (root / beta.berth_id / "niches" / docs_b / "git").is_dir()
     assert not (pathlib.Path(playground_dir) / "participants" / PARTICIPANT / TEAM_NAME).exists()
     metadata = json.loads((root / alpha.berth_id / "metadata.json").read_text())
     assert metadata["team_name"] == TEAM_NAME
 
     checkout_a = pathlib.Path(playground_dir) / "checkout-a"
     checkout_b = pathlib.Path(playground_dir) / "checkout-b"
-    add_checkout(playground_dir, PARTICIPANT, alpha, "docs", str(checkout_a))
-    add_checkout(playground_dir, PARTICIPANT, beta, "docs", str(checkout_b))
+    add_checkout(playground_dir, PARTICIPANT, alpha, docs_a, str(checkout_a))
+    add_checkout(playground_dir, PARTICIPANT, beta, docs_b, str(checkout_b))
 
-    assert get_checkout(playground_dir, PARTICIPANT, alpha, "docs") == str(checkout_a)
-    assert get_checkout(playground_dir, PARTICIPANT, beta, "docs") == str(checkout_b)
+    assert get_checkout(playground_dir, PARTICIPANT, alpha, docs_a) == str(checkout_a)
+    assert get_checkout(playground_dir, PARTICIPANT, beta, docs_b) == str(checkout_b)
 
     from ssc_files import files as files_module
 
     teammate_id = "ff" * 16
     files_module._record_peer_fetch(
-        playground_dir, PARTICIPANT, alpha, "niche", "docs", teammate_id, "alpha-sha"
+        playground_dir, PARTICIPANT, alpha, "niche", docs_a, teammate_id, "alpha-sha"
     )
     files_module._record_peer_fetch(
-        playground_dir, PARTICIPANT, beta, "niche", "docs", teammate_id, "beta-sha"
+        playground_dir, PARTICIPANT, beta, "niche", docs_b, teammate_id, "beta-sha"
     )
     alpha_status = files_module.peer_update_status(
-        playground_dir, PARTICIPANT, alpha, "niche", "docs", teammate_id
+        playground_dir, PARTICIPANT, alpha, "niche", docs_a, teammate_id
     )
     beta_status = files_module.peer_update_status(
-        playground_dir, PARTICIPANT, beta, "niche", "docs", teammate_id
+        playground_dir, PARTICIPANT, beta, "niche", docs_b, teammate_id
     )
     assert alpha_status["last_fetched_sha"] == "alpha-sha"
     assert beta_status["last_fetched_sha"] == "beta-sha"
@@ -377,25 +377,25 @@ def _two_files_setup(playground_dir):
 
     # Alice creates niche, writes a file, and pushes
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "shared", signer=local_files_signer(TEAM))
+    niche = create_niche(playground_dir, PARTICIPANT, TEAM, "shared", signer=local_files_signer(TEAM))
     alice_co = playground / "checkout-alice"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "shared", str(alice_co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, niche, str(alice_co))
     (alice_co / "hello.txt").write_text("hello\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "shared", str(alice_co), message="init", signer=local_files_signer(TEAM))
+    publish(playground_dir, PARTICIPANT, TEAM, niche, str(alice_co), message="init", signer=local_files_signer(TEAM))
 
     cloud = playground / "cloud"
     cloud.mkdir()
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "shared", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, niche, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     # Bob gets an empty files and fetches from alice
     bob_root = playground / "files-bob"
     init_files(str(bob_root), PARTICIPANT_B)
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "shared", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     bob_co = playground / "checkout-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "shared", str(bob_co))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, str(bob_co))
 
-    return playground, bob_root, bob_co
+    return playground, bob_root, bob_co, niche
 
 
 def test_merge_without_checkout_raises(playground_dir):
@@ -405,35 +405,35 @@ def test_merge_without_checkout_raises(playground_dir):
 
     playground = pathlib.Path(playground_dir)
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "stuff", signer=local_files_signer(TEAM))
+    stuff_id = create_niche(playground_dir, PARTICIPANT, TEAM, "stuff", signer=local_files_signer(TEAM))
     alice_co = playground / "checkout-alice"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "stuff", str(alice_co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, stuff_id, str(alice_co))
     (alice_co / "a.txt").write_text("a\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "stuff", str(alice_co), message="init", signer=local_files_signer(TEAM))
+    publish(playground_dir, PARTICIPANT, TEAM, stuff_id, str(alice_co), message="init", signer=local_files_signer(TEAM))
 
     cloud = playground / "cloud"
     cloud.mkdir()
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "stuff", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, stuff_id, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     bob_root = playground / "files-bob"
     init_files(str(bob_root), PARTICIPANT_B)
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "stuff", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), stuff_id, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     # Bob has a fetched ref but no checkout — merge must fail clearly
     with pytest.raises(NoCheckoutError):
-        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "stuff", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), stuff_id, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
 
 def test_merge_dirty_tracked_file_raises(playground_dir):
     """merge_niche raises DirtyCheckoutError when the user's checkout has a modified tracked file."""
-    playground, bob_root, bob_co = _two_files_setup(playground_dir)
+    playground, bob_root, bob_co, niche = _two_files_setup(playground_dir)
 
     # Bob has a fetched ref parked (from _two_files_setup).
     # Dirty a tracked file in bob's checkout — this is what must block the merge.
     (bob_co / "hello.txt").write_text("modified\n")
 
     with pytest.raises(DirtyCheckoutError) as exc_info:
-        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "shared", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     assert "hello.txt" in exc_info.value.paths
 
@@ -444,23 +444,23 @@ def test_merge_dirty_untracked_file_raises(playground_dir):
     Untracked files are treated as dirty to avoid path-collision cases and
     to keep the UX rule simple: the folder must be completely clean.
     """
-    playground, bob_root, bob_co = _two_files_setup(playground_dir)
+    playground, bob_root, bob_co, niche = _two_files_setup(playground_dir)
 
     # Drop an untracked file into bob's checkout
     (bob_co / "untracked.txt").write_text("surprise\n")
 
     with pytest.raises(DirtyCheckoutError) as exc_info:
-        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "shared", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     assert "untracked.txt" in exc_info.value.paths
 
 
 def test_merge_clean_checkout_succeeds(playground_dir):
     """merge_niche succeeds and refreshes the checkout when it is clean."""
-    playground, bob_root, bob_co = _two_files_setup(playground_dir)
+    playground, bob_root, bob_co, niche = _two_files_setup(playground_dir)
 
     # Bob's checkout is clean; merge should succeed and deliver alice's file
-    result_sha = anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "shared", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    result_sha = anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     assert result_sha is not None
     assert (bob_co / "hello.txt").exists()
@@ -475,7 +475,7 @@ def test_merge_clean_checkout_succeeds(playground_dir):
 def test_residency_remote_only(playground_dir):
     """A niche that exists in the registry but has no local git dir is REMOTE_ONLY."""
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "photos", signer=local_files_signer(TEAM))
+    photos_id = create_niche(playground_dir, PARTICIPANT, TEAM, "photos", signer=local_files_signer(TEAM))
 
     # Simulate a second participant who has the registry but not the niche git dir.
     other = "bb" * 16
@@ -489,7 +489,7 @@ def test_residency_remote_only(playground_dir):
     reg_co = _registry_checkout_dir(playground_dir, _team_for(other))
     (reg_co / "photos.json").write_text(json.dumps({"id": "x" * 32, "name": "photos"}))
 
-    assert niche_residency(playground_dir, other, _team_for(other), "photos") is NicheResidency.REMOTE_ONLY
+    assert niche_residency(playground_dir, other, _team_for(other), photos_id) is NicheResidency.REMOTE_ONLY
 
 
 def test_residency_cached(playground_dir):
@@ -557,10 +557,10 @@ def test_no_checkout_error_remote_only_message(playground_dir):
     this via niche_residency() and raises NoCheckoutError(residency=REMOTE_ONLY).
     """
     _init(playground_dir)
-    # Files is initialised but "ghost" niche was never created locally —
+    # Files is initialised but this niche was never fetched —
     # there is no git dir, so residency is REMOTE_ONLY.
     with pytest.raises(NoCheckoutError) as exc_info:
-        anyio.run(functools.partial(merge_niche, playground_dir, PARTICIPANT, TEAM, "ghost", "some-peer-id", signer=local_files_signer(TEAM)))
+        anyio.run(functools.partial(merge_niche, playground_dir, PARTICIPANT, TEAM, "ab" * 16, "some-peer-id", signer=local_files_signer(TEAM)))
 
     err = exc_info.value
     assert err.residency is NicheResidency.REMOTE_ONLY
@@ -603,26 +603,26 @@ PARTICIPANT_C = "cc" * 16
 
 
 def _full_sync_setup(playground_dir):
-    """Alice creates + publishes + pushes a niche. Returns (playground, cloud, bob_root)."""
+    """Alice creates + publishes + pushes a niche. Returns (playground, cloud, bob_root, niche)."""
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import push_niche
 
     playground = pathlib.Path(playground_dir)
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "sync", signer=local_files_signer(TEAM))
+    niche = create_niche(playground_dir, PARTICIPANT, TEAM, "sync", signer=local_files_signer(TEAM))
     alice_co = playground / "co-alice"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "sync", str(alice_co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, niche, str(alice_co))
     (alice_co / "file.txt").write_text("v1\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "sync", str(alice_co), message="v1", signer=local_files_signer(TEAM))
+    publish(playground_dir, PARTICIPANT, TEAM, niche, str(alice_co), message="v1", signer=local_files_signer(TEAM))
 
     cloud = playground / "cloud"
     cloud.mkdir()
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "sync", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, niche, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     bob_root = playground / "files-bob"
     init_files(str(bob_root), PARTICIPANT_B)
 
-    return playground, cloud, bob_root
+    return playground, cloud, bob_root, niche
 
 
 def test_no_transit_dir_ever_created(playground_dir):
@@ -630,13 +630,13 @@ def test_no_transit_dir_ever_created(playground_dir):
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import push_niche
 
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
 
     # Bob: fetch → add_checkout → merge
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", str(bob_co))
-    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, str(bob_co))
+    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     # Walk every files directory and assert no transit/ dir exists
     for files_root in [pathlib.Path(playground_dir), bob_root]:
@@ -648,17 +648,17 @@ def test_no_transit_dir_ever_created(playground_dir):
 def test_fetch_without_checkout_pins_ref(playground_dir):
     """fetch_niche on a CACHED niche (no checkout) pins the parked ref to the expected SHA."""
     from cod_sync.store import LocalFolderStore
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
 
-    fetched_sha = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B)))).sha
+    fetched_sha = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B)))).sha
 
     assert fetched_sha is not None
     # The niche is CACHED (no checkout registered)
-    assert niche_residency(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync") is NicheResidency.CACHED
+    assert niche_residency(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche) is NicheResidency.CACHED
 
     # The parked ref resolves to the fetched SHA — validates _resolve_ref without a checkout
     from ssc_files.files import _niche_git_dir, _peer_ref_name, _resolve_ref
-    git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), "sync")
+    git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), niche)
     resolved = _resolve_ref(git_dir, _peer_ref_name(PARTICIPANT))
     assert resolved == fetched_sha
 
@@ -667,12 +667,12 @@ def test_fetch_says_when_the_store_offers_an_older_version(playground_dir):
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import PeerFetch, push_niche
 
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
     team = _team_for(PARTICIPANT_B)
 
     def fetch():
         return anyio.run(functools.partial(
-            fetch_niche, str(bob_root), PARTICIPANT_B, team, "sync", PARTICIPANT,
+            fetch_niche, str(bob_root), PARTICIPANT_B, team, niche, PARTICIPANT,
             LocalFolderStore(str(cloud)), signer=local_files_signer(team)))
 
     first = fetch()
@@ -681,8 +681,8 @@ def test_fetch_says_when_the_store_offers_an_older_version(playground_dir):
     old_head = head.read_bytes()
     checkout = playground / "co-alice"
     (checkout / "later.txt").write_text("later\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "sync", str(checkout), message="later", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "sync", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    publish(playground_dir, PARTICIPANT, TEAM, niche, str(checkout), message="later", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, niche, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
     newer = fetch()
     assert newer.sha != first.sha and not newer.offered_older
 
@@ -694,23 +694,23 @@ def test_fetch_keeps_both_versions_when_the_store_shows_a_split(playground_dir, 
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import SplitVersionError, _niche_git_dir, _peer_ref_name, _resolve_ref, push_niche
 
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
     team, checkout = _team_for(PARTICIPANT_B), playground / "co-alice"
     # Separate copies of the store stand in for a provider that shows conflicting uploads.
     other_cloud, third_cloud = playground / "other-cloud", playground / "third-cloud"
     shutil.copytree(cloud, other_cloud)
     shutil.copytree(cloud, third_cloud)
-    alice_git = _niche_git_dir(playground_dir, TEAM, "sync")
+    alice_git = _niche_git_dir(playground_dir, TEAM, niche)
 
     def push(store, text):
         (checkout / "file.txt").write_text(text)
-        publish(playground_dir, PARTICIPANT, TEAM, "sync", str(checkout), message=text, signer=local_files_signer(TEAM))
-        anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "sync", LocalFolderStore(str(store)), signer=local_files_signer(TEAM)))
+        publish(playground_dir, PARTICIPANT, TEAM, niche, str(checkout), message=text, signer=local_files_signer(TEAM))
+        anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, niche, LocalFolderStore(str(store)), signer=local_files_signer(TEAM)))
         return _resolve_ref(alice_git, "HEAD")
 
     def fetch(store):
         return anyio.run(functools.partial(
-            fetch_niche, str(bob_root), PARTICIPANT_B, team, "sync", PARTICIPANT,
+            fetch_niche, str(bob_root), PARTICIPANT_B, team, niche, PARTICIPANT,
             LocalFolderStore(str(store)), signer=local_files_signer(team)))
 
     start = _resolve_ref(alice_git, "HEAD")
@@ -731,7 +731,7 @@ def test_fetch_keeps_both_versions_when_the_store_shows_a_split(playground_dir, 
     with pytest.raises(SplitVersionError) as caught:
         fetch(third_cloud)
     assert (caught.value.shown_sha, caught.value.reused_id_of) == (third, second)
-    bob_git = _niche_git_dir(str(bob_root), team, "sync")
+    bob_git = _niche_git_dir(str(bob_root), team, niche)
     assert _resolve_ref(bob_git, _peer_ref_name(PARTICIPANT)) == first
     kept = subprocess.run(["git", "--git-dir", str(bob_git), "for-each-ref", "--format=%(objectname)", f"refs/peers/{PARTICIPANT}/split/"],
                           capture_output=True, text=True, check=True).stdout.split()
@@ -744,10 +744,10 @@ def test_peer_update_status_cached_resolve_ref_path(playground_dir):
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import peer_update_status
 
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
-    status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", "sync", PARTICIPANT)
+    status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", niche, PARTICIPANT)
     assert status_info["parked_sha"] is not None
     assert status_info["ready_to_merge"] is True
     assert status_info["already_merged"] is False
@@ -760,45 +760,45 @@ def test_peer_update_status_cached_is_ancestor_path(playground_dir):
 
     playground = pathlib.Path(playground_dir)
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "history", signer=local_files_signer(TEAM))
+    history_id = create_niche(playground_dir, PARTICIPANT, TEAM, "history", signer=local_files_signer(TEAM))
     alice_co = playground / "co-alice"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "history", str(alice_co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, history_id, str(alice_co))
 
     # Alice: commit A, push
     (alice_co / "a.txt").write_text("a\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "history", str(alice_co), message="A", signer=local_files_signer(TEAM))
+    publish(playground_dir, PARTICIPANT, TEAM, history_id, str(alice_co), message="A", signer=local_files_signer(TEAM))
     cloud = playground / "cloud"
     cloud.mkdir()
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "history", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, history_id, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     # Bob: fetch A, add checkout, merge A (creates local HEAD at A), then unregister checkout
     bob_root = playground / "files-bob"
     init_files(str(bob_root), PARTICIPANT_B)
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", str(bob_co))
-    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
-    remove_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", str(bob_co))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, str(bob_co))
+    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    remove_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, str(bob_co))
     # Bob's niche is now CACHED with HEAD at A
 
     # Alice: commit B, push
     (alice_co / "b.txt").write_text("b\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "history", str(alice_co), message="B", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "history", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    publish(playground_dir, PARTICIPANT, TEAM, history_id, str(alice_co), message="B", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, history_id, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     # Bob: fetch B — parked_sha is B, HEAD is A, so _is_ancestor is exercised
-    sha_B = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B)))).sha
-    status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", "history", PARTICIPANT)
+    sha_B = anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B)))).sha
+    status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", history_id, PARTICIPANT)
     assert status_info["parked_sha"] == sha_B
     assert status_info["already_merged"] is False
     assert status_info["ready_to_merge"] is True
 
     # Bob re-registers, merges B, removes checkout again → already_merged=True
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", str(bob_co))
-    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
-    remove_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "history", str(bob_co))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, str(bob_co))
+    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    remove_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), history_id, str(bob_co))
 
-    status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", "history", PARTICIPANT)
+    status_info = peer_update_status(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "niche", history_id, PARTICIPANT)
     assert status_info["already_merged"] is True
     assert status_info["ready_to_merge"] is False
 
@@ -808,17 +808,17 @@ def test_initial_history_pull(playground_dir):
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import pull_niche
 
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
 
     # Bob: create a fresh niche git dir and attach a checkout — no prior commits
     from ssc_files.files import _niche_git_dir, _init_git_dir
-    git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), "sync")
+    git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), niche)
     git_dir.mkdir(parents=True)
     _init_git_dir(git_dir)
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", str(bob_co))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, str(bob_co))
 
-    anyio.run(functools.partial(pull_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(pull_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     assert (bob_co / "file.txt").exists()
     assert (bob_co / "file.txt").read_text() == "v1\n"
@@ -827,12 +827,12 @@ def test_initial_history_pull(playground_dir):
 def test_initial_history_merge(playground_dir):
     """fetch_niche + add_checkout + merge_niche on a fresh git dir populates the checkout."""
     from cod_sync.store import LocalFolderStore
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
 
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", str(bob_co))
-    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, str(bob_co))
+    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     assert (bob_co / "file.txt").exists()
     assert (bob_co / "file.txt").read_text() == "v1\n"
@@ -847,37 +847,37 @@ def test_merge_conflict_paths_in_user_checkout(playground_dir):
 
     # Alice and Bob both start from the same base commit
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "conflict", signer=local_files_signer(TEAM))
+    conflict_id = create_niche(playground_dir, PARTICIPANT, TEAM, "conflict", signer=local_files_signer(TEAM))
     alice_co = playground / "co-alice"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "conflict", str(alice_co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, conflict_id, str(alice_co))
     (alice_co / "shared.txt").write_text("base\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "conflict", str(alice_co), message="base", signer=local_files_signer(TEAM))
+    publish(playground_dir, PARTICIPANT, TEAM, conflict_id, str(alice_co), message="base", signer=local_files_signer(TEAM))
 
     cloud = playground / "cloud"
     cloud.mkdir()
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "conflict", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, conflict_id, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     bob_root = playground / "files-bob"
     init_files(str(bob_root), PARTICIPANT_B)
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict", str(bob_co))
-    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, str(bob_co))
+    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     # Both Alice and Bob modify the same file divergently and push/re-fetch
     (alice_co / "shared.txt").write_text("alice edit\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "conflict", str(alice_co), message="alice", signer=local_files_signer(TEAM))
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "conflict", LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
+    publish(playground_dir, PARTICIPANT, TEAM, conflict_id, str(alice_co), message="alice", signer=local_files_signer(TEAM))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, conflict_id, LocalFolderStore(str(cloud)), signer=local_files_signer(TEAM)))
 
     (bob_co / "shared.txt").write_text("bob edit\n")
-    publish(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict", str(bob_co), message="bob", signer=local_files_signer(_team_for(PARTICIPANT_B)))
+    publish(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, str(bob_co), message="bob", signer=local_files_signer(_team_for(PARTICIPANT_B)))
 
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict", PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, PARTICIPANT, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     with pytest.raises(MergeConflictError):
-        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+        anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
-    conflict_files = niche_conflict_paths(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "conflict")
+    conflict_files = niche_conflict_paths(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id)
     assert "shared.txt" in conflict_files
 
 
@@ -886,23 +886,23 @@ def test_stale_bundle_guard(playground_dir):
     from cod_sync.store import LocalFolderStore
     from ssc_files.files import pull_niche
 
-    playground, cloud, bob_root = _full_sync_setup(playground_dir)
+    playground, cloud, bob_root, niche = _full_sync_setup(playground_dir)
 
     # Bob: initial pull succeeds
     from ssc_files.files import _niche_git_dir, _init_git_dir
-    git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), "sync")
+    git_dir = _niche_git_dir(str(bob_root), _team_for(PARTICIPANT_B), niche)
     git_dir.mkdir(parents=True)
     _init_git_dir(git_dir)
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", str(bob_co))
-    anyio.run(functools.partial(pull_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, str(bob_co))
+    anyio.run(functools.partial(pull_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, LocalFolderStore(str(cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
     assert (bob_co / "file.txt").read_text() == "v1\n"
 
     # Now point pull at an empty store, which publishes no head at all.
     empty_cloud = playground / "cloud-empty"
     empty_cloud.mkdir()
     with pytest.raises(NoPublishedHeadError):
-        anyio.run(functools.partial(pull_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "sync", LocalFolderStore(str(empty_cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+        anyio.run(functools.partial(pull_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, LocalFolderStore(str(empty_cloud)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
 
     # Checkout is unchanged
     assert (bob_co / "file.txt").read_text() == "v1\n"
@@ -920,38 +920,38 @@ def test_niche_conflict_paths_stale_and_cached(playground_dir):
 
     playground = pathlib.Path(playground_dir)
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "cptest", signer=local_files_signer(TEAM))
+    cptest_id = create_niche(playground_dir, PARTICIPANT, TEAM, "cptest", signer=local_files_signer(TEAM))
     co = playground / "co-cptest"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "cptest", str(co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, cptest_id, str(co))
     (co / "f.txt").write_text("x\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "cptest", str(co), message="init", signer=local_files_signer(TEAM))
-    git_dir = _niche_git_dir(playground_dir, TEAM, "cptest")
+    publish(playground_dir, PARTICIPANT, TEAM, cptest_id, str(co), message="init", signer=local_files_signer(TEAM))
+    git_dir = _niche_git_dir(playground_dir, TEAM, cptest_id)
 
     # Grab a valid commit SHA to use as a synthetic MERGE_HEAD
     from cod_sync.git import gitCmd
     sha = gitCmd(["--git-dir", str(git_dir), "rev-parse", "HEAD"]).stdout.strip()
 
     # Sub-case A — CACHED, no MERGE_HEAD: remove_checkout → []
-    remove_checkout(playground_dir, PARTICIPANT, TEAM, "cptest", str(co))
-    assert niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, "cptest") == []
+    remove_checkout(playground_dir, PARTICIPANT, TEAM, cptest_id, str(co))
+    assert niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, cptest_id) == []
 
     # Sub-case B — CACHED, MERGE_HEAD present → NoCheckoutError
     (git_dir / "MERGE_HEAD").write_text(sha + "\n")
     with pytest.raises(NoCheckoutError):
-        niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, "cptest")
+        niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, cptest_id)
     (git_dir / "MERGE_HEAD").unlink()
 
     # Re-register checkout for the stale cases
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "cptest", str(co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, cptest_id, str(co))
 
     # Sub-case C — stale (dir deleted), no MERGE_HEAD → []
     shutil.rmtree(str(co))
-    assert niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, "cptest") == []
+    assert niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, cptest_id) == []
 
     # Sub-case D — stale (dir deleted), MERGE_HEAD present → StaleCheckoutError
     (git_dir / "MERGE_HEAD").write_text(sha + "\n")
     with pytest.raises(StaleCheckoutError):
-        niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, "cptest")
+        niche_conflict_paths(playground_dir, PARTICIPANT, TEAM, cptest_id)
 
 
 def test_cwd_preserved_across_files_operations(playground_dir):
@@ -967,11 +967,11 @@ def test_cwd_preserved_across_files_operations(playground_dir):
 
     playground = pathlib.Path(playground_dir)
     _init(playground_dir)
-    create_niche(playground_dir, PARTICIPANT, TEAM, "cwdtest", signer=local_files_signer(TEAM))
+    niche = create_niche(playground_dir, PARTICIPANT, TEAM, "cwdtest", signer=local_files_signer(TEAM))
     alice_co = playground / "co-alice"
-    add_checkout(playground_dir, PARTICIPANT, TEAM, "cwdtest", str(alice_co))
+    add_checkout(playground_dir, PARTICIPANT, TEAM, niche, str(alice_co))
     (alice_co / "cwd.txt").write_text("cwd\n")
-    publish(playground_dir, PARTICIPANT, TEAM, "cwdtest", str(alice_co), message="init", signer=local_files_signer(TEAM))
+    publish(playground_dir, PARTICIPANT, TEAM, niche, str(alice_co), message="init", signer=local_files_signer(TEAM))
 
     cloud_niche = playground / "cloud-niche"
     cloud_niche.mkdir()
@@ -980,7 +980,7 @@ def test_cwd_preserved_across_files_operations(playground_dir):
 
     cwd_before = os.getcwd()
 
-    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, "cwdtest", LocalFolderStore(str(cloud_niche)), signer=local_files_signer(TEAM)))
+    anyio.run(functools.partial(push_niche, playground_dir, PARTICIPANT, TEAM, niche, LocalFolderStore(str(cloud_niche)), signer=local_files_signer(TEAM)))
     assert os.getcwd() == cwd_before
 
     anyio.run(functools.partial(push_registry, playground_dir, PARTICIPANT, TEAM, LocalFolderStore(str(cloud_reg)), signer=local_files_signer(TEAM)))
@@ -989,24 +989,24 @@ def test_cwd_preserved_across_files_operations(playground_dir):
     bob_root = playground / "files-bob"
     init_files(str(bob_root), PARTICIPANT_B)
 
-    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "cwdtest", PARTICIPANT, LocalFolderStore(str(cloud_niche)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    anyio.run(functools.partial(fetch_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, LocalFolderStore(str(cloud_niche)), signer=local_files_signer(_team_for(PARTICIPANT_B))))
     assert os.getcwd() == cwd_before
 
     bob_co = playground / "co-bob"
-    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "cwdtest", str(bob_co))
-    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), "cwdtest", PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
+    add_checkout(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, str(bob_co))
+    anyio.run(functools.partial(merge_niche, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), niche, PARTICIPANT, signer=local_files_signer(_team_for(PARTICIPANT_B))))
     assert os.getcwd() == cwd_before
 
     # pull_niche (initial pull path)
     bob2_root = playground / "files-bob2"
     init_files(str(bob2_root), PARTICIPANT_C)
     from ssc_files.files import _niche_git_dir, _init_git_dir
-    git_dir2 = _niche_git_dir(str(bob2_root), _team_for(PARTICIPANT_C), "cwdtest")
+    git_dir2 = _niche_git_dir(str(bob2_root), _team_for(PARTICIPANT_C), niche)
     git_dir2.mkdir(parents=True)
     _init_git_dir(git_dir2)
     bob2_co = playground / "co-bob2"
-    add_checkout(str(bob2_root), PARTICIPANT_C, _team_for(PARTICIPANT_C), "cwdtest", str(bob2_co))
-    anyio.run(functools.partial(pull_niche, str(bob2_root), PARTICIPANT_C, _team_for(PARTICIPANT_C), "cwdtest", LocalFolderStore(str(cloud_niche)), signer=local_files_signer(_team_for(PARTICIPANT_C))))
+    add_checkout(str(bob2_root), PARTICIPANT_C, _team_for(PARTICIPANT_C), niche, str(bob2_co))
+    anyio.run(functools.partial(pull_niche, str(bob2_root), PARTICIPANT_C, _team_for(PARTICIPANT_C), niche, LocalFolderStore(str(cloud_niche)), signer=local_files_signer(_team_for(PARTICIPANT_C))))
     assert os.getcwd() == cwd_before
 
     # merge_registry (covers _cod_merge_ref via registry path)
@@ -1020,5 +1020,5 @@ def test_cwd_preserved_across_files_operations(playground_dir):
     empty_cloud = playground / "cloud-empty"
     empty_cloud.mkdir()
     with pytest.raises(NoPublishedHeadError):
-        anyio.run(functools.partial(pull_niche, str(bob2_root), PARTICIPANT_C, _team_for(PARTICIPANT_C), "cwdtest", LocalFolderStore(str(empty_cloud)), signer=local_files_signer(_team_for(PARTICIPANT_C))))
+        anyio.run(functools.partial(pull_niche, str(bob2_root), PARTICIPANT_C, _team_for(PARTICIPANT_C), niche, LocalFolderStore(str(empty_cloud)), signer=local_files_signer(_team_for(PARTICIPANT_C))))
     assert os.getcwd() == cwd_before

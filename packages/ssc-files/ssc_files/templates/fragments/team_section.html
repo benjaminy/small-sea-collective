@@ -14,10 +14,10 @@
       <tr>
         <td>
           <button class="niche-link"
-                  hx-get="/teams/{{ team.name }}/niches/{{ niche.name }}"
+                  hx-get="/teams/{{ team.name }}/niches/{{ niche.id }}"
                   hx-target="#niche-detail"
                   hx-swap="innerHTML"
-                  hx-push-url="false">{{ niche.name }}</button>
+                  hx-push-url="false">{{ niche.label }}</button>
         </td>
         <td>
           {% if niche.has_checkout %}
@@ -28,7 +28,7 @@
         </td>
         <td style="text-align:right; white-space:nowrap">
           <button class="btn btn-secondary"
-                  hx-get="/teams/{{ team.name }}/niches/{{ niche.name }}"
+                  hx-get="/teams/{{ team.name }}/niches/{{ niche.id }}"
                   hx-target="#niche-detail"
                   hx-swap="innerHTML">Detail</button>
         </td>
@@ -40,13 +40,23 @@
   <p style="padding:0.75rem 1rem; color:#78716c; font-size:0.88rem">No niches yet.</p>
   {% endif %}
 
+  <div style="padding:0.6rem 1rem; border-top:1px solid #f5f5f4"
+       hx-post="/teams/{{ team.name | urlencode }}/shared"
+       hx-trigger="load, team-connected from:body"
+       hx-swap="innerHTML">
+    <p style="color:#78716c; font-size:0.88rem">Looking for folders that your teammates have shared…</p>
+  </div>
+
   <div style="padding:0.6rem 1rem; border-top:1px solid #f5f5f4">
+    {% if notice %}
+    <p class="notice notice-ok" style="margin-bottom:0.5rem">{{ notice }}</p>
+    {% endif %}
     {% if error %}
     <p class="notice notice-err" style="margin-bottom:0.5rem">{{ error }}</p>
     {% endif %}
     <form class="inline-form"
           hx-post="/teams/{{ team.name }}/niches"
-          hx-target="#team-{{ team.name }}"
+          hx-target="closest .team-section"
           hx-swap="outerHTML">
       <input type="text" name="niche_name" placeholder="New niche name" required>
       <button class="btn btn-secondary" type="submit">Add niche</button>

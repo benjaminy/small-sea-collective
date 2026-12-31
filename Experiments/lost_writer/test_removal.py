@@ -61,7 +61,7 @@ def push_and_run_before_the_link(writer, niche, action):
     real_upload = backend.upload_to_cloud
 
     def upload(session_hex, path, data, expected_etag=None):
-        if path == f"{sync.niche_path_prefix(niche)}latest-link.yaml" and not done:
+        if path == f"{sync.niche_path_prefix(writer.ids[niche])}latest-link.yaml" and not done:
             done.append(True)
             action()
         return real_upload(session_hex, path, data, expected_etag=expected_etag)
@@ -133,7 +133,7 @@ def test_alice_removes_bob(tmp_path, monkeypatch, minio_server_gen):
     see("the phone accepts Bob's early edit", verdict(phone, HARVEST, early), ("authorized", bob_id))
 
     # 3. The phone is uploading when Alice removes Bob: the bundle is up, and the link isn't.
-    links = lambda niche: {k: v for k, v in cloud.etags().items() if f"niches/{niche}/" in k}  # noqa: E731
+    links = lambda niche: {k: v for k, v in cloud.etags().items() if f"niches/{phone.ids[niche]}/" in k}  # noqa: E731
     before = links(PLANS)
     phone.edit(PLANS, "plans: uploaded as Bob left\n")
     push_and_run_before_the_link(phone, PLANS, lambda: phone.manager.remove_teammate(TEAM, bob_id))

@@ -23,7 +23,7 @@
     It does not mean you approve of what they contain, and you can undo their changes afterwards.
     Until you accept them, any work built on them has to wait too.
   </p>
-  <form hx-post="/teams/{{ team_name }}/niches/{{ niche_name }}/accept"
+  <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/accept"
         hx-target="#niche-detail"
         hx-swap="innerHTML">
     <input type="hidden" name="review_id" value="{{ review_id }}">

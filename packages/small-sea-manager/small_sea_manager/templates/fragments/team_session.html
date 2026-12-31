@@ -1,4 +1,4 @@
-<div id="team-session-{{ team_name }}">
+<div class="team-session">
 {% if session_error %}
 <p class="notice notice-err" style="margin-bottom:0.4rem; font-size:0.8rem;">{{ session_error }}</p>
 {% endif %}
@@ -11,7 +11,7 @@
     <span class="badge" style="font-size:0.7rem; background:#fee2e2; color:#991b1b;">{{ team_session_mode_badge }}</span>
     {% endif %}
     <form hx-post="/teams/{{ team_name }}/session/close"
-          hx-target="#team-session-{{ team_name }}"
+          hx-target="closest .team-session"
           hx-swap="outerHTML">
       <button class="btn btn-secondary btn-sm" type="submit" style="font-size:0.75rem;">Close</button>
     </form>
@@ -23,14 +23,14 @@
   </p>
   <form class="inline-form"
         hx-post="/teams/{{ team_name }}/session/confirm"
-        hx-target="#team-session-{{ team_name }}"
+        hx-target="closest .team-session"
         hx-swap="outerHTML">
     <input type="text" name="pin" placeholder="PIN" maxlength="3"
            required autofocus style="width:4rem; font-size:1.1rem; letter-spacing:0.15em;">
     <button class="btn btn-primary btn-sm" type="submit">Confirm</button>
   </form>
   <form hx-post="/teams/{{ team_name }}/session/resend-notification"
-        hx-target="#team-session-{{ team_name }}"
+        hx-target="closest .team-session"
         hx-swap="outerHTML"
         style="margin-top:0.35rem;">
     <button class="btn btn-secondary btn-sm" type="submit" style="font-size:0.75rem;">Resend notification</button>
@@ -38,7 +38,7 @@
 
 {% else %}
   <form hx-post="/teams/{{ team_name }}/session/request"
-        hx-target="#team-session-{{ team_name }}"
+        hx-target="closest .team-session"
         hx-swap="outerHTML">
     <button class="btn btn-secondary btn-sm" type="submit" style="font-size:0.8rem;">Request session</button>
   </form>

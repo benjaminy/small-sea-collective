@@ -157,6 +157,22 @@ class WouldConflictError(FilesSyncError):
         )
 
 
+class NicheNameError(FilesSyncError):
+    """A name means no folder here, or several."""
+
+
+class BadRegistryError(FilesSyncError):
+    """A list of folders isn't one that Files can use."""
+
+
+class LocalFilesInTheWayError(FilesSyncError):
+    """A merge would have replaced files here that Files hasn't saved, so it changed nothing."""
+
+    def __init__(self, paths: list[str]):
+        self.paths = paths
+        super().__init__(str(files.LocalFilesInTheWayError(paths)))
+
+
 class UnauthorizedHistoryError(FilesSyncError):
     """A fetched head contains commits the Hub did not authorize.
 
@@ -226,6 +242,29 @@ class FetchFailedError(FilesSyncError):
         super().__init__(
             f"Couldn't fetch {what} from {teammate_id}: {cause}. Nothing in your folder changed."
         )
+
+
+@contextlib.contextmanager
+def _explaining_merge(scope: str):
+    """Turn the ways that a merge can stop into errors the user can read."""
+    try:
+        yield
+    except files.MergeWouldConflictError as exc:
+        raise WouldConflictError(exc.scope, exc.paths) from exc
+    except files.MergeConflictError as exc:
+        raise PullConflictError(scope, exc.paths) from exc
+    except files.UnauthorizedHistoryError as exc:
+        raise UnauthorizedHistoryError(exc) from exc
+    except files.BadRegistryError as exc:
+        raise BadRegistryError(str(exc)) from exc
+    except files.LocalFilesInTheWayError as exc:
+        raise LocalFilesInTheWayError(exc.paths) from exc
+    except files.DirtyCheckoutError as exc:
+        raise DirtyCheckoutError(exc.paths) from exc
+    except files.NoCheckoutError as exc:
+        raise NoCheckoutError(exc.team_name, exc.niche_name, exc.residency) from exc
+    except files.StaleCheckoutError as exc:
+        raise StaleCheckoutError(exc.team_name, exc.niche_name, exc.checkout_path) from exc
 
 
 @contextlib.contextmanager
@@ -492,8 +531,8 @@ def registry_path_prefix() -> str:
     return "registry/"
 
 
-def niche_path_prefix(niche_name: str) -> str:
-    return f"niches/{niche_name}/"
+def niche_path_prefix(niche_id: str) -> str:
+    return f"niches/{niche_id}/"
 
 
 async def finalize_login(
@@ -684,12 +723,20 @@ def resolve_team_context(files_root: str, participant_hex: str, team_name: str):
     return matches[0]
 
 
+def resolve_niche(files_root: str, context, niche: str) -> str:
+    """The ID of a folder, given its ID or a name that means one folder."""
+    try:
+        return files.resolve_niche(files_root, context, niche)
+    except (files.UnknownNicheError, files.AmbiguousNicheError) as exc:
+        raise NicheNameError(str(exc)) from exc
+
+
 def make_registry_remote(session: SmallSeaSession) -> SmallSeaStore:
     return SmallSeaStore(session.token, session._http, path_prefix=registry_path_prefix())
 
 
-def make_niche_remote(niche_name: str, session: SmallSeaSession) -> SmallSeaStore:
-    return SmallSeaStore(session.token, session._http, path_prefix=niche_path_prefix(niche_name))
+def make_niche_remote(niche_id: str, session: SmallSeaSession) -> SmallSeaStore:
+    return SmallSeaStore(session.token, session._http, path_prefix=niche_path_prefix(niche_id))
 
 
 def make_peer_registry_remote(teammate_id: str, session: SmallSeaSession) -> PeerSmallSeaStore:
@@ -699,12 +746,12 @@ def make_peer_registry_remote(teammate_id: str, session: SmallSeaSession) -> Pee
 
 
 def make_peer_niche_remote(
-    niche_name: str,
+    niche_id: str,
     teammate_id: str,
     session: SmallSeaSession,
 ) -> PeerSmallSeaStore:
     return PeerSmallSeaStore(
-        session.token, teammate_id, session._http, path_prefix=niche_path_prefix(niche_name)
+        session.token, teammate_id, session._http, path_prefix=niche_path_prefix(niche_id)
     )
 
 
@@ -712,7 +759,7 @@ async def push_via_hub(
     files_root: str,
     participant_hex: str,
     team_name: str,
-    niche_name: str,
+    niche: str,
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
@@ -730,6 +777,8 @@ async def push_via_hub(
     afterwards from every result.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
+    given = niche
+    niche = resolve_niche(files_root, context, niche)
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
     async with hub_http(hub_port, _http_client) as http:
         session = SmallSeaSession(http, signer.session_token)
@@ -738,7 +787,7 @@ async def push_via_hub(
         async def push(scope, name, publishing):
             """Publish one niche, or the registry if name is None. Return whether anything was uploaded."""
             result = await _publish(
-                scope, f"`ssc-files merge --from-self {team_name} {niche_name}`", publishing)
+                scope, f"`ssc-files merge --from-self {team_name} {given}`", publishing)
             # Another device's upload may be the one stored.
             ours = result.observed_link_uid == result.attempted_link_uid
             if ours:
@@ -746,15 +795,15 @@ async def push_via_hub(
             return ours
 
         uploaded = [
-            await push("niche", niche_name, files.push_niche(
-                files_root, participant_hex, context, niche_name, make_niche_remote(niche_name, session),
+            await push("niche", niche, files.push_niche(
+                files_root, participant_hex, context, niche, make_niche_remote(niche, session),
                 signer=signer)),
             await push("registry", None, files.push_registry(
                 files_root, participant_hex, context, make_registry_remote(session), signer=signer)),
         ]
     if not any(uploaded):
         raise NothingToPushError(
-            f"No new commits to push for niche {niche_name!r}."
+            f"No new commits to push for niche {files.niche_label(files_root, context, niche)!r}."
         )
 
 
@@ -779,7 +828,7 @@ async def pull_via_hub(
     files_root: str,
     participant_hex: str,
     team_name: str,
-    niche_name: str,
+    niche: str,
     from_teammate_id: str,
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
@@ -790,7 +839,7 @@ async def pull_via_hub(
         files_root,
         participant_hex,
         team_name,
-        niche_name,
+        niche,
         from_teammate_id,
         hub_port=hub_port,
         _http_client=_http_client,
@@ -799,7 +848,7 @@ async def pull_via_hub(
         files_root,
         participant_hex,
         team_name,
-        niche_name,
+        niche,
         from_teammate_id,
         hub_port=hub_port,
         _http_client=_http_client,
@@ -810,7 +859,7 @@ async def fetch_via_hub(
     files_root: str,
     participant_hex: str,
     team_name: str,
-    niche_name: str,
+    niche: str,
     from_teammate_id: str,
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
@@ -846,14 +895,16 @@ async def fetch_via_hub(
                 signer=signer,
             )
         try:
+            # Now, because the list just fetched may be the first to name it.
+            niche = resolve_niche(files_root, context, niche)
             with _explaining_fetch(from_teammate_id, "this folder"):
                 niche = await files.fetch_niche(
                     files_root,
                     participant_hex,
                     context,
-                    niche_name,
+                    niche,
                     from_teammate_id,
-                    make_peer_niche_remote(niche_name, from_teammate_id, session),
+                    make_peer_niche_remote(niche, from_teammate_id, session),
                     signer=signer,
                 )
         except FilesSyncError as exc:
@@ -882,7 +933,7 @@ async def merge_via_hub(
     files_root: str,
     participant_hex: str,
     team_name: str,
-    niche_name: str,
+    niche: str,
     from_teammate_id: str,
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
@@ -895,60 +946,129 @@ async def merge_via_hub(
     merged while the niche merge is still pending.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
+    niche = resolve_niche(files_root, context, niche)
 
     # Preflight: verify niche checkout exists and is clean before merging
     # anything. Without this, a failed niche merge would leave the registry
     # already integrated — a partially-merged state the user cannot easily undo.
-    checkout = files.get_checkout(files_root, participant_hex, context, niche_name)
+    checkout = files.get_checkout(files_root, participant_hex, context, niche)
     if checkout is None:
-        residency = files.niche_residency(files_root, participant_hex, context, niche_name)
-        raise NoCheckoutError(context.team_name, niche_name, residency)
+        residency = files.niche_residency(files_root, participant_hex, context, niche)
+        raise NoCheckoutError(context.team_name, files.niche_label(files_root, context, niche), residency)
     if not pathlib.Path(checkout).exists():
-        raise StaleCheckoutError(context.team_name, niche_name, checkout)
-    dirty_entries = files.status(files_root, participant_hex, context, niche_name, checkout)
+        raise StaleCheckoutError(context.team_name, files.niche_label(files_root, context, niche), checkout)
+    dirty_entries = files.status(files_root, participant_hex, context, niche, checkout)
     if dirty_entries:
         raise DirtyCheckoutError([e["path"] for e in dirty_entries])
 
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
 
-    try:
+    with _explaining_merge("registry"):
         registry_sha = await files.merge_registry(
-            files_root,
-            participant_hex,
-            context,
-            from_teammate_id,
-            signer=signer,
-        )
-    except files.MergeConflictError as exc:
-        raise PullConflictError("registry", exc.paths) from exc
-    except files.UnauthorizedHistoryError as exc:
-        raise UnauthorizedHistoryError(exc) from exc
-
-    try:
+            files_root, participant_hex, context, from_teammate_id, signer=signer)
+    with _explaining_merge("niche"):
         niche_sha = await files.merge_niche(
-            files_root,
-            participant_hex,
-            context,
-            niche_name,
-            from_teammate_id,
-            signer=signer,
-        )
-    except files.MergeConflictError as exc:
-        raise PullConflictError("niche", exc.paths) from exc
-    except files.UnauthorizedHistoryError as exc:
-        raise UnauthorizedHistoryError(exc) from exc
-    except files.DirtyCheckoutError as exc:
-        raise DirtyCheckoutError(exc.paths) from exc
-    except files.NoCheckoutError as exc:
-        raise NoCheckoutError(exc.team_name, exc.niche_name, exc.residency) from exc
-    except files.StaleCheckoutError as exc:
-        raise StaleCheckoutError(exc.team_name, exc.niche_name, exc.checkout_path) from exc
+            files_root, participant_hex, context, niche, from_teammate_id, signer=signer)
 
     return MergeResult(
         teammate_id=from_teammate_id,
         registry_sha=registry_sha,
         niche_sha=niche_sha,
     )
+
+
+@dataclass(frozen=True)
+class SharedFolder:
+    id: str
+    name: str
+    teammates: list[dict]  # peers, as list_team_peers returns them
+    same_name: bool  # whether another folder, shared or already here, has this name
+
+
+async def look_for_shared_folders(
+    files_root: str,
+    participant_hex: str,
+    team_name: str,
+    *,
+    hub_port: int = hub_client.DEFAULT_PORT,
+    _http_client=None,
+) -> tuple[list[SharedFolder], list[str]]:
+    """Fetch each teammate's registry, and list the folders that have no copy here.
+
+    Merges nothing. Also returns what went wrong for each teammate whose registry
+    couldn't be fetched, and still lists folders from what they sent earlier.
+    A teammate who has published nothing yet is not a problem.
+    """
+    context = resolve_team_context(files_root, participant_hex, team_name)
+    signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
+    problems = []
+    async with hub_http(hub_port, _http_client) as http:
+        session = SmallSeaSession(http, signer.session_token)
+        peers = {peer["teammate_id"]: peer for peer in await session.session_peers()
+                 if peer["status"] != "removed"}
+        for teammate_id, peer in peers.items():
+            try:
+                with _explaining_fetch(peer["label"], "the list of folders"):
+                    fetched = await files.fetch_registry(
+                        files_root, participant_hex, context, teammate_id,
+                        make_peer_registry_remote(teammate_id, session), signer=signer,
+                    )
+                if fetched.offered_older:
+                    problems.append(_older_copy_warning(peer["label"], ["the list of folders"]))
+            except FilesSyncError as exc:
+                if not isinstance(exc.__cause__, NoPublishedHeadError):
+                    problems.append(str(exc))
+    shared, unusable = files.niches_shared_by(files_root, participant_hex, context, peers)
+    problems += [f"{peers[teammate_id]['label']}: {exc}" for teammate_id, exc in unusable.items()]
+    named = {row["id"]: row["name"] for row in files.list_niches(files_root, participant_hex, context)}
+    named.update((id_, row["name"]) for id_, row in shared.items())
+    names = list(named.values())
+    return [SharedFolder(id_, row["name"], [peers[t] for t in row["teammates"]], names.count(row["name"]) > 1)
+            for id_, row in shared.items()], problems
+
+
+def new_folder_path(text: str) -> pathlib.Path:
+    """Where the user asked Files to put a folder. It must be new or empty."""
+    path = pathlib.Path(text.strip()).expanduser()
+    if not path.is_absolute():
+        raise FilesSyncError(f"Type the whole path, starting with / or ~, not {text!r}.")
+    if path.exists() and not (path.is_dir() and not any(path.iterdir())):
+        raise FilesSyncError(f"{path} already has something in it. Choose a new or empty folder.")
+    return path
+
+
+async def open_shared_folder(
+    files_root: str,
+    participant_hex: str,
+    team_name: str,
+    niche: str,
+    from_teammate_id: str,
+    dest_path: str,
+    *,
+    hub_port: int = hub_client.DEFAULT_PORT,
+    _http_client=None,
+) -> pathlib.Path:
+    """Bring in a folder that a teammate shared, and put this person's copy at dest_path.
+
+    If it stops after the registries are combined, the folder is listed here and
+    the user can go on from its own page.
+    """
+    context = resolve_team_context(files_root, participant_hex, team_name)
+    dest = new_folder_path(dest_path)
+    niche = resolve_niche(files_root, context, niche)
+    shared, _unusable = files.niches_shared_by(files_root, participant_hex, context, [from_teammate_id])
+    if niche not in shared:
+        raise FilesSyncError("That folder isn't waiting from this teammate any more. Look again.")
+    hub = {"hub_port": hub_port, "_http_client": _http_client}
+    await fetch_via_hub(files_root, participant_hex, team_name, niche, from_teammate_id, **hub)
+    signer = await commit_signer(team_name, **hub)
+    with _explaining_merge("registry"):
+        await files.merge_registry(files_root, participant_hex, context, from_teammate_id, signer=signer)
+    # All that took a while, and someone may have put something there meanwhile.
+    dest = new_folder_path(dest_path)
+    files.add_checkout(files_root, participant_hex, context, niche, dest)
+    await merge_via_hub(files_root, participant_hex, team_name, niche, from_teammate_id, **hub)
+    return dest
 
 
 class SelfFetchPartialError(FilesSyncError):
@@ -1026,7 +1146,7 @@ async def fetch_self_via_hub(
     files_root: str,
     participant_hex: str,
     team_name: str,
-    niche_name: str | None = None,
+    niche: str | None = None,
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
@@ -1053,21 +1173,30 @@ async def fetch_self_via_hub(
             )
         except NoPublishedHeadError:
             registry_sha = None
-        if niche_name is None:
+        if niche is None:
             return SelfFetchResult(registry_sha=registry_sha, niche_sha=None)
-        niche_remote = make_niche_remote(niche_name, session)
+        try:
+            niche = resolve_niche(files_root, context, niche)
+        except NicheNameError as exc:
+            if registry_sha is not None:
+                raise
+            raise NicheNameError(
+                f"Your own store has no list of folders yet, so Files can't tell which one '{niche}' is. "
+                "On the computer that uploaded it, push again. Nothing was fetched."
+            ) from exc
+        niche_remote = make_niche_remote(niche, session)
         if registry_sha is None:
             try:
                 niche_sha = await files.fetch_self_niche(
-                    files_root, participant_hex, context, niche_name, niche_remote,
+                    files_root, participant_hex, context, niche, niche_remote,
                     signer=signer,
                 )
             except NoPublishedHeadError as exc:
-                raise SelfFetchNoHeadError(niche_name) from exc
+                raise SelfFetchNoHeadError(files.niche_label(files_root, context, niche)) from exc
             return SelfFetchResult(registry_sha=None, niche_sha=niche_sha)
         try:
             niche_sha = await files.fetch_self_niche(
-                files_root, participant_hex, context, niche_name, niche_remote,
+                files_root, participant_hex, context, niche, niche_remote,
                 signer=signer,
             )
         except Exception as exc:
@@ -1079,7 +1208,7 @@ async def merge_self(
     files_root: str,
     participant_hex: str,
     team_name: str,
-    niche_name: str,
+    niche: str,
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
@@ -1104,50 +1233,23 @@ async def merge_self(
     the text; the combined file may still not say what anyone meant.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
+    niche = resolve_niche(files_root, context, niche)
 
-    try:
-        recheck = recheck or files._rechecker(files_root, participant_hex, context, niche_name)
+    with _explaining_merge("niche"):
+        recheck = recheck or files._rechecker(files_root, participant_hex, context, niche)
         checkout = recheck()
         if refuse_conflicts:
-            files.require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name, checkout)
-    except files.MergeWouldConflictError as exc:
-        raise WouldConflictError(exc.scope, exc.paths) from exc
-    except files.DirtyCheckoutError as exc:
-        raise DirtyCheckoutError(exc.paths) from exc
-    except files.NoCheckoutError as exc:
-        raise NoCheckoutError(exc.team_name, exc.niche_name, exc.residency) from exc
-    except files.StaleCheckoutError as exc:
-        raise StaleCheckoutError(exc.team_name, exc.niche_name, exc.checkout_path) from exc
+            files.require_self_merge_without_conflicts(files_root, participant_hex, context, niche, checkout)
 
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
 
-    try:
-        registry_shas = await files.merge_self_registry(files_root, participant_hex, context,
-                                                  signer=signer, refuse_conflicts=refuse_conflicts)
-    except files.MergeWouldConflictError as exc:
-        raise WouldConflictError(exc.scope, exc.paths) from exc
-    except files.MergeConflictError as exc:
-        raise PullConflictError("registry", exc.paths) from exc
-    except files.UnauthorizedHistoryError as exc:
-        raise UnauthorizedHistoryError(exc) from exc
-
-    try:
+    with _explaining_merge("registry"):
+        registry_shas = await files.merge_self_registry(
+            files_root, participant_hex, context, signer=signer, refuse_conflicts=refuse_conflicts)
+    with _explaining_merge("niche"):
         niche_shas = await files.merge_self_niche(
-            files_root, participant_hex, context, niche_name, signer=signer,
-            refuse_conflicts=refuse_conflicts, recheck=recheck,
-        )
-    except files.MergeWouldConflictError as exc:
-        raise WouldConflictError(exc.scope, exc.paths) from exc
-    except files.MergeConflictError as exc:
-        raise PullConflictError("niche", exc.paths) from exc
-    except files.UnauthorizedHistoryError as exc:
-        raise UnauthorizedHistoryError(exc) from exc
-    except files.DirtyCheckoutError as exc:
-        raise DirtyCheckoutError(exc.paths) from exc
-    except files.NoCheckoutError as exc:
-        raise NoCheckoutError(exc.team_name, exc.niche_name, exc.residency) from exc
-    except files.StaleCheckoutError as exc:
-        raise StaleCheckoutError(exc.team_name, exc.niche_name, exc.checkout_path) from exc
+            files_root, participant_hex, context, niche, signer=signer,
+            refuse_conflicts=refuse_conflicts, recheck=recheck)
 
     return SelfMergeResult(registry_shas=registry_shas, niche_shas=niche_shas)
 
@@ -1156,7 +1258,7 @@ def self_conflict_status(
     files_root: str,
     participant_hex: str,
     context,
-    niche_name: str,
+    niche: str,
 ) -> SelfConflictStatus:
     """Report whether this niche has a competing self-store head to integrate.
 
@@ -1164,7 +1266,7 @@ def self_conflict_status(
     this asks the repositories, not the Hub.
     """
     status = files.self_conflict_status(
-        files_root, participant_hex, context, niche_name
+        files_root, participant_hex, context, niche
     )
     return SelfConflictStatus(
         registry_shas=status["registry_shas"],
@@ -1176,7 +1278,7 @@ def peer_update_status(
     files_root: str,
     participant_hex: str,
     context,
-    niche_name: str,
+    niche: str,
     teammate_id: str,
     *,
     current_signal_count: int = 0,
@@ -1191,7 +1293,7 @@ def peer_update_status(
         files_root, participant_hex, context, "registry", None, teammate_id
     )
     niche_status = files.peer_update_status(
-        files_root, participant_hex, context, "niche", niche_name, teammate_id
+        files_root, participant_hex, context, "niche", niche, teammate_id
     )
     parked_sha = niche_status["parked_sha"] or registry_status["parked_sha"]
     ready_to_merge = (

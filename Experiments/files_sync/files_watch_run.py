@@ -165,10 +165,10 @@ class Storage:
                 for item in s3.list_objects_v2(Bucket=bucket["Name"]).get("Contents", [])
                 if item["Key"].endswith((LATEST_LINK_PATH, "signals.yaml"))}
 
-    def objects(self, niche):
+    def objects(self, niche_id):
         """Every stored object of one folder, with its bytes and time, from MinIO's own directory."""
         return {str(p): (p.stat().st_mtime_ns, p.read_bytes())
-                for p in self.data.rglob("*") if p.is_file() and f"/niches/{niche}/" in str(p)}
+                for p in self.data.rglob("*") if p.is_file() and f"/niches/{niche_id}/" in str(p)}
 
 
 class Computer:
@@ -307,6 +307,9 @@ class Computer:
         if self.watcher:
             os.killpg(self.watcher.pid, signal.SIGKILL)
         _shut_down(self.hub)
+
+    def niche_id(self, niche=NICHE):
+        return files.resolve_niche(self.files_root, self.context, niche)
 
     def head(self, niche=NICHE):
         return files._resolve_ref(files._niche_git_dir(self.files_root, self.context, niche), "HEAD")
@@ -486,7 +489,7 @@ class Run:
         a, b = self.a, self.b
         budget = a.home / MANUAL / "2026.txt"
         budget.write_text("seeds 99\n")
-        manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(MANUAL))  # noqa: E731
+        manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(a.niche_id(MANUAL)))  # noqa: E731
         manual_before = manual()
         self.expect("The harness can see the manual folder's stored objects", bool(manual_before[2]))
         self.warm_up()
@@ -647,8 +650,8 @@ class Run:
         budget = a.home / MANUAL / "2026.txt"
         budget.write_text("seeds 99\n")
         self.warm_up()
-        manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(MANUAL))  # noqa: E731
-        before, stored, head = manual(), self.storage.objects(NICHE), a.head()
+        manual = lambda: (a.head(MANUAL), budget.read_text(), self.storage.objects(a.niche_id(MANUAL)))  # noqa: E731
+        before, stored, head = manual(), self.storage.objects(a.niche_id()), a.head()
         labels = lambda: upload_key_delivery.current_key(b.root, b.alice, TEAM).label  # noqa: E731
         old_label = labels()
         replace_upload_key(b.root, b.alice, TEAM)
@@ -656,7 +659,7 @@ class Run:
         self.expect("B has a new key", labels() != old_label)
         time.sleep(15)
         self.expect("B uploaded nothing again", not b.said("everything again")
-                    and self.storage.objects(NICHE) == stored)
+                    and self.storage.objects(a.niche_id()) == stored)
         self.expect("Neither computer made a commit", head == a.head() == b.head())
         self.expect("The manual folder was left alone", manual() == before)
         b.edit("chard in the corner")
@@ -746,7 +749,7 @@ class Run:
         after = storage.heads_and_counts()
         changed = sorted(path for (bucket, path) in after if after[bucket, path] != before.get((bucket, path)))
         say(f"B {'stays on' if b_stays else 'is gone'}. Its commit is {commit[:12]}. Heads and counts that changed in storage: {changed}")
-        head = f"niches/{NICHE}/{LATEST_LINK_PATH}"
+        head = f"niches/{b.niche_id()}/{LATEST_LINK_PATH}"
         if fault == "announcement":
             self.expect("B's Hub lost one announcement", b.losses() == 1)
         if fault != "count":
@@ -851,7 +854,7 @@ class Run:
                        if path == "signals.yaml" else path
                        for (where, path), text in now.items() if text != after.get((where, path)))
         say(f"B is gone. Heads and counts that changed with this edit: {moved}")
-        self.expect("The folder's head and the Files count both moved", {f"niches/{NICHE}/{LATEST_LINK_PATH}", "Files count"} <= set(moved))
+        self.expect("The folder's head and the Files count both moved", {f"niches/{b.niche_id()}/{LATEST_LINK_PATH}", "Files count"} <= set(moved))
         if a.look_interval:
             arrived = self.until(lambda: a.head() == commit, a.look_interval + 20)
             self.expect(f"A had both of B's edits within {time.monotonic() - started:.1f}s of the last save, with B still gone", arrived)

@@ -22,17 +22,33 @@ repository; Cod Sync carries it between participants via bundle chains.
 
 ### Niche registry
 
-The set of niches that exist for a team is shared state. It is stored as
-an SQLite database committed into a git repository and carried by its own
-Cod Sync chain, one per team. Any team teammate can add a niche to the
-registry; all teammates see it on their next pull.
+The set of niches that exist for a team is shared state.
+It is one SQLite file, `registry.db`, in a git repository of its own, carried by its own Cod Sync chain, one per team.
+Any teammate can add a niche to the registry; the others see it when they next fetch it.
 
-Using git to carry an SQLite file means the merge story for the registry
-is the same as for niche content: concurrent additions by different
-participants converge automatically as long as the binary SQLite file
-doesn't produce unresolvable conflicts. (Open question: whether to store
-the registry as SQLite binary, as SQL text files git can diff/merge, or
-to derive a local SQLite from a text-based canonical form.)
+```sql
+CREATE TABLE niche (id BLOB PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL)
+```
+
+**A niche's random ID, a UUIDv7, identifies it.**
+Its name is only a label.
+Files uses the ID on disk, in storage and in `checkouts.db`, so two people may each make a niche called `docs`, and the two stay separate.
+Where niches share a name, Files shows the end of each ID beside it.
+Commands accept a name or an ID, and ask for the ID if several niches have that name.
+
+Git merges two registries with a driver that works row by row, through `splice-merge`.
+Niches that different people added all stay, even if the two registries began separately.
+If both sides changed the same row, the merge stops and changes nothing.
+Nothing in Files edits a row yet.
+
+A teammate writes the registry that arrives here, so Files checks it before using or merging it:
+
+- The commit must hold `registry.db` and no other file.
+  SQLite would act on a journal lying beside it.
+- The file must have exactly the table above, and pass SQLite's own integrity check.
+- Files reads it in memory, and ignores any row whose ID or name it would not have written itself.
+
+If a registry fails the first two checks, Files says whose it is, and goes on listing the other teammates' niches.
 
 ### Checkout
 
@@ -53,6 +69,13 @@ the checkout must have no uncommitted tracked changes and no untracked files.
 The user must publish or discard all local changes first. Untracked files are
 treated the same as tracked changes — the rule is simply "the folder must be
 clean", with no tracked/untracked distinction exposed to the user.
+
+**Files never replaces a file that it hasn't saved.**
+The clean-checkout rule misses files that the person's own Git settings ignore, and Git overwrites those without a word.
+So just before a merge writes anything, Files works out which paths it would add.
+If something else is already at one of them, it raises `LocalFilesInTheWayError`, which names the files, and changes nothing.
+Attaching a checkout makes the same check against files that differ from the saved version.
+A file that appears in the moment between the check and Git's write is not protected.
 
 ### Niche residency
 
@@ -111,16 +134,15 @@ They are not local materialization coordinates once Files has a Hub session.
 
 ```
 team "Photos"
-  ├── niche-registry chain     ← which niches exist; each niche's metadata
-  ├── niche "holiday-2025" chain
-  ├── niche "receipts" chain
+  ├── niche-registry chain     ← which niches exist; their IDs and names
+  ├── chain of one niche, such as "holiday-2025"
+  ├── chain of another, such as "receipts"
   └── ...
 ```
 
 Each chain is an independent Cod Sync bundle sequence. Participants push
 their local git repo to their cloud remote; teammates pull from it and
-merge. The niche registry chain is merged the same way as niche content —
-git handles convergence.
+merge. Git merges the registry with its own [driver](#niche-registry).
 
 ---
 
@@ -142,11 +164,11 @@ macOS, `%APPDATA%\SmallSea\Files` on Windows).
             git/              ← niche registry bare git repo (shared)
             checkout/         ← local registry working tree
           niches/
-            {niche_name}/
+            {niche_id}/
               git/            ← niche bare git repo (shared)
 ```
 
-The absence of a `checkout/` directory under `niches/{niche_name}/` is
+The absence of a `checkout/` directory under `niches/{niche_id}/` is
 intentional.
 Niche user files live in the user-selected checkout directory recorded in
 `checkouts.db`.
@@ -159,34 +181,34 @@ CREATE TABLE schema_version (
 );
 CREATE TABLE checkout (
     id            BLOB PRIMARY KEY,   -- UUIDv7
-    team_id       TEXT NOT NULL,
-    niche_name    TEXT NOT NULL,
+    berth_id      TEXT NOT NULL,
+    niche_id      TEXT NOT NULL,
     checkout_path TEXT NOT NULL,
     created_at    TEXT NOT NULL,
-    UNIQUE (team_id, niche_name)      -- at most one checkout per niche
+    UNIQUE (berth_id, niche_id)       -- at most one checkout per niche
 );
 CREATE TABLE peer_sync (
-    team_id          TEXT NOT NULL,
+    berth_id         TEXT NOT NULL,
     repo_kind        TEXT NOT NULL,
-    niche_name       TEXT NOT NULL,
+    niche_id         TEXT NOT NULL,
     teammate_id        TEXT NOT NULL,
     last_fetched_sha TEXT,
     last_merged_sha  TEXT,
     updated_at       TEXT NOT NULL,
-    PRIMARY KEY (team_id, repo_kind, niche_name, teammate_id)
+    PRIMARY KEY (berth_id, repo_kind, niche_id, teammate_id)
 );
 CREATE TABLE peer_signal_watermark (
-    team_id    TEXT NOT NULL,
+    berth_id   TEXT NOT NULL,
     teammate_id  TEXT NOT NULL,
     count      INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (team_id, teammate_id)
+    PRIMARY KEY (berth_id, teammate_id)
 );
-CREATE TABLE last_upload (              -- niche_name is '' for the registry
+CREATE TABLE last_upload (              -- niche_id is '' for the registry
     berth_id       TEXT NOT NULL,
-    niche_name     TEXT NOT NULL,
+    niche_id       TEXT NOT NULL,
     head           TEXT NOT NULL,
-    PRIMARY KEY (berth_id, niche_name)
+    PRIMARY KEY (berth_id, niche_id)
 );
 ```
 
@@ -197,7 +219,7 @@ reconstructable). No migration SQL is written.
 Hub-backed cloud object keys are paths within the Hub-provided storage boundary
 for the current session.
 Files currently uses `registry/` for the registry chain and
-`niches/{niche_name}/` for each niche chain.
+`niches/{niche_id}/` for each niche chain.
 Those keys intentionally omit both friendly `team_name` and opaque Files
 `berth_id`; the Hub session supplies the storage boundary.
 
@@ -219,14 +241,14 @@ The Manager uploads all of Core again in that case, but Files doesn't upload fol
 
 | Operation | Description |
 |-----------|-------------|
-| `create_niche` | Add a niche to the local registry repo and commit. Propagates to teammates on next push. |
+| `create_niche` | Add a niche to the local registry repo and commit. Refuses a name that this registry already lists. Propagates to teammates on next push. |
 | `list_niches` | Read the niche registry. Shows all niches the team has created, whether or not they are checked out locally. |
 
 ### Checkout management (local only)
 
 | Operation | Description |
 |-----------|-------------|
-| `add_checkout` | Attach the single checkout of a niche to a local directory. Raises `DuplicateCheckoutError` if one already exists. |
+| `add_checkout` | Attach the single checkout of a niche to a local directory. Raises `DuplicateCheckoutError` if one already exists, and `LocalFilesInTheWayError` if it would replace a file there that differs. |
 | `remove_checkout` | Detach the checkout (does not delete files). |
 | `get_checkout` | Return the checkout path or `None`. |
 
@@ -246,11 +268,14 @@ The Manager uploads all of Core again in that case, but Files doesn't upload fol
 | `pull_niche` | Fetch from a cloud remote and merge into the local niche repo. Requires a clean checkout if one is attached; refreshes it after merge. |
 | `fetch_niche` | Fetch from a peer and park the ref locally without merging. No checkout required. If the peer's storage offers an older version than the one already parked, the newer one stays, and the CLI and web page warn the user, even if a later step then fails. If it offers a version that split from the parked one, the fetch fails with `SplitVersionError`: the parked version stays, the other is kept under `refs/peers/<teammate>/split/`, and the error names both. If that upload reuses the ID of a different version already kept there, Files keeps the earlier one and the error says so. |
 | `merge_niche` | Merge a previously parked peer ref. Requires a clean attached checkout. |
-| `fetch_self` | Fetch this participant's own registry, then one named niche, and park both heads for `merge_self_niche`; CLI: `fetch --from-self`. Without a niche name, it fetches only the registry, and the CLI lists the names in it without merging. A listed niche may not have been uploaded yet. The two fetches are not atomic: if the niche fails, the registry head stays parked and the error says so. If the store has no registry head (push publishes the niche first, so an interrupted push can leave one), the niche is still fetched and the CLI reports the missing registry; if neither has a head, the fetch fails and parks nothing. A malformed registry chain is an error, not an absence. Publications are unsigned, so a parked head shows what the store held, not which device wrote it. |
+| `fetch_self` | Fetch this participant's own registry, then one named niche, and park both heads for `merge_self_niche`; CLI: `fetch --from-self`. Without a niche name, it fetches only the registry, and the CLI lists the names and IDs in it without merging. A listed niche may not have been uploaded yet. The two fetches are not atomic: if the niche fails, the registry head stays parked and the error says so. If the store has no registry head (push publishes the niche first, so an interrupted push can leave one), the niche is still fetched if the caller gives its ID, since only a registry says what a name means, and the CLI reports the missing registry; if neither has a head, the fetch fails and parks nothing. A malformed registry chain is an error, not an absence. Publications are unsigned, so a parked head shows what the store held, not which device wrote it. |
 | `merge_self_niche` | Merge every outstanding head Cod Sync parked from this participant's own niche chain, published by another of their devices. Purely local, and requires a clean attached checkout. With `refuse_conflicts`, a merge that would conflict, or that has several unrelated heads to combine, raises `MergeWouldConflictError` and changes nothing, so automatic sync can combine changes that do not overlap and leave the rest to a person. |
 | `repair_niche` (target) | Append a forward restoration commit containing a selected earlier tree, then optionally replay chosen intervening work as new commits without resetting the shared branch. Files must describe what provenance, if any, supports the replay. |
 | `push_registry` | Publish the niche registry to a cloud store. Returns the `PublishResult`, on the same terms as `push_niche`. |
 | `pull_registry` | Pull the niche registry from a cloud remote and merge. |
+| `look_for_shared_folders` | Fetch each active teammate's registry and list the niches that have no checkout on this device, without merging. Niches of the same name are listed separately. The web page does this when it loads and when the user asks it to look again. One teammate's failure doesn't hide the others' folders. |
+| `open_shared_folder` | Fetch one of those niches, merge the teammate's registry, attach a new or empty folder and merge the niche into it. |
+| `merge_registry` | Merge a previously parked registry from a peer. Two registries that began separately can be merged, because people may each add a niche before seeing the other's. If they give different details for one ID, it raises `MergeWouldConflictError` and changes nothing. |
 | `merge_self_registry` | The registry counterpart of `merge_self_niche`. |
 | `self_conflict_status` | Report the parked self-store heads a self merge would integrate now, read from the refs rather than from a publication result. |
 
@@ -307,6 +332,13 @@ It saves changes to tracked files with those names and leaves Git's exclude file
 
 - **Joining a niche**: a new team teammate pulls the registry to discover which niches exist, then pulls each niche they want.
   No special "invitation" flow is needed at the files level.
+  The web page lists teammates' niches and opens one in a single step; the command line still needs the niche's name or ID and the teammate's ID.
+
+- **Renaming and forgetting a niche**: Files has no way to do either yet.
+  Two people may rename one niche differently, which would be the first real conflict between registries, and someone would have to choose.
+
+- **Files that Git ignores**: `publish` leaves out anything that the person's own Git settings ignore, and doesn't say so.
+  They may think that they shared a file when they didn't.
   Team admission and cryptographic readability come from Core, while each participant's local integration mode determines whose Files publications enter their clone.
 
 - **Conflict resolution**: `pull_niche` merges via git. Auto-merge works

@@ -6,7 +6,9 @@ See spec.md for the design. Key points:
   files_root + participant_hex identify it.
 - Niches are shared file trees backed by git repos, synced via Cod Sync.
 - The niche registry (which niches exist per team) is itself a git repo
-  synced via its own Cod Sync chain. It stores one JSON file per niche.
+  synced via its own Cod Sync chain. It holds one SQLite file (registry.py).
+- A niche's random ID identifies it everywhere: on disk, in storage and in
+  checkouts.db. Functions here take an ID, or a name if it means one niche.
 - Each niche has at most one local checkout per device, tracked in checkouts.db.
 - Bundle temp files always live inside the niche/registry git dir so they
   never appear in user-visible checkout directories.
@@ -16,11 +18,12 @@ import enum
 import json
 import os
 import pathlib
-import re
 import secrets
+import shlex
 import shutil
 import sqlite3
 import struct
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -33,6 +36,9 @@ from cod_sync.async_repo import Repo as _AsyncRepo
 from cod_sync.git import GitCmdFailed, gitCmd, gitCmdBinary, signing_git_env
 from cod_sync.repo import RefImmutableConflictError, Repo
 from cod_sync.work_context import WorkContext, commit_message_with_context
+
+from ssc_files import registry
+from ssc_files.registry import BadRegistryError
 
 
 _APP_NAME = "SmallSeaCollectiveFiles"
@@ -126,6 +132,34 @@ class DirtyCheckoutError(RuntimeError):
             "Checkout has uncommitted changes. Publish or discard them before merging.\n"
             + "".join(f"  {p}\n" for p in paths)
         )
+
+
+class LocalFilesInTheWayError(RuntimeError):
+    """Raised, before anything changes, when Git would write over files that it isn't tracking."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        super().__init__(
+            "The update would replace files that are already in this folder and that Files hasn't saved: "
+            f"{', '.join(paths)}. Nothing changed. Move or rename them, then try again."
+        )
+
+
+class UnknownNicheError(ValueError):
+    """No niche of this name is listed here or in any list fetched so far."""
+
+    def __init__(self, team_name, niche):
+        super().__init__(f"Niche '{niche}' does not exist in team '{team_name}'")
+
+
+class AmbiguousNicheError(ValueError):
+    """Several niches have this name, so the caller has to say which one by ID."""
+
+    def __init__(self, niche, ids):
+        self.ids = ids
+        super().__init__(
+            f"{len(ids)} different folders are called '{niche}'. "
+            f"Use the ID of the one you mean: {', '.join(ids)}")
 
 
 class NoCheckoutError(RuntimeError):
@@ -297,21 +331,6 @@ def uuid7():
     return b
 
 
-def _canonical_name(name):
-    """Normalise a niche name to NFC + casefold + slug characters only.
-
-    Raises ValueError if the result is empty or contains invalid characters.
-    Allowed: ASCII letters, digits, hyphens, underscores.
-    """
-    name = unicodedata.normalize("NFC", name).casefold()
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
-        raise ValueError(
-            f"Niche name {name!r} is invalid after canonicalization. "
-            "Use letters, digits, hyphens, and underscores only."
-        )
-    return name
-
-
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
@@ -404,8 +423,80 @@ def _registry_checkout_dir(files_root, context):
     return _team_dir(files_root, context) / "registry" / "checkout"
 
 
-def _niche_git_dir(files_root, context, niche_name):
-    return _team_dir(files_root, context) / "niches" / niche_name / "git"
+def _niche_git_dir(files_root, context, niche):
+    return _team_dir(files_root, context) / "niches" / resolve_niche(files_root, context, niche) / "git"
+
+
+# ---------------------------------------------------------------------------
+# Reading the registry
+# ---------------------------------------------------------------------------
+
+def _own_registry(files_root, context):
+    """The bytes of this device's registry file, empty if it lists nothing yet."""
+    path = _registry_checkout_dir(files_root, context) / registry.FILENAME
+    return path.read_bytes() if path.exists() else b""
+
+
+def _read_registry(git_dir, sha):
+    """The niches listed in one registry commit, such as a fetched one that isn't merged yet.
+
+    The commit must hold the registry file and nothing else. Its files get checked
+    out here, and SQLite would act on a journal lying beside the registry.
+    """
+    prefix = ["--git-dir", str(git_dir)]
+    tree = _nul_fields(gitCmdBinary(prefix + ["ls-tree", "-z", sha]))
+    if len(tree) != 1 or not tree[0].startswith("100644 blob ") or not tree[0].endswith(f"\t{registry.FILENAME}"):
+        raise BadRegistryError("The list of folders isn't one that this version of Files would have written.")
+    return registry.rows(gitCmdBinary(prefix + ["show", f"{sha}:{registry.FILENAME}"]).stdout)
+
+
+def niches_in_registry(files_root, context, sha):
+    return _read_registry(_registry_git_dir(files_root, context), sha)
+
+
+def resolve_niche(files_root, context, niche):
+    """The ID of a niche, given its ID or a name.
+
+    A name is looked up in this device's registry, then in the ones fetched but
+    not yet merged. Raises UnknownNicheError, or AmbiguousNicheError if the name
+    means several niches.
+    """
+    if registry.is_niche_id(niche):
+        return niche
+    try:
+        name = registry.canonical_name(niche)
+    except ValueError:
+        raise UnknownNicheError(context.team_name, niche) from None
+    ids = [row["id"] for row in registry.rows(_own_registry(files_root, context)) if row["name"] == name]
+    git_dir = _registry_git_dir(files_root, context)
+    if not ids and git_dir.exists():
+        fetched = gitCmd(["--git-dir", str(git_dir), "for-each-ref", "--format=%(objectname)"]).stdout.split()
+        found = set()
+        for sha in set(fetched):
+            try:
+                found |= {row["id"] for row in _read_registry(git_dir, sha) if row["name"] == name}
+            except BadRegistryError:
+                continue  # merging it says what is wrong
+        ids = sorted(found)
+    if not ids:
+        raise UnknownNicheError(context.team_name, niche)
+    if len(ids) > 1:
+        raise AmbiguousNicheError(name, ids)
+    return ids[0]
+
+
+def niche_label(files_root, context, niche):
+    """What to call a niche: its name, and part of its ID if another niche here has the same name."""
+    rows = registry.rows(_own_registry(files_root, context))
+    name = next((row["name"] for row in rows if row["id"] == niche), None)
+    if name is None:
+        return niche
+    return _label(name, niche, [row["name"] for row in rows].count(name) > 1)
+
+
+def _label(name, niche_id, shared_name):
+    # The start of a UUIDv7 is a time, so the end tells two niches apart better.
+    return f"{name} (…{niche_id[-6:]})" if shared_name else name
 
 
 
@@ -413,7 +504,7 @@ def _niche_git_dir(files_root, context, niche_name):
 # SQLite helpers
 # ---------------------------------------------------------------------------
 
-_CHECKOUTS_DB_VERSION = 4
+_CHECKOUTS_DB_VERSION = 5
 
 _CHECKOUTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -422,20 +513,20 @@ CREATE TABLE IF NOT EXISTS schema_version (
 CREATE TABLE IF NOT EXISTS checkout (
     id            BLOB PRIMARY KEY,
     berth_id      TEXT NOT NULL,
-    niche_name    TEXT NOT NULL,
+    niche_id    TEXT NOT NULL,
     checkout_path TEXT NOT NULL,
     created_at    TEXT NOT NULL,
-    UNIQUE (berth_id, niche_name)
+    UNIQUE (berth_id, niche_id)
 );
 CREATE TABLE IF NOT EXISTS peer_sync (
     berth_id         TEXT NOT NULL,
     repo_kind        TEXT NOT NULL,
-    niche_name       TEXT NOT NULL,
+    niche_id       TEXT NOT NULL,
     teammate_id        TEXT NOT NULL,
     last_fetched_sha TEXT,
     last_merged_sha  TEXT,
     updated_at       TEXT NOT NULL,
-    PRIMARY KEY (berth_id, repo_kind, niche_name, teammate_id)
+    PRIMARY KEY (berth_id, repo_kind, niche_id, teammate_id)
 );
 CREATE TABLE IF NOT EXISTS peer_signal_watermark (
     berth_id   TEXT NOT NULL,
@@ -444,12 +535,12 @@ CREATE TABLE IF NOT EXISTS peer_signal_watermark (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (berth_id, teammate_id)
 );
--- What this device last uploaded. niche_name is '' for the registry.
+-- What this device last uploaded. niche_id is '' for the registry.
 CREATE TABLE IF NOT EXISTS last_upload (
     berth_id       TEXT NOT NULL,
-    niche_name     TEXT NOT NULL,
+    niche_id     TEXT NOT NULL,
     head           TEXT NOT NULL,
-    PRIMARY KEY (berth_id, niche_name)
+    PRIMARY KEY (berth_id, niche_id)
 );
 """
 
@@ -484,10 +575,9 @@ def _connect_checkouts(files_root, participant_hex):
     return conn
 
 
-def _peer_sync_niche_key(repo_kind, niche_name=None):
-    if repo_kind == "registry":
-        return ""
-    return niche_name or ""
+def _niche_key(files_root, context, niche):
+    """How checkouts.db refers to a niche. The registry, niche None, is ''."""
+    return resolve_niche(files_root, context, niche) if niche else ""
 
 
 def _record_peer_fetch(
@@ -495,7 +585,7 @@ def _record_peer_fetch(
     participant_hex,
     context,
     repo_kind,
-    niche_name,
+    niche,
     teammate_id,
     fetched_sha,
 ):
@@ -504,10 +594,10 @@ def _record_peer_fetch(
     conn.execute(
         """
         INSERT INTO peer_sync (
-            berth_id, repo_kind, niche_name, teammate_id,
+            berth_id, repo_kind, niche_id, teammate_id,
             last_fetched_sha, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(berth_id, repo_kind, niche_name, teammate_id)
+        ON CONFLICT(berth_id, repo_kind, niche_id, teammate_id)
         DO UPDATE SET
             last_fetched_sha = excluded.last_fetched_sha,
             updated_at = excluded.updated_at
@@ -515,7 +605,7 @@ def _record_peer_fetch(
         (
             context.berth_id,
             repo_kind,
-            _peer_sync_niche_key(repo_kind, niche_name),
+            _niche_key(files_root, context, niche),
             teammate_id,
             fetched_sha,
             datetime.now(timezone.utc).isoformat(),
@@ -530,7 +620,7 @@ def _record_peer_merge(
     participant_hex,
     context,
     repo_kind,
-    niche_name,
+    niche,
     teammate_id,
     merged_sha,
 ):
@@ -539,10 +629,10 @@ def _record_peer_merge(
     conn.execute(
         """
         INSERT INTO peer_sync (
-            berth_id, repo_kind, niche_name, teammate_id,
+            berth_id, repo_kind, niche_id, teammate_id,
             last_fetched_sha, last_merged_sha, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(berth_id, repo_kind, niche_name, teammate_id)
+        ON CONFLICT(berth_id, repo_kind, niche_id, teammate_id)
         DO UPDATE SET
             last_fetched_sha = excluded.last_fetched_sha,
             last_merged_sha = excluded.last_merged_sha,
@@ -551,7 +641,7 @@ def _record_peer_merge(
         (
             context.berth_id,
             repo_kind,
-            _peer_sync_niche_key(repo_kind, niche_name),
+            _niche_key(files_root, context, niche),
             teammate_id,
             merged_sha,
             merged_sha,
@@ -562,16 +652,16 @@ def _record_peer_merge(
     conn.close()
 
 
-def _peer_sync_row(files_root, participant_hex, context, repo_kind, niche_name, teammate_id):
+def _peer_sync_row(files_root, participant_hex, context, repo_kind, niche, teammate_id):
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     row = conn.execute(
         """
-        SELECT berth_id, repo_kind, niche_name, teammate_id, last_fetched_sha, last_merged_sha
+        SELECT berth_id, repo_kind, niche_id, teammate_id, last_fetched_sha, last_merged_sha
         FROM peer_sync
-        WHERE berth_id = ? AND repo_kind = ? AND niche_name = ? AND teammate_id = ?
+        WHERE berth_id = ? AND repo_kind = ? AND niche_id = ? AND teammate_id = ?
         """,
-        (context.berth_id, repo_kind, _peer_sync_niche_key(repo_kind, niche_name), teammate_id),
+        (context.berth_id, repo_kind, _niche_key(files_root, context, niche), teammate_id),
     ).fetchone()
     conn.close()
     return row
@@ -620,27 +710,27 @@ def clear_peer_signal_watermark(files_root, participant_hex, context, teammate_i
     conn.close()
 
 
-def last_upload(files_root, participant_hex, context, niche_name):
+def last_upload(files_root, participant_hex, context, niche):
     """Return a row with the head of this device's last upload of a niche, or None.
 
-    Pass niche_name None for the registry.
+    Pass niche None for the registry.
     """
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     row = conn.execute(
-        "SELECT head FROM last_upload WHERE berth_id = ? AND niche_name = ?",
-        (context.berth_id, niche_name or ""),
+        "SELECT head FROM last_upload WHERE berth_id = ? AND niche_id = ?",
+        (context.berth_id, _niche_key(files_root, context, niche)),
     ).fetchone()
     conn.close()
     return row
 
 
-def record_upload(files_root, participant_hex, context, niche_name, head):
+def record_upload(files_root, participant_hex, context, niche, head):
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     conn.execute(
-        "INSERT OR REPLACE INTO last_upload (berth_id, niche_name, head) VALUES (?, ?, ?)",
-        (context.berth_id, niche_name or "", head),
+        "INSERT OR REPLACE INTO last_upload (berth_id, niche_id, head) VALUES (?, ?, ?)",
+        (context.berth_id, _niche_key(files_root, context, niche), head),
     )
     conn.commit()
     conn.close()
@@ -729,23 +819,111 @@ def _conflict_paths(git_dir, work_tree):
     return _nul_fields(result)
 
 
-def _require_no_merge_conflict(git_dir, work_tree, sha, scope):
-    """Raise MergeWouldConflictError if merging sha into HEAD would conflict.
+def _unrelated(scope):
+    """Let Git merge two registries that began separately, but never two folders.
+
+    People may each add their first folder before seeing the other's registry.
+    Its merge driver combines the two lists by folder ID.
+    """
+    return ["--allow-unrelated-histories"] if scope == "registry" else []
+
+
+def _driver():
+    """Git options that let it run the registry's merge driver.
+
+    Given on each command, because a path stored in the repository would go stale
+    if Python moved. Git runs the driver inside the registry's checkout, so -I
+    keeps Python from importing anything there.
+    """
+    program = shlex.join([sys.executable, "-I", registry.__file__])
+    return ["-c", f"merge.ssc-files-registry.driver={program} %O %A %B %L"]
+
+
+def _merged_tree(git_dir, work_tree, sha, scope):
+    """The tree that merging sha into HEAD would give, and the paths that would conflict.
 
     Git computes the merge without touching HEAD, the index or the work tree.
     It runs inside the work tree so that it reads the .gitattributes there, as
     the merge itself will.
     """
     command = [
-        "-C", str(work_tree), "--git-dir", str(pathlib.Path(git_dir).resolve()), "--work-tree", ".",
-        "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", sha,
+        *_driver(), "-C", str(work_tree), "--git-dir", str(pathlib.Path(git_dir).resolve()), "--work-tree", ".",
+        "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+        *_unrelated(scope), "HEAD", sha,
     ]
     result = gitCmdBinary(command, raise_on_error=False)
-    if result.returncode == 1:
-        # The first field is the tree Git wrote; the conflicted paths follow.
-        raise MergeWouldConflictError(scope, [path for path in _nul_fields(result)[1:] if path])
-    if result.returncode != 0:
+    if result.returncode not in (0, 1):
         raise GitCmdFailed(command, result.returncode, result.stdout, result.stderr)
+    tree, *conflicts = _nul_fields(result)
+    return tree, [path for path in conflicts if path]
+
+
+def _require_no_merge_conflict(git_dir, work_tree, sha, scope):
+    """Raise MergeWouldConflictError if merging sha into HEAD would conflict."""
+    _tree, conflicts = _merged_tree(git_dir, work_tree, sha, scope)
+    if conflicts:
+        raise MergeWouldConflictError(scope, conflicts)
+
+
+def _tree_paths(git_dir, tree):
+    return _nul_fields(gitCmdBinary(["--git-dir", str(git_dir), "ls-tree", "-r", "-z", "--name-only", tree]))
+
+
+def _files_in_the_way(work_tree, writes, tracked):
+    """What is on disk where Git would write one of these paths, but isn't in tracked.
+
+    Git refuses to replace most such files itself, but not ones that the person's
+    settings tell it to ignore, and it never mentions those.
+    """
+    # Many disks treat Notes.txt and notes.txt as one file, so changing only the
+    # case of a tracked file's name puts nothing new in the way.
+    def key(path):
+        return unicodedata.normalize("NFC", path).casefold()
+
+    known = {key(path) for path in tracked}
+    in_the_way = []
+    for path in writes:
+        parts = pathlib.PurePosixPath(path).parts
+        above = next((folder for folder in ("/".join(parts[:n]) for n in range(1, len(parts)))
+                      if os.path.lexists(work_tree / folder)
+                      and (os.path.islink(work_tree / folder) or not os.path.isdir(work_tree / folder))), None)
+        place = above or path
+        full = work_tree / place
+        if full.is_dir() and not full.is_symlink():
+            found = [file.relative_to(work_tree).as_posix() for file in full.rglob("*")
+                     if file.is_symlink() or not file.is_dir()]
+        else:
+            found = [place] if os.path.lexists(full) else []
+        in_the_way += [file for file in found if key(file) not in known]
+    return sorted(set(in_the_way))
+
+
+def _require_nothing_in_the_way(git_dir, work_tree, sha, scope):
+    """Raise LocalFilesInTheWayError if merging sha would replace a file that HEAD doesn't have."""
+    if _has_commits(git_dir):
+        tree, _conflicts = _merged_tree(git_dir, work_tree, sha, scope)
+        tracked = _tree_paths(git_dir, "HEAD")
+    else:
+        tree, tracked = sha, []
+    had = set(tracked)
+    writes = [path for path in _tree_paths(git_dir, tree) if path not in had]
+    in_the_way = _files_in_the_way(pathlib.Path(work_tree), writes, tracked)
+    if in_the_way:
+        raise LocalFilesInTheWayError(in_the_way)
+
+
+def _require_nothing_replaced(git_dir, dest):
+    """Raise LocalFilesInTheWayError if filling dest from HEAD would change something already there."""
+    if not dest.exists() or not _has_commits(git_dir):
+        return
+    prefix = ["--git-dir", str(git_dir), "--work-tree", str(dest)]
+    gitCmd(prefix + ["read-tree", "HEAD"])
+    # Paths that differ from HEAD, including those that aren't there at all.
+    differing = _nul_fields(gitCmdBinary(prefix + ["diff", "--name-only", "-z"]))
+    same = set(_tree_paths(git_dir, "HEAD")) - set(differing)
+    in_the_way = _files_in_the_way(dest, differing, same)
+    if in_the_way:
+        raise LocalFilesInTheWayError(in_the_way)
 
 
 def _require_at_most_one_head(heads, scope):
@@ -804,7 +982,7 @@ async def _merge_parked_self_refs(git_dir, checkout, signer, scope, recheck=None
         if _has_commits(git_dir) and _is_ancestor(git_dir, sha, "HEAD"):
             continue
         await _cod_merge_ref(git_dir, checkout, ref, signer, recheck,
-                             refuse_scope=scope if refuse_conflicts else None)
+                             scope=scope, refuse_conflicts=refuse_conflicts)
         merged.append(sha)
     return merged
 
@@ -846,6 +1024,9 @@ def _ensure_registry(files_root, participant_hex, context):
     if not git_dir.exists():
         git_dir.mkdir(parents=True)
         _init_git_dir(git_dir)
+        # Here, and not in a tracked .gitattributes, so that no teammate can change it.
+        (git_dir / "info").mkdir(exist_ok=True)
+        (git_dir / "info" / "attributes").write_text(f"{registry.FILENAME} merge=ssc-files-registry\n")
     if not checkout.exists():
         _make_work_tree(git_dir, checkout)
 
@@ -859,7 +1040,7 @@ async def _cod_push(git_dir, remote, signer):
     return await _AsyncCodSync(_AsyncRepo(git_dir), remote, verifier=signer).publish()
 
 
-async def _cod_pull(git_dir, checkout, remote, signer, recheck=None):
+async def _cod_pull(git_dir, checkout, remote, signer, recheck=None, *, scope="niche"):
     """Fetch from remote and merge the observed head into the user checkout.
 
     The fetch itself needs no work tree and moves no ref; the merge names the
@@ -869,7 +1050,7 @@ async def _cod_pull(git_dir, checkout, remote, signer, recheck=None):
     # _cod_merge_ref decides between merging and adopting the fetched head
     # after authorization, so a commit made during that wait is merged, not
     # discarded.
-    await _cod_merge_ref(git_dir, checkout, result.observed_head, signer, recheck)
+    await _cod_merge_ref(git_dir, checkout, result.observed_head, signer, recheck, scope=scope)
     return result
 
 
@@ -919,7 +1100,7 @@ async def _cod_fetch(git_dir, remote, pin_to_ref, signer):
     return PeerFetch(result.pinned_head, result.pin_disposition == "stale")
 
 
-async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None, *, refuse_scope=None):
+async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None, *, scope="niche", refuse_conflicts=False):
     """Merge a parked peer ref into the user checkout.
 
     Uses explicit --git-dir/--work-tree flags throughout.
@@ -929,17 +1110,21 @@ async def _cod_merge_ref(git_dir, checkout, ref_name, signer, recheck=None, *, r
     checkout to write into or raises; it runs after authorization, with no
     await between it and Git.
 
-    With refuse_scope set, a merge that would conflict raises
-    MergeWouldConflictError and changes nothing.
+    With refuse_conflicts, a merge that would conflict raises
+    MergeWouldConflictError and changes nothing. A registry that this app would
+    not have written raises BadRegistryError.
     """
     checked_sha = await _authorize_history(git_dir, ref_name, signer)
     if recheck is not None:
         checkout = recheck()
-    git_prefix = ["--git-dir", str(git_dir), "--work-tree", str(checkout)]
+    if scope == "registry":
+        _read_registry(git_dir, checked_sha)
+    _require_nothing_in_the_way(git_dir, checkout, checked_sha, scope)
+    git_prefix = [*_driver(), "--git-dir", str(git_dir), "--work-tree", str(checkout)]
     if _has_commits(git_dir):
-        if refuse_scope is not None:
-            _require_no_merge_conflict(git_dir, checkout, checked_sha, refuse_scope)
-        command = git_prefix + ["merge", "-m", signer.message(
+        if refuse_conflicts:
+            _require_no_merge_conflict(git_dir, checkout, checked_sha, scope)
+        command = git_prefix + ["merge", *_unrelated(scope), "-m", signer.message(
             f"Merge {checked_sha}", MERGE_PURPOSE), checked_sha]
         result = gitCmd(command, raise_on_error=False, env=signer.env)
         if result.returncode != 0:
@@ -990,49 +1175,36 @@ def init_files(files_root, participant_hex):
 
 
 def create_niche(files_root, participant_hex, context, niche_name, *, signer):
-    """Create a niche and record it in the team's shared registry.
+    """Create a niche and record it in the team's shared registry. Returns its ID.
 
     Creates the niche git repo locally. The registry entry propagates to
     teammates on the next push_registry call.
 
-    niche_name is canonicalized (NFC + casefold + slug) before use.
+    niche_name is canonicalized (NFC + casefold + slug) before use. Raises
+    ValueError if this registry already lists a niche of that name. Teammates may
+    still each have made one, because neither could see the other's.
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    niche_name = _canonical_name(niche_name)
+    name = registry.canonical_name(niche_name)
     _ensure_registry(files_root, participant_hex, context)
+    ours = _own_registry(files_root, context)
+    if any(row["name"] == name for row in registry.rows(ours)):
+        raise ValueError(f"There is already a folder called '{name}' in team '{context.team_name}'.")
 
-    # Create niche git repo
-    git_dir = _niche_git_dir(files_root, context, niche_name)
-    if not git_dir.exists():
-        git_dir.mkdir(parents=True)
-        _init_git_dir(git_dir)
+    niche_id = uuid7()
+    git_dir = _niche_git_dir(files_root, context, niche_id.hex())
+    git_dir.mkdir(parents=True)
+    _init_git_dir(git_dir)
 
-    # Write niche record to registry checkout and commit
-    registry_git = _registry_git_dir(files_root, context)
-    registry_co = _registry_checkout_dir(files_root, context)
-    git_prefix = ["--git-dir", str(registry_git), "--work-tree", str(registry_co)]
+    checkout = _registry_checkout_dir(files_root, context)
+    (checkout / registry.FILENAME).write_bytes(
+        registry.with_niche(ours, niche_id, name, datetime.now(timezone.utc).isoformat()))
+    git_prefix = ["--git-dir", str(_registry_git_dir(files_root, context)), "--work-tree", str(checkout)]
+    gitCmd(git_prefix + ["add", registry.FILENAME])
+    gitCmd(git_prefix + ["commit", "-m", signer.message(f"add niche {name}", REGISTRY_PURPOSE)], env=signer.env)
 
-    niche_id = uuid7().hex()
-    record = {
-        "id": niche_id,
-        "name": niche_name,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-    # On the very first niche, also commit .gitattributes so that concurrent
-    # additions of the same-named niche produce explicit conflicts while
-    # additions of different niches (different filenames) auto-merge cleanly.
-    if not _has_commits(registry_git):
-        (registry_co / ".gitattributes").write_text("*.json merge=binary\n")
-        gitCmd(git_prefix + ["add", ".gitattributes"])
-
-    (registry_co / f"{niche_name}.json").write_text(json.dumps(record, indent=2))
-    gitCmd(git_prefix + ["add", f"{niche_name}.json"])
-    gitCmd(git_prefix + ["commit", "-m", signer.message(
-        f"add niche {niche_name}", REGISTRY_PURPOSE)], env=signer.env)
-
-    return niche_id
+    return niche_id.hex()
 
 
 def list_niches(files_root, participant_hex, context):
@@ -1041,61 +1213,73 @@ def list_niches(files_root, participant_hex, context):
     Reads from the local registry checkout, which reflects whatever has
     been pulled from the shared registry chain.
 
-    Each returned dict includes a ``"residency"`` key with the string value
-    of the niche's NicheResidency on this device, computed on read.
+    Each returned dict has id, name and created_at, a "label" that tells niches
+    of the same name apart, and a "residency" with the string value of the
+    niche's NicheResidency on this device, computed on read.
     """
     context = _validate_context(participant_hex, context)
     _ensure_registry(files_root, participant_hex, context)
-    registry_co = _registry_checkout_dir(files_root, context)
-    niches = []
-    for f in sorted(registry_co.glob("*.json")):
-        data = json.loads(f.read_text())
-        if data:
-            data["residency"] = niche_residency(
-                files_root, participant_hex, context, data["name"]
-            ).value
-            niches.append(data)
-    return niches
+    rows = registry.rows(_own_registry(files_root, context))
+    names = [row["name"] for row in rows]
+    return [{**row,
+             "label": _label(row["name"], row["id"], names.count(row["name"]) > 1),
+             "residency": niche_residency(files_root, participant_hex, context, row["id"]).value}
+            for row in rows]
 
 
-def niche_names_in_registry(files_root, context, registry_sha):
-    """Names listed in one registry commit, such as a fetched one that isn't merged yet."""
-    prefix = ["--git-dir", str(_registry_git_dir(files_root, context))]
-    paths = _nul_fields(gitCmdBinary(prefix + ["ls-tree", "-z", "--name-only", registry_sha]))
-    records = (json.loads(gitCmdBinary(prefix + ["show", f"{registry_sha}:{path}"]).stdout)
-               for path in paths if path.endswith(".json"))
-    return sorted(record["name"] for record in records if record)
+def niches_shared_by(files_root, participant_hex, context, teammate_ids):
+    """Niches in teammates' fetched registries that have no checkout on this device.
+
+    Returns ({niche ID: its registry entry plus "teammates", the IDs of those who
+    list it}, {teammate ID: why their registry can't be used}), from local refs only.
+    """
+    context = _validate_context(participant_hex, context)
+    shared, unusable = {}, {}
+    for teammate_id in teammate_ids:
+        sha = _resolve_ref(_registry_git_dir(files_root, context), _peer_ref_name(teammate_id))
+        try:
+            rows = niches_in_registry(files_root, context, sha) if sha else []
+        except BadRegistryError as exc:
+            unusable[teammate_id] = exc
+            continue
+        for row in rows:
+            if get_checkout(files_root, participant_hex, context, row["id"]) is None:
+                shared.setdefault(row["id"], {**row, "teammates": []})["teammates"].append(teammate_id)
+    return dict(sorted(shared.items(), key=lambda item: (item[1]["name"], item[0]))), unusable
 
 
-def add_checkout(files_root, participant_hex, context, niche_name, dest_path):
+def add_checkout(files_root, participant_hex, context, niche, dest_path):
     """Register a local directory as the checkout of a niche.
 
     Each niche may have at most one checkout on a device. Raises
     DuplicateCheckoutError if one is already registered. Remove the existing
     checkout before attaching a new location.
 
-    If the niche already has commits, dest_path is populated immediately.
+    If the niche already has commits, dest_path is populated immediately. Raises
+    LocalFilesInTheWayError, and changes nothing, if that would replace a file
+    there whose contents differ.
     """
     context = _validate_context(participant_hex, context)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     if not git_dir.exists():
-        raise ValueError(f"Niche '{niche_name}' does not exist in team '{context.team_name}'")
+        raise UnknownNicheError(context.team_name, niche)
 
-    existing = get_checkout(files_root, participant_hex, context, niche_name)
+    existing = get_checkout(files_root, participant_hex, context, niche)
     if existing is not None:
-        raise DuplicateCheckoutError(context.team_name, niche_name, existing)
+        raise DuplicateCheckoutError(context.team_name, niche_label(files_root, context, niche), existing)
 
     dest_path = pathlib.Path(dest_path).absolute()
+    _require_nothing_replaced(git_dir, dest_path)
     _make_work_tree(git_dir, dest_path)
 
     conn = _connect_checkouts(files_root, participant_hex)
     conn.execute(
-        "INSERT INTO checkout (id, berth_id, niche_name, checkout_path, created_at) "
+        "INSERT INTO checkout (id, berth_id, niche_id, checkout_path, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
         (
             uuid7(),
             context.berth_id,
-            niche_name,
+            _niche_key(files_root, context, niche),
             str(pathlib.Path(dest_path)),
             datetime.now(timezone.utc).isoformat(),
         ),
@@ -1104,37 +1288,37 @@ def add_checkout(files_root, participant_hex, context, niche_name, dest_path):
     conn.close()
 
 
-def remove_checkout(files_root, participant_hex, context, niche_name, checkout_path):
+def remove_checkout(files_root, participant_hex, context, niche, checkout_path):
     """Unregister a checkout. Does not delete files in the directory."""
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     conn.execute(
-        "DELETE FROM checkout WHERE berth_id = ? AND niche_name = ? AND checkout_path IN (?, ?)",
-        (context.berth_id, niche_name, str(pathlib.Path(checkout_path)), str(pathlib.Path(checkout_path).absolute())),
+        "DELETE FROM checkout WHERE berth_id = ? AND niche_id = ? AND checkout_path IN (?, ?)",
+        (context.berth_id, _niche_key(files_root, context, niche), str(pathlib.Path(checkout_path)), str(pathlib.Path(checkout_path).absolute())),
     )
     conn.commit()
     conn.close()
 
 
-def get_checkout(files_root, participant_hex, context, niche_name):
+def get_checkout(files_root, participant_hex, context, niche):
     """Return the single registered checkout path for a niche, or None."""
     context = _validate_context(participant_hex, context)
     conn = _connect_checkouts(files_root, participant_hex)
     row = conn.execute(
-        "SELECT checkout_path FROM checkout WHERE berth_id = ? AND niche_name = ?",
-        (context.berth_id, niche_name),
+        "SELECT checkout_path FROM checkout WHERE berth_id = ? AND niche_id = ?",
+        (context.berth_id, _niche_key(files_root, context, niche)),
     ).fetchone()
     conn.close()
     return row["checkout_path"] if row else None
 
 
-def list_checkouts(files_root, participant_hex, context, niche_name):
+def list_checkouts(files_root, participant_hex, context, niche):
     """Return list of checkout paths for a niche (at most one element)."""
-    checkout = get_checkout(files_root, participant_hex, context, niche_name)
+    checkout = get_checkout(files_root, participant_hex, context, niche)
     return [checkout] if checkout is not None else []
 
 
-def niche_residency(files_root, participant_hex, context, niche_name):
+def niche_residency(files_root, participant_hex, context, niche):
     """Return the NicheResidency for a niche on this device.
 
     REMOTE_ONLY  — no local git dir exists (niche known only from registry).
@@ -1142,21 +1326,21 @@ def niche_residency(files_root, participant_hex, context, niche_name):
     CHECKED_OUT  — local git dir exists and a checkout is registered.
     """
     context = _validate_context(participant_hex, context)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     if not git_dir.exists():
         return NicheResidency.REMOTE_ONLY
-    checkout = get_checkout(files_root, participant_hex, context, niche_name)
+    checkout = get_checkout(files_root, participant_hex, context, niche)
     if checkout is None:
         return NicheResidency.CACHED
     return NicheResidency.CHECKED_OUT
 
 
-def publish(files_root, participant_hex, context, niche_name, checkout_path,
+def publish(files_root, participant_hex, context, niche, checkout_path,
             files=None, message=None, *, signer, new_files=None):
     """Stage changes in a checkout and commit. Returns commit hash."""
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     checkout = pathlib.Path(checkout_path).resolve()
     git_prefix = ["--git-dir", str(git_dir), "--work-tree", str(checkout)]
 
@@ -1179,13 +1363,13 @@ def publish(files_root, participant_hex, context, niche_name, checkout_path,
     return result.stdout.strip()
 
 
-def status(files_root, participant_hex, context, niche_name, checkout_path, *, all_untracked=False):
+def status(files_root, participant_hex, context, niche, checkout_path, *, all_untracked=False):
     """Get git status for a checkout. Returns list of {status, path} dicts.
 
     A renamed file is listed under its new name only.
     """
     context = _validate_context(participant_hex, context)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     checkout = pathlib.Path(checkout_path)
     result = gitCmdBinary(
         ["--git-dir", str(git_dir), "--work-tree", str(checkout),
@@ -1202,10 +1386,10 @@ def status(files_root, participant_hex, context, niche_name, checkout_path, *, a
     return entries
 
 
-def log(files_root, participant_hex, context, niche_name, limit=20):
+def log(files_root, participant_hex, context, niche, limit=20):
     """Get commit log for a niche. Returns list of {hash, message} dicts."""
     context = _validate_context(participant_hex, context)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     result = gitCmd(
         ["--git-dir", str(git_dir), "log", "--oneline", "-n", str(limit)],
         raise_on_error=False,
@@ -1234,7 +1418,7 @@ async def pull_registry(files_root, participant_hex, context, remote, *, signer)
     _ensure_registry(files_root, participant_hex, context)
     git_dir = _registry_git_dir(files_root, context)
     checkout = _registry_checkout_dir(files_root, context)
-    await _cod_pull(git_dir, checkout, remote, signer)
+    await _cod_pull(git_dir, checkout, remote, signer, scope="registry")
 
 
 async def fetch_registry(files_root, participant_hex, context, teammate_id, remote, *, signer):
@@ -1260,7 +1444,13 @@ async def fetch_self_registry(files_root, participant_hex, context, remote, *, s
 
 
 async def merge_registry(files_root, participant_hex, context, teammate_id, *, signer):
-    """Merge a previously parked registry ref from a peer."""
+    """Merge a previously parked registry ref from a peer.
+
+    Two people may each list a folder of the same name; both stay. Raises
+    MergeWouldConflictError and changes nothing if the registries give different
+    details for one folder ID. The registry's checkout is hidden, so nobody
+    could finish a merge left open there.
+    """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
     _ensure_registry(files_root, participant_hex, context)
@@ -1275,7 +1465,7 @@ async def merge_registry(files_root, participant_hex, context, teammate_id, *, s
             files_root, participant_hex, context, "registry", None, teammate_id, parked_sha
         )
         return parked_sha
-    await _cod_merge_ref(git_dir, checkout, ref_name, signer)
+    await _cod_merge_ref(git_dir, checkout, ref_name, signer, scope="registry", refuse_conflicts=True)
     _record_peer_merge(
         files_root, participant_hex, context, "registry", None, teammate_id, parked_sha
     )
@@ -1298,15 +1488,15 @@ async def merge_self_registry(files_root, participant_hex, context, *, signer, r
         git_dir, checkout, signer, "registry", refuse_conflicts=refuse_conflicts)
 
 
-async def push_niche(files_root, participant_hex, context, niche_name, remote, *, signer):
+async def push_niche(files_root, participant_hex, context, niche, remote, *, signer):
     """Push a niche to cloud storage via Cod Sync."""
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     return await _cod_push(git_dir, remote, signer)
 
 
-def _require_clean_checkout(files_root, participant_hex, context, niche_name):
+def _require_clean_checkout(files_root, participant_hex, context, niche):
     """Verify a checkout is attached, exists on disk, and is clean.
 
     Returns the checkout path. Raises NoCheckoutError, StaleCheckoutError, or
@@ -1314,25 +1504,25 @@ def _require_clean_checkout(files_root, participant_hex, context, niche_name):
     writes into the user checkout.
     """
     context = _validate_context(participant_hex, context)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
-    checkout = get_checkout(files_root, participant_hex, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
+    checkout = get_checkout(files_root, participant_hex, context, niche)
     if checkout is None:
-        residency = niche_residency(files_root, participant_hex, context, niche_name)
-        raise NoCheckoutError(context.team_name, niche_name, residency)
+        residency = niche_residency(files_root, participant_hex, context, niche)
+        raise NoCheckoutError(context.team_name, niche_label(files_root, context, niche), residency)
     if not pathlib.Path(checkout).exists():
-        raise StaleCheckoutError(context.team_name, niche_name, checkout)
+        raise StaleCheckoutError(context.team_name, niche_label(files_root, context, niche), checkout)
     if not _is_checkout_clean(checkout, git_dir):
-        dirty = [e["path"] for e in status(files_root, participant_hex, context, niche_name, checkout)]
+        dirty = [e["path"] for e in status(files_root, participant_hex, context, niche, checkout)]
         raise DirtyCheckoutError(dirty)
     return checkout
 
 
-def _rechecker(files_root, participant_hex, context, niche_name):
+def _rechecker(files_root, participant_hex, context, niche):
     """Recheck the niche's registered checkout just before a merge writes to it."""
-    return lambda: _require_clean_checkout(files_root, participant_hex, context, niche_name)
+    return lambda: _require_clean_checkout(files_root, participant_hex, context, niche)
 
 
-async def pull_niche(files_root, participant_hex, context, niche_name, remote, *, signer):
+async def pull_niche(files_root, participant_hex, context, niche, remote, *, signer):
     """Pull a niche from cloud storage and merge into the user checkout.
 
     Requires a checkout to be attached and clean. This keeps pull semantics
@@ -1344,20 +1534,20 @@ async def pull_niche(files_root, participant_hex, context, niche_name, remote, *
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     if not git_dir.exists():
         git_dir.mkdir(parents=True)
         _init_git_dir(git_dir)
 
-    checkout = _require_clean_checkout(files_root, participant_hex, context, niche_name)
+    checkout = _require_clean_checkout(files_root, participant_hex, context, niche)
 
     await _cod_pull(
         git_dir, checkout, remote, signer,
-        _rechecker(files_root, participant_hex, context, niche_name),
+        _rechecker(files_root, participant_hex, context, niche),
     )
 
 
-async def fetch_niche(files_root, participant_hex, context, niche_name, teammate_id, remote, *, signer):
+async def fetch_niche(files_root, participant_hex, context, niche, teammate_id, remote, *, signer):
     """Fetch a niche from a peer and pin it to a durable local ref.
 
     Fetch does not modify the user's checkout, so no clean-checkout guard
@@ -1366,7 +1556,7 @@ async def fetch_niche(files_root, participant_hex, context, niche_name, teammate
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     if not git_dir.exists():
         git_dir.mkdir(parents=True)
         _init_git_dir(git_dir)
@@ -1374,26 +1564,26 @@ async def fetch_niche(files_root, participant_hex, context, niche_name, teammate
     ref_name = _peer_ref_name(teammate_id)
     fetched = await _cod_fetch(git_dir, remote, ref_name, signer)
     _record_peer_fetch(
-        files_root, participant_hex, context, "niche", niche_name, teammate_id, fetched.sha
+        files_root, participant_hex, context, "niche", niche, teammate_id, fetched.sha
     )
     return fetched
 
 
-async def fetch_self_niche(files_root, participant_hex, context, niche_name, remote, *, signer):
+async def fetch_self_niche(files_root, participant_hex, context, niche, remote, *, signer):
     """Fetch the participant's own niche chain and park its head for merge_self.
 
     Like fetch_niche, this leaves the checkout alone and works without one.
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     if not git_dir.exists():
         git_dir.mkdir(parents=True)
         _init_git_dir(git_dir)
     return await _cod_fetch_self(git_dir, remote, signer)
 
 
-async def merge_niche(files_root, participant_hex, context, niche_name, teammate_id, *, signer):
+async def merge_niche(files_root, participant_hex, context, niche, teammate_id, *, signer):
     """Merge a previously parked niche ref from a peer.
 
     Requires a checkout to be attached (raises NoCheckoutError if none).
@@ -1403,8 +1593,8 @@ async def merge_niche(files_root, participant_hex, context, niche_name, teammate
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
-    checkout = _require_clean_checkout(files_root, participant_hex, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
+    checkout = _require_clean_checkout(files_root, participant_hex, context, niche)
 
     ref_name = _peer_ref_name(teammate_id)
     parked_sha = _resolve_ref(git_dir, ref_name)
@@ -1412,20 +1602,20 @@ async def merge_niche(files_root, participant_hex, context, niche_name, teammate
         return None
     if _has_commits(git_dir) and _is_ancestor(git_dir, parked_sha, "HEAD"):
         _record_peer_merge(
-            files_root, participant_hex, context, "niche", niche_name, teammate_id, parked_sha
+            files_root, participant_hex, context, "niche", niche, teammate_id, parked_sha
         )
         return parked_sha
     await _cod_merge_ref(
         git_dir, checkout, ref_name, signer,
-        _rechecker(files_root, participant_hex, context, niche_name),
+        _rechecker(files_root, participant_hex, context, niche),
     )
     _record_peer_merge(
-        files_root, participant_hex, context, "niche", niche_name, teammate_id, parked_sha
+        files_root, participant_hex, context, "niche", niche, teammate_id, parked_sha
     )
     return parked_sha
 
 
-def self_conflict_status(files_root, participant_hex, context, niche_name):
+def self_conflict_status(files_root, participant_hex, context, niche):
     """Return the outstanding parked self-store heads for one niche and its registry.
 
     Reads exactly what merge_self_* would integrate, so a surface can offer the
@@ -1438,7 +1628,7 @@ def self_conflict_status(files_root, participant_hex, context, niche_name):
     registry_shas = [
         sha for _ref, sha in CS.outstanding_parked_heads(Repo(registry_git_dir))
     ]
-    niche_git_dir = _niche_git_dir(files_root, context, niche_name)
+    niche_git_dir = _niche_git_dir(files_root, context, niche)
     niche_shas = (
         [sha for _ref, sha in CS.outstanding_parked_heads(Repo(niche_git_dir))]
         if niche_git_dir.exists()
@@ -1447,7 +1637,7 @@ def self_conflict_status(files_root, participant_hex, context, niche_name):
     return {"registry_shas": registry_shas, "niche_shas": niche_shas}
 
 
-async def merge_self_niche(files_root, participant_hex, context, niche_name, *, signer, refuse_conflicts=False, recheck=None):
+async def merge_self_niche(files_root, participant_hex, context, niche, *, signer, refuse_conflicts=False, recheck=None):
     """Integrate parked self-store niche heads into the user checkout.
 
     Same checkout contract as merge_niche: a CACHED niche with no checkout, a
@@ -1456,15 +1646,15 @@ async def merge_self_niche(files_root, participant_hex, context, niche_name, *, 
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
-    recheck = recheck or _rechecker(files_root, participant_hex, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
+    recheck = recheck or _rechecker(files_root, participant_hex, context, niche)
     return await _merge_parked_self_refs(
         git_dir, recheck(), signer, "niche", recheck,
         refuse_conflicts,
     )
 
 
-def require_self_merge_without_conflicts(files_root, participant_hex, context, niche_name, checkout):
+def require_self_merge_without_conflicts(files_root, participant_hex, context, niche, checkout):
     """Raise MergeWouldConflictError if merging parked self-store heads might conflict.
 
     Checks the registry and the niche against local history as it stands now,
@@ -1474,7 +1664,7 @@ def require_self_merge_without_conflicts(files_root, participant_hex, context, n
     _ensure_registry(files_root, participant_hex, context)
     for scope, git_dir, work_tree in (
         ("registry", _registry_git_dir(files_root, context), _registry_checkout_dir(files_root, context)),
-        ("niche", _niche_git_dir(files_root, context, niche_name), checkout),
+        ("niche", _niche_git_dir(files_root, context, niche), checkout),
     ):
         heads = CS.outstanding_parked_heads(Repo(git_dir))
         _require_at_most_one_head(heads, scope)
@@ -1491,7 +1681,7 @@ def registry_conflict_paths(files_root, participant_hex, context):
     return _conflict_paths(git_dir, checkout)
 
 
-def niche_conflict_paths(files_root, participant_hex, context, niche_name):
+def niche_conflict_paths(files_root, participant_hex, context, niche):
     """Return unresolved conflict paths for a niche's user checkout.
 
     Decision tree:
@@ -1507,24 +1697,24 @@ def niche_conflict_paths(files_root, participant_hex, context, niche_name):
     Audit every caller to confirm they handle or never reach these states.
     """
     context = _validate_context(participant_hex, context)
-    git_dir = _niche_git_dir(files_root, context, niche_name)
+    git_dir = _niche_git_dir(files_root, context, niche)
     if not git_dir.exists():
         return []
 
-    checkout = get_checkout(files_root, participant_hex, context, niche_name)
+    checkout = get_checkout(files_root, participant_hex, context, niche)
     if checkout is not None and pathlib.Path(checkout).exists():
         return _conflict_paths(git_dir, checkout)
 
     # No usable checkout — check for orphaned merge state in the git dir.
     if _resolve_ref(git_dir, "MERGE_HEAD") is not None:
         if checkout is not None:
-            raise StaleCheckoutError(context.team_name, niche_name, checkout)
-        raise NoCheckoutError(context.team_name, niche_name, NicheResidency.CACHED)
+            raise StaleCheckoutError(context.team_name, niche_label(files_root, context, niche), checkout)
+        raise NoCheckoutError(context.team_name, niche_label(files_root, context, niche), NicheResidency.CACHED)
     return []
 
 
 def peer_update_status(
-    files_root, participant_hex, context, repo_kind, niche_name, teammate_id
+    files_root, participant_hex, context, repo_kind, niche, teammate_id
 ):
     """Return parked-ref status for one peer/repo pair."""
     context = _validate_context(participant_hex, context)
@@ -1533,10 +1723,10 @@ def peer_update_status(
         git_dir = _registry_git_dir(files_root, context)
         work_tree = _registry_checkout_dir(files_root, context)
     else:
-        git_dir = _niche_git_dir(files_root, context, niche_name)
+        git_dir = _niche_git_dir(files_root, context, niche)
         if not git_dir.exists():
             row = _peer_sync_row(
-                files_root, participant_hex, context, repo_kind, niche_name, teammate_id
+                files_root, participant_hex, context, repo_kind, niche, teammate_id
             )
             return {
                 "teammate_id": teammate_id,
@@ -1551,7 +1741,7 @@ def peer_update_status(
 
     ref_name = _peer_ref_name(teammate_id)
     parked_sha = _resolve_ref(git_dir, ref_name)
-    row = _peer_sync_row(files_root, participant_hex, context, repo_kind, niche_name, teammate_id)
+    row = _peer_sync_row(files_root, participant_hex, context, repo_kind, niche, teammate_id)
     if parked_sha is None:
         return {
             "teammate_id": teammate_id,

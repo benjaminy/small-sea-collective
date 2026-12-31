@@ -1,0 +1,39 @@
+{% if team_session_status != "active" %}
+<p style="color:#78716c; font-size:0.88rem; margin-bottom:0.5rem">
+  To see folders that your teammates have shared, connect to this team.
+</p>
+{% include "fragments/team_session.html" %}
+{% else %}
+{% for problem in problems %}
+<p class="notice notice-err" style="margin-bottom:0.5rem">{{ problem }}</p>
+{% endfor %}
+{% for folder in folders %}
+{% set place = folder.name ~ (" from " ~ folder.teammates[0].label if folder.same_name else "") %}
+<div style="border:1px solid #d6d3d1; border-radius:0.75rem; padding:0.75rem; margin-bottom:0.75rem">
+  <div style="margin-bottom:0.5rem">
+    <strong>{{ folder.name }}</strong>
+    <span style="color:#78716c; font-size:0.88rem">shared by {{ folder.teammates | map(attribute="label") | join(", ") }}</span>
+    {% if folder.same_name %}
+    <p style="font-size:0.88rem">Another folder is also called {{ folder.name }}. They are separate: opening this one doesn't combine them.</p>
+    {% endif %}
+  </div>
+  <form class="inline-form"
+        hx-post="/teams/{{ team_name | urlencode }}/shared/{{ folder.id }}/open"
+        hx-target="closest .team-section"
+        hx-swap="outerHTML"
+        hx-disabled-elt="find button">
+    <input type="hidden" name="from_teammate_id" value="{{ folder.teammates[0].teammate_id }}">
+    <label style="font-size:0.88rem">Put my copy in
+      <input type="text" name="dest_path" value="~/{{ team_name | replace("/", "-") }}/{{ place | replace("/", "-") }}" required style="width:20rem">
+    </label>
+    <button class="btn btn-primary" type="submit">Open folder</button>
+    <span class="htmx-indicator" style="font-size:0.88rem">Getting it. This can take a minute…</span>
+  </form>
+</div>
+{% else %}
+<p style="color:#78716c; font-size:0.88rem; margin-bottom:0.5rem">
+  No new folders from your teammates{% if problems %}, as far as we can tell{% endif %}.
+</p>
+{% endfor %}
+<button class="btn btn-secondary" hx-post="/teams/{{ team_name | urlencode }}/shared" hx-target="closest div">Look again</button>
+{% endif %}

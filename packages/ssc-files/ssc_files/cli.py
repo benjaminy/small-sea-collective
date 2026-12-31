@@ -51,9 +51,19 @@ def _team_context(files_root: str, participant_hex: str, team_name: str):
         _die(str(exc))
 
 
+def _niche_id(files_root, context, niche):
+    try:
+        return sync.resolve_niche(files_root, context, niche)
+    except sync.FilesSyncError as exc:
+        _die(str(exc))
+
+
 @click.group()
 def cli():
-    """Small Sea Files"""
+    """Small Sea Files
+
+    NICHE is a folder's name, or its ID if several folders have that name.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -126,11 +136,11 @@ def login_cmd(team_name, participant, hub_port):
 
 @cli.command("push")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.option("--files-root", default=None, help="Override files root from config")
 @click.option("--participant", default=None, help="Override participant hex from config")
 @click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
-def push_cmd(team_name, niche_name, files_root, participant, hub_port):
+def push_cmd(team_name, niche, files_root, participant, hub_port):
     """Push a niche and its registry through the Hub."""
     files_root, participant, hub_port = _resolve_sync(files_root, participant, hub_port)
     try:
@@ -141,13 +151,13 @@ def push_cmd(team_name, niche_name, files_root, participant, hub_port):
             files_root,
             participant,
             team_name,
-            niche_name,
+            niche,
             hub_port=hub_port,
         )
     except (sync.FilesSyncError, OSError) as exc:
         _die(str(exc))
 
-    click.echo(f"Pushed niche '{niche_name}' for team '{team_name}'.")
+    click.echo(f"Pushed niche '{niche}' for team '{team_name}'.")
     try:
         keep_open = _run(sync.keep_open, team_name, hub_port=hub_port)
     except (sync.FilesSyncError, *FolderWatch.RETRY_LATER) as exc:
@@ -159,13 +169,13 @@ def push_cmd(team_name, niche_name, files_root, participant, hub_port):
 
 @cli.command("watch")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.option("--retry", type=click.FloatRange(min=1), default=15, show_default=True,
               help="Seconds to wait before trying again after a failure")
 @click.option("--files-root", default=None, help="Override files root from config")
 @click.option("--participant", default=None, help="Override participant hex from config")
 @click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
-def watch_cmd(team_name, niche_name, retry, files_root, participant, hub_port):
+def watch_cmd(team_name, niche, retry, files_root, participant, hub_port):
     """Keep one folder in step with your other computers until Ctrl-C.
 
     Saves and uploads every change in the folder, and applies changes from your
@@ -185,7 +195,7 @@ def watch_cmd(team_name, niche_name, retry, files_root, participant, hub_port):
         watch = FolderWatch(
             sync.require_value(files_root, "files_root"),
             sync.require_value(participant, "participant_hex"),
-            team_name, niche_name, hub_port=hub_port, say=say,
+            team_name, niche, hub_port=hub_port, say=say,
         )
         _run(watch.run, retry)
     except KeyboardInterrupt:
@@ -196,7 +206,7 @@ def watch_cmd(team_name, niche_name, retry, files_root, participant, hub_port):
 
 @cli.command("fetch")
 @click.argument("team_name")
-@click.argument("niche_name", required=False)
+@click.argument("niche", required=False)
 @click.option("--from-teammate", "from_teammate", default=None, help="Peer teammate ID hex")
 @click.option(
     "--from-self", "from_self", is_flag=True,
@@ -205,7 +215,7 @@ def watch_cmd(team_name, niche_name, retry, files_root, participant, hub_port):
 @click.option("--files-root", default=None, help="Override files root from config")
 @click.option("--participant", default=None, help="Override participant hex from config")
 @click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
-def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, participant, hub_port):
+def fetch_cmd(team_name, niche, from_teammate, from_self, files_root, participant, hub_port):
     """Fetch updates without merging.
 
     Parks fetched content locally. No checkout is required. Use this as the
@@ -223,16 +233,16 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
     if bool(from_teammate) == bool(from_self):
         _die("Specify exactly one of --from-teammate or --from-self.")
     if from_self:
-        _fetch_self(team_name, niche_name, files_root, participant, hub_port)
+        _fetch_self(team_name, niche, files_root, participant, hub_port)
         return
-    if niche_name is None:
-        _die("NICHE_NAME is required with --from-teammate.")
+    if niche is None:
+        _die("NICHE is required with --from-teammate.")
     files_root, participant, hub_port = _resolve_sync(files_root, participant, hub_port)
     try:
         files_root = sync.require_value(files_root, "files_root")
         participant = sync.require_value(participant, "participant_hex")
         result = _fetch_from_teammate(
-            files_root, participant, team_name, niche_name, from_teammate, hub_port)
+            files_root, participant, team_name, niche, from_teammate, hub_port)
     except (sync.FilesSyncError, OSError) as exc:
         _die(str(exc))
 
@@ -244,11 +254,11 @@ def fetch_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
         click.echo(f"No new niche updates from {from_teammate}.")
 
 
-def _fetch_from_teammate(files_root, participant, team_name, niche_name, from_teammate, hub_port):
+def _fetch_from_teammate(files_root, participant, team_name, niche, from_teammate, hub_port):
     """Fetch from a teammate, showing any older-copy warning even if the fetch then fails."""
     try:
         result = _run(
-            sync.fetch_via_hub, files_root, participant, team_name, niche_name, from_teammate,
+            sync.fetch_via_hub, files_root, participant, team_name, niche, from_teammate,
             hub_port=hub_port)
     except sync.FilesSyncError as exc:
         if exc.older_copy_warning:
@@ -265,61 +275,64 @@ def _die_if_waiting_for_own_computer(exc, team_name):
         _die(f"Can't use what your other computer uploaded yet.\n{advice}")
 
 
-def _fetch_self(team_name, niche_name, files_root, participant, hub_port):
+def _fetch_self(team_name, niche, files_root, participant, hub_port):
     files_root, participant, hub_port = _resolve_sync(files_root, participant, hub_port)
     try:
         files_root = sync.require_value(files_root, "files_root")
         participant = sync.require_value(participant, "participant_hex")
         result = _run(
             sync.fetch_self_via_hub,
-            files_root, participant, team_name, niche_name, hub_port=hub_port
+            files_root, participant, team_name, niche, hub_port=hub_port
         )
     except sync.SelfFetchPartialError as exc:
         _die_if_waiting_for_own_computer(exc, team_name)
         _die(
             f"Fetched registry {exc.registry_sha[:8]} from your own store and kept it, "
-            f"but fetching niche '{niche_name}' failed: {exc.niche_error}"
+            f"but fetching niche '{niche}' failed: {exc.niche_error}"
         )
     except (sync.FilesSyncError, OSError, *sync.FETCH_ERRORS) as exc:
         _die_if_waiting_for_own_computer(exc, team_name)
         _die(str(exc))
 
-    if niche_name is None:
+    if niche is None:
         _list_fetched_niches(team_name, files_root, participant, result.registry_sha)
         return
     if result.registry_sha is None:
         click.echo(
-            f"Fetched niche '{niche_name}' {result.niche_sha[:8]} from your own store, "
+            f"Fetched niche '{niche}' {result.niche_sha[:8]} from your own store, "
             f"but the store has no published registry head, so none was fetched. "
             f"A push may have stopped after the niche. "
             f"Run 'merge --from-self' to integrate the niche."
         )
         return
     click.echo(
-        f"Fetched registry {result.registry_sha[:8]} and niche '{niche_name}' "
+        f"Fetched registry {result.registry_sha[:8]} and niche '{niche}' "
         f"{result.niche_sha[:8]} from your own store. "
         f"Run 'merge --from-self' to integrate them."
     )
 
 
 def _list_fetched_niches(team_name, files_root, participant, registry_sha):
-    names = []
+    listed = []
     if registry_sha is not None:
         context = _team_context(files_root, participant, team_name)
-        names = files_core.niche_names_in_registry(files_root, context, registry_sha)
-    if not names:
+        try:
+            listed = files_core.niches_in_registry(files_root, context, registry_sha)
+        except files_core.BadRegistryError as exc:
+            _die(str(exc))
+    if not listed:
         click.echo(f"Your own store lists no niches for team '{team_name}'.")
         return
     click.echo(f"Niches listed in your own store for team '{team_name}':")
-    for name in names:
-        click.echo(f"  {display_path(name)}")
+    for niche in listed:
+        click.echo(f"  {niche['name']}  [{niche['id']}]")
     click.echo("A niche is listed even if its files have not been uploaded yet.")
-    click.echo(f"To get one, run: {shlex.join(['ssc-files', 'fetch', team_name])} NICHE_NAME --from-self")
+    click.echo(f"To get one, run: {shlex.join(['ssc-files', 'fetch', team_name])} NICHE --from-self")
 
 
 @cli.command("merge")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.option("--from-teammate", "from_teammate", default=None, help="Peer teammate ID hex")
 @click.option(
     "--from-self", "from_self", is_flag=True,
@@ -328,7 +341,7 @@ def _list_fetched_niches(team_name, files_root, participant, registry_sha):
 @click.option("--files-root", default=None, help="Override files root from config")
 @click.option("--participant", default=None, help="Override participant hex from config")
 @click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
-def merge_cmd(team_name, niche_name, from_teammate, from_self, files_root, participant, hub_port):
+def merge_cmd(team_name, niche, from_teammate, from_self, files_root, participant, hub_port):
     """Merge previously fetched updates into the attached checkout.
 
     Exactly one source is required. --from-teammate integrates a peer's
@@ -345,7 +358,7 @@ def merge_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
         files_root = sync.require_value(files_root, "files_root")
         participant = sync.require_value(participant, "participant_hex")
         if from_self:
-            self_result = _run(sync.merge_self, files_root, participant, team_name, niche_name,
+            self_result = _run(sync.merge_self, files_root, participant, team_name, niche,
                                           hub_port=hub_port)
         else:
             _run(
@@ -353,7 +366,7 @@ def merge_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
                 files_root,
                 participant,
                 team_name,
-                niche_name,
+                niche,
                 from_teammate,
                 hub_port=hub_port,
             )
@@ -381,25 +394,25 @@ def merge_cmd(team_name, niche_name, from_teammate, from_self, files_root, parti
         _die(str(exc))
 
     if not from_self:
-        click.echo(f"Merged updates from {from_teammate} into '{niche_name}'.")
+        click.echo(f"Merged updates from {from_teammate} into '{niche}'.")
     elif self_result.merged_anything:
         merged = len(self_result.registry_shas) + len(self_result.niche_shas)
         click.echo(
             f"Merged {merged} parked change(s) from your own cloud chain into "
-            f"'{niche_name}'. Push again to publish the result."
+            f"'{niche}'. Push again to publish the result."
         )
     else:
-        click.echo(f"No parked changes from your own cloud chain for '{niche_name}'.")
+        click.echo(f"No parked changes from your own cloud chain for '{niche}'.")
 
 
 @cli.command("pull")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.option("--from-teammate", "from_teammate", required=True, help="Peer teammate ID hex")
 @click.option("--files-root", default=None, help="Override files root from config")
 @click.option("--participant", default=None, help="Override participant hex from config")
 @click.option("--hub-port", type=int, default=None, help="Override Hub port from config")
-def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_port):
+def pull_cmd(team_name, niche, from_teammate, files_root, participant, hub_port):
     """Convenience wrapper for fetch + merge (requires an attached checkout).
 
     For initial join (no checkout yet), use fetch → checkout → merge instead.
@@ -410,13 +423,13 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
         participant = sync.require_value(participant, "participant_hex")
         # Fetch first, so that a merge that fails can't hide what the fetch found.
         _fetch_from_teammate(
-            files_root, participant, team_name, niche_name, from_teammate, hub_port)
+            files_root, participant, team_name, niche, from_teammate, hub_port)
         _run(
             sync.merge_via_hub,
             files_root,
             participant,
             team_name,
-            niche_name,
+            niche,
             from_teammate,
             hub_port=hub_port,
         )
@@ -444,7 +457,7 @@ def pull_cmd(team_name, niche_name, from_teammate, files_root, participant, hub_
         _die(str(exc))
 
     click.echo(
-        f"Pulled niche '{niche_name}' for team '{team_name}' from teammate {from_teammate}."
+        f"Pulled niche '{niche}' for team '{team_name}' from teammate {from_teammate}."
     )
 
 
@@ -483,8 +496,11 @@ def init_cmd(files_root, participant_hex, hub_port):
 def create_cmd(files_root, participant_hex, team_name, niche_name):
     """Create a new niche."""
     context = _team_context(files_root, participant_hex, team_name)
-    niche_id = files_core.create_niche(files_root, participant_hex, context, niche_name,
-                                       signer=_run(sync.commit_signer, team_name, _resolve_sync()[2]))
+    try:
+        niche_id = files_core.create_niche(files_root, participant_hex, context, niche_name,
+                                           signer=_run(sync.commit_signer, team_name, _resolve_sync()[2]))
+    except ValueError as exc:
+        _die(str(exc))
     click.echo(f"Created niche '{niche_name}' ({niche_id})")
 
 
@@ -492,9 +508,9 @@ def create_cmd(files_root, participant_hex, team_name, niche_name):
 @click.argument("files_root")
 @click.argument("participant_hex")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.argument("dest_path")
-def checkout_cmd(files_root, participant_hex, team_name, niche_name, dest_path):
+def checkout_cmd(files_root, participant_hex, team_name, niche, dest_path):
     """Attach a checkout of a niche at a filesystem path.
 
     Each niche may have at most one checkout. Remove the existing checkout
@@ -502,8 +518,9 @@ def checkout_cmd(files_root, participant_hex, team_name, niche_name, dest_path):
     """
     context = _team_context(files_root, participant_hex, team_name)
     try:
-        files_core.add_checkout(files_root, participant_hex, context, niche_name, dest_path)
-    except files_core.DuplicateCheckoutError as exc:
+        files_core.add_checkout(
+            files_root, participant_hex, context, _niche_id(files_root, context, niche), dest_path)
+    except (ValueError, files_core.LocalFilesInTheWayError) as exc:
         _die(str(exc))
     click.echo(f"Checkout attached at {dest_path}")
 
@@ -521,24 +538,24 @@ def list_cmd(files_root, participant_hex, team_name):
         return
     for niche in niches:
         residency = niche.get("residency", "")
-        checkout = files_core.get_checkout(files_root, participant_hex, context, niche["name"])
+        checkout = files_core.get_checkout(files_root, participant_hex, context, niche["id"])
         if checkout:
             state_str = f"{checkout}  ({residency})"
         else:
             state_str = f"({residency})"
-        click.echo(f"  {niche['name']}  {state_str}  [{niche['id'][:8]}]")
+        click.echo(f"  {niche['name']}  {state_str}  [{niche['id']}]")
 
 
 @cli.command("status")
 @click.argument("files_root")
 @click.argument("participant_hex")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.argument("checkout_path")
-def status_cmd(files_root, participant_hex, team_name, niche_name, checkout_path):
+def status_cmd(files_root, participant_hex, team_name, niche, checkout_path):
     """Show working tree status for a niche checkout."""
     context = _team_context(files_root, participant_hex, team_name)
-    entries = files_core.status(files_root, participant_hex, context, niche_name, checkout_path)
+    entries = files_core.status(files_root, participant_hex, context, _niche_id(files_root, context, niche), checkout_path)
     if not entries:
         click.echo("Clean.")
         return
@@ -550,18 +567,18 @@ def status_cmd(files_root, participant_hex, team_name, niche_name, checkout_path
 @click.argument("files_root")
 @click.argument("participant_hex")
 @click.argument("team_name")
-@click.argument("niche_name")
+@click.argument("niche")
 @click.argument("checkout_path")
 @click.option("-m", "--message", default=None, help="Commit message")
 @click.argument("files", nargs=-1)
-def publish_cmd(files_root, participant_hex, team_name, niche_name, checkout_path, message, files):
+def publish_cmd(files_root, participant_hex, team_name, niche, checkout_path, message, files):
     """Publish changes from a checkout (stage + commit)."""
     context = _team_context(files_root, participant_hex, team_name)
     commit_hash = files_core.publish(
         files_root,
         participant_hex,
         context,
-        niche_name,
+        _niche_id(files_root, context, niche),
         checkout_path,
         files=list(files) if files else None,
         message=message,
@@ -574,11 +591,11 @@ def publish_cmd(files_root, participant_hex, team_name, niche_name, checkout_pat
 @click.argument("files_root")
 @click.argument("participant_hex")
 @click.argument("team_name")
-@click.argument("niche_name")
-def log_cmd(files_root, participant_hex, team_name, niche_name):
+@click.argument("niche")
+def log_cmd(files_root, participant_hex, team_name, niche):
     """Show commit log for a niche."""
     context = _team_context(files_root, participant_hex, team_name)
-    entries = files_core.log(files_root, participant_hex, context, niche_name)
+    entries = files_core.log(files_root, participant_hex, context, _niche_id(files_root, context, niche))
     if not entries:
         click.echo("No commits.")
         return
