@@ -6,6 +6,7 @@ demo scenario through the Hub.
 """
 
 import pathlib
+import sys
 
 import pytest
 from cod_sync.store import LocalFolderStore
@@ -329,3 +330,26 @@ async def test_a_choice_for_only_some_events_settles_nothing(team):
         await alice.merge(peer_ref("bob"), {first: "theirs"})
     assert len(exc.value.details) == 1
     assert b"kitchen" in alice.read("one.ics") and b"kitchen" in alice.read("two.ics")
+
+
+async def test_a_merge_never_runs_code_from_a_teammates_folder(team, tmp_path):
+    alice, bob, publish, sync = team
+    # Calendars made before this fix saved a driver command that imported from the folder.
+    await bob.repo.config("merge.tide-table.driver", f"{sys.executable} -m tide_table.merge_driver %O %A %B %L %P")
+    ran = tmp_path / "ran"
+    planted = ["splice_merge.py", "sqlite3.py", "json.py"]
+    for name in planted:
+        (alice.path / name).write_text(f"open({str(ran)!r}, 'w').close()\n")
+    await alice.repo.stage(planted)
+    await alice.commit("plant")
+    await publish("alice")
+    await sync("bob", "alice")
+    assert all((bob.path / name).exists() for name in planted)
+
+    await alice.save("a.ics", _fixture("base.ics").replace(b"UID:", b"UID:a"), "Alice adds one")
+    await bob.save("b.ics", _fixture("base.ics").replace(b"UID:", b"UID:b"), "Bob adds one")
+    await publish("alice")
+    await sync("bob", "alice")
+
+    assert not ran.exists()
+    assert set(bob.names()) == {EVENT, "a.ics", "b.ics"}

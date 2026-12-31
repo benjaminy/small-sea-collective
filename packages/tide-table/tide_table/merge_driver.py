@@ -1,9 +1,8 @@
 """The git merge driver for a Tide Table calendar file.
 
-Git runs it as `python -m tide_table.merge_driver %O %A %B %L %P` with the
+Git runs it as `python -I -m tide_table.merge_driver %O %A %B %L %P` with the
 base, ours and theirs versions of calendar.sqlite, and expects the merged
-calendar written over ours. CalendarRepo registers it when creating a
-calendar.
+calendar written over ours. CalendarRepo names it in each merge.
 
 The merge works on rows, through Splice Merge's export and row deltas:
 - An event a side holds in a version that is the same event as the base's

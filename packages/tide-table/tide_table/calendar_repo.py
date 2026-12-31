@@ -26,6 +26,7 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import sqlite3
 import struct
 import sys
@@ -39,6 +40,9 @@ from cod_sync.repo import RepoError
 DB = "calendar.sqlite"
 SCHEMA = "CREATE TABLE IF NOT EXISTS events (id BLOB PRIMARY KEY, name TEXT NOT NULL, uid TEXT, ics BLOB NOT NULL)"
 PURPOSE = "TideTable/calendar"  # what the Hub signs our commits for
+# Git runs the merge driver inside the calendar's folder, where teammates can put files. -I keeps Python
+# from importing them. `merge` passes this to Git each time, so it overrides a command saved in the repository.
+MERGE_DRIVER = f"{shlex.quote(sys.executable)} -I -m tide_table.merge_driver %O %A %B %L %P"
 
 
 class EventConflict(Exception):
@@ -84,9 +88,6 @@ class CalendarRepo:
         cal = cls(path, signer)
         await cal.repo.config("user.name", author)
         await cal.repo.config("user.email", f"{author.lower()}@tide-table.invalid")
-        await cal.repo.config("merge.tide-table.name", "Tide Table calendar merge")
-        await cal.repo.config("merge.tide-table.driver",
-                              f"{sys.executable} -m tide_table.merge_driver %O %A %B %L %P")
         info = cal.git_dir / "info"
         info.mkdir(exist_ok=True)
         (info / "attributes").write_text(f"{DB} merge=tide-table\n")
@@ -181,7 +182,8 @@ class CalendarRepo:
         # Teammates who each created events before their first sync have
         # histories with no common commit; the driver then merges against an
         # empty calendar, which is safe.
-        git_merge = await self._git("merge", "--no-commit", "--no-edit", "--allow-unrelated-histories", theirs,
+        git_merge = await self._git("-c", f"merge.tide-table.driver={MERGE_DRIVER}",
+                                    "merge", "--no-commit", "--no-edit", "--allow-unrelated-histories", theirs,
                                     check=False, env=env)
         report = json.loads(report_path.read_text()) if report_path.exists() else {"merged": [], "conflicts": []}
         if git_merge.returncode:
