@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Welcome to Small Sea</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; color: #1a1a1a; background: #f5f5f4;
+           max-width: 34rem; margin: 4rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.4rem; }
+    p { margin: 0.75rem 0; }
+    input { font-size: 1rem; padding: 0.4rem 0.6rem; width: 16rem; max-width: 100%; }
+    button { font-size: 1rem; padding: 0.4rem 1rem; }
+    .error { color: #b91c1c; }
+    .quiet { color: #57534e; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+{% if created %}
+  <h1>Hello, {{ nickname }}</h1>
+  <p id="status">Starting Small Sea. This page will change by itself in a few seconds.</p>
+  <script>
+    let tries = 0;
+    async function look() {
+      try {
+        if ((await fetch("/", {cache: "no-store"})).ok) { location.replace("/"); return; }
+      } catch (e) { /* nothing is listening between this page and the Manager */ }
+      if (++tries === 60) {
+        document.getElementById("status").textContent =
+          "Small Sea is taking longer than it should. Look in the terminal where you started it.";
+      }
+      setTimeout(look, 500);
+    }
+    look();
+  </script>
+{% else %}
+  <h1>Welcome to Small Sea</h1>
+  <p>What should we call you?</p>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/">
+    <label>Your name <input type="text" name="nickname" required autofocus maxlength="80"></label>
+    <button type="submit">Continue</button>
+  </form>
+  <p class="quiet">
+    This makes your identity and its keys on this computer.
+    It doesn't sign you up for anything, and nothing leaves this computer yet.
+  </p>
+{% endif %}
+</body>
+</html>

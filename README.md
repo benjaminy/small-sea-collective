@@ -15,6 +15,20 @@ Our challenge is making it possible to build rich applications with _general-pur
 A cloud storage account should be enough to get started.
 Whatever else people have, from a notification service to a relay on their own desktop, should [make things better without being required](architecture.md#start-small-and-use-whatever-people-have).
 
+## Try it
+
+This is research software.
+No specialist has reviewed its encryption, so don't put anything precious or private in it.
+
+You need a Mac or a Linux computer with Python 3.12 or later, [`uv`](https://docs.astral.sh/uv/) and Git.
+Clone this repository, then run this inside it:
+
+    uv run small-sea
+
+It asks your name, then starts everything on your computer ([more](packages/small-sea-start/README.md)).
+
+## How it differs
+
 In visual terms, while conventional SaaS application architectures look like this:
 
 <table>

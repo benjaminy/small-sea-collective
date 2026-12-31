@@ -17,6 +17,7 @@ members = [
     "small-sea-manager",
     "small-sea-note-to-self",
     "small-sea-sandbox",
+    "small-sea-start",
     "splice-merge",
     "ssc-files",
     "the-hedgerow",
@@ -34,6 +35,7 @@ dev = [
     { name = "small-sea-hub", editable = "packages/small-sea-hub" },
     { name = "small-sea-manager", editable = "packages/small-sea-manager" },
     { name = "small-sea-note-to-self", editable = "packages/small-sea-note-to-self" },
+    { name = "small-sea-start", editable = "packages/small-sea-start" },
     { name = "splice-merge", editable = "packages/splice-merge" },
     { name = "ssc-files", editable = "packages/ssc-files" },
 ]
@@ -1290,7 +1292,7 @@ dependencies = [
     { name = "platformdirs" },
     { name = "plyer" },
     { name = "pydantic-settings", extra = ["toml"] },
-    { name = "pyobjus" },
+    { name = "pyobjus", marker = "sys_platform == 'darwin'" },
     { name = "small-sea-live" },
     { name = "small-sea-manager" },
     { name = "small-sea-note-to-self" },
@@ -1314,7 +1316,7 @@ requires-dist = [
     { name = "platformdirs", specifier = ">=4.4.0" },
     { name = "plyer", specifier = ">=2.1.0" },
     { name = "pydantic-settings", extras = ["toml"], specifier = ">=2.11.0" },
-    { name = "pyobjus", specifier = ">=1.2.3" },
+    { name = "pyobjus", marker = "sys_platform == 'darwin'", specifier = ">=1.2.3" },
     { name = "respx", marker = "extra == 'test'", specifier = ">=0.21.0" },
     { name = "small-sea-live", editable = "packages/small-sea-live" },
     { name = "small-sea-manager", editable = "packages/small-sea-manager" },
@@ -1412,6 +1414,27 @@ requires-dist = [
     { name = "minio", specifier = ">=7.2" },
     { name = "small-sea-manager", editable = "packages/small-sea-manager" },
     { name = "uvicorn", specifier = ">=0.32" },
+]
+
+[[package]]
+name = "small-sea-start"
+version = "0.1.0"
+source = { editable = "packages/small-sea-start" }
+dependencies = [
+    { name = "click" },
+    { name = "small-sea-hub" },
+    { name = "small-sea-manager" },
+    { name = "ssc-files" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "click", specifier = ">=8.0" },
+    { name = "small-sea-hub", editable = "packages/small-sea-hub" },
+    { name = "small-sea-manager", editable = "packages/small-sea-manager" },
+    { name = "ssc-files", editable = "packages/ssc-files" },
+    { name = "uvicorn", specifier = ">=0.37" },
 ]
 
 [[package]]

@@ -19,7 +19,7 @@
 
 {% elif team_session_status == "pending" %}
   <p class="token-instruction" style="margin-bottom:0.4rem; font-size:0.85rem;">
-    {% if team_session_mode_badge %}{{ team_session_mode_badge }} {% endif %}PIN sent via notification — enter it to confirm:
+    {% if team_session_mode_badge %}{{ team_session_mode_badge }} {% endif %}Enter the PIN from the notification, or from the terminal where Small Sea is running:
   </p>
   <form class="inline-form"
         hx-post="/teams/{{ team_name }}/session/confirm"

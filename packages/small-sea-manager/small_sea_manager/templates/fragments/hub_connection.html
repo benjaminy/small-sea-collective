@@ -26,7 +26,7 @@
     <p class="notice notice-err" style="font-size:0.8rem; margin-bottom:0.35rem;">{{ session_error }}</p>
     {% endif %}
     <p style="font-size:0.8rem; color:#78716c; margin-bottom:0.35rem;">
-      {% if session_mode_badge %}{{ session_mode_badge }} {% endif %}Enter PIN from notification:
+      {% if session_mode_badge %}{{ session_mode_badge }} {% endif %}Enter the PIN from the notification, or from the terminal where Small Sea is running:
     </p>
     <form class="inline-form"
           hx-post="/session/confirm"

@@ -189,6 +189,9 @@ class SmallSeaAppBootstrapRequiredExn(SmallSeaBackendExn):
 # eligible for pruning by POST /sightings/prune-stale. The constructor
 # accepts an override for tests.
 SIGHTING_STALE_WINDOW = timedelta(days=30)
+
+#: How a line that the Hub prints with a PIN starts, so a launcher can keep it out of logs.
+PIN_LINE = "PIN:"
 _CORE_APP_NAME = "SmallSeaCollectiveCore"
 #: For anyone reading an ntfy topic on a phone; the message itself is for Hubs.
 PUSH_TITLE = "A teammate has pushed new data"
@@ -322,12 +325,13 @@ class SmallSeaBackend:
     hub_schema_version: int = 56
 
     def __init__(self, root_dir, auto_approve_sessions: bool = False,
-                 sandbox_mode: bool = False, log_level: str = "INFO",
+                 sandbox_mode: bool = False, print_pins: bool = False, log_level: str = "INFO",
                  sighting_stale_window: Optional[timedelta] = None,
                  now_fn=None):
         self.root_dir = pathlib.Path(root_dir)
         self.auto_approve_sessions = auto_approve_sessions
         self.sandbox_mode = sandbox_mode
+        self.print_pins = print_pins
         self._sighting_stale_window = (
             sighting_stale_window
             if sighting_stale_window is not None
@@ -978,8 +982,10 @@ class SmallSeaBackend:
         """Fire an OS notification carrying the session PIN.
 
         Tries plyer first (cross-platform), then osascript (macOS fallback).
-        Logs a warning if both fail — the PIN will then only be visible in the
-        Hub status UI and the sandbox dashboard (if running).
+        Logs a warning if both fail.
+
+        A desktop can also drop a notification without telling us, so with
+        print_pins the Hub prints the PIN too, and never logs it.
 
         The PIN must travel out-of-band from the requesting client. This method
         must never return or log the PIN in a way that the requesting process
@@ -988,6 +994,9 @@ class SmallSeaBackend:
         title = "Small Sea Access Request"
         marker = self._mode_warning_marker(mode)
         message = f'PIN: {pin} — {marker}"{client}" requesting access to {team} → {app}'
+        if self.print_pins:
+            line = f'{PIN_LINE} {pin}  {marker}"{client}" requesting access to {team} → {app}'
+            print(" ".join(line.split()), flush=True)  # a client may put line breaks in its name
         try:
             plyer.notification.notify(
                 title=title,
@@ -1013,6 +1022,9 @@ class SmallSeaBackend:
             return
         except Exception:
             pass
+        if self.print_pins:
+            self.logger.warning("OS notification failed for '%s' session request", client)
+            return
         self.logger.warning(
             "OS notification failed — PIN for '%s' session request: %s", client, pin
         )

@@ -5,10 +5,27 @@ outside callers can share one Git entry point without a dependency cycle.
 """
 
 import logging
+import os
 import subprocess
 from collections.abc import Mapping
 
 logger = logging.getLogger("cod_sync")
+
+_NAME, _EMAIL = "Small Sea", "nobody@small-sea.invalid"
+_NOBODY = {
+    "GIT_AUTHOR_NAME": _NAME, "GIT_AUTHOR_EMAIL": _EMAIL,
+    "GIT_COMMITTER_NAME": _NAME, "GIT_COMMITTER_EMAIL": _EMAIL,
+}
+
+
+def nameless(env: Mapping[str, str] | None) -> dict[str, str]:
+    """Return env (default: this process's), with commits made in nobody's name.
+
+    Otherwise Git would put the person's own name and email address in commits
+    that every teammate keeps, and would refuse to commit where it knows neither.
+    A commit's signature says which device made it.
+    """
+    return {**(os.environ if env is None else env), **_NOBODY}
 
 
 class GitCmdFailed(Exception):
@@ -38,7 +55,7 @@ def gitCmdBinary(git_params, raise_on_error=True, env=None):
 
 def _run(git_params, *, text, raise_on_error, env, input=None):
     git_cmd = ["git"] + git_params
-    result = subprocess.run(git_cmd, capture_output=True, text=text, env=env, input=input)
+    result = subprocess.run(git_cmd, capture_output=True, text=text, env=nameless(env), input=input)
     if result.returncode != 0:
         stderr = result.stderr if text else result.stderr.decode("utf-8", "replace")
         exn = GitCmdFailed(git_params, result.returncode, result.stdout, stderr)

@@ -30,8 +30,10 @@ Opening a session is a two-step flow that requires user approval:
 **Step 1 — Request.**
 The app posts `POST /sessions/request` with the participant nickname, app name, team name,
 and a human-readable client name (shown in the approval prompt).
-The Hub generates a random 4-digit PIN, writes a pending session row (TTL: 5 minutes),
+The Hub generates a random 3-digit PIN, writes a pending session row (TTL: 5 minutes),
 and sends an OS notification to the user containing the PIN and the client name.
+A desktop can drop a notification without telling the Hub, so with `SMALL_SEA_PRINT_PINS=1` the Hub also prints the PIN, for the person who started it.
+Whoever sets that must keep the Hub's output away from apps and logs.
 The response returns a `pending_id` that the app uses in the next step.
 
 **Step 2 — Confirm.**

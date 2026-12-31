@@ -11,6 +11,7 @@ dev-dependencies = [
     "small-sea-hub",
     "small-sea-client",
     "small-sea-manager",
+    "small-sea-start",
     "small-sea-note-to-self",
     "ssc-files",
     "cod-sync",
@@ -22,6 +23,7 @@ dev-dependencies = [
 small-sea-hub = { workspace = true }
 small-sea-client = { workspace = true }
 small-sea-manager = { workspace = true }
+small-sea-start = { workspace = true }
 small-sea-note-to-self = { workspace = true }
 small-sea-live = { workspace = true }
 ssc-files = { workspace = true }

@@ -257,7 +257,7 @@ def test_web_session_request_pin_flow(playground_dir, monkeypatch):
 
         resp = client.post("/teams/ProjectX/session/request")
         assert resp.status_code == 200
-        assert "PIN sent via notification" in resp.text
+        assert "Enter the PIN from the notification" in resp.text
 
         confirm = client.post(
             "/teams/ProjectX/session/confirm",
@@ -582,7 +582,7 @@ def test_web_login_pin_flow_team_appears_on_index(playground_dir, monkeypatch):
         resp = client.post("/teams/login", data={"team_name": "ProjectX"})
         assert resp.status_code == 200
         # Pending: the PIN form is on the index, and the team is not materialized.
-        assert "PIN sent via notification" in resp.text
+        assert "Enter the PIN from the notification" in resp.text
         assert 'id="team-ProjectX"' not in resp.text
         assert not list(files.iter_materialized_teams(files_root, alice_hex))
 
@@ -592,7 +592,7 @@ def test_web_login_pin_flow_team_appears_on_index(playground_dir, monkeypatch):
 
         index = client.get("/")
         assert 'id="team-ProjectX"' in index.text
-        assert "PIN sent via notification" not in index.text
+        assert "Enter the PIN from the notification" not in index.text
         _assert_no_path_named_for_team(files_root, "ProjectX")
     finally:
         backend.request_session = original

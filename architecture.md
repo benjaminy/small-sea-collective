@@ -89,6 +89,7 @@ A later event may name multiple parents without implying that every ancestor is 
 
 Git remains the snapshot, transport, versioning, and three-way-merge framework.
 Constitution events carry domain signatures whose meaning survives synthesized Git merges.
+Small Sea makes its Git commits in nobody's name, so that Git doesn't put a person's name and email address in history that every teammate keeps.
 Git authorship is not Constitution-event authorship, and a Git merge must not rewrite signed event bytes or parent links.
 The Constitution is thus a signed event DAG carried inside the Git commit DAG that transports it, but the two are independent: their parent links are unrelated, and the transport layer is built to converge while the Constitution deliberately preserves concurrent heads.
 

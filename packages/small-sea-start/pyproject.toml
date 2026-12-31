@@ -1,0 +1,23 @@
+[project]
+name = "small-sea-start"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "click>=8.0",
+    "small-sea-hub",
+    "small-sea-manager",
+    "ssc-files",
+    "uvicorn>=0.37",
+]
+
+[project.scripts]
+small-sea = "small_sea_start.cli:cli"
+
+[tool.uv.sources]
+small-sea-hub = { workspace = true }
+small-sea-manager = { workspace = true }
+ssc-files = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

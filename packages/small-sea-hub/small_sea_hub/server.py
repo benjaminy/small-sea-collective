@@ -767,6 +767,7 @@ async def lifespan(app: FastAPI):
             root_dir=settings.get_root_dir(),
             auto_approve_sessions=settings.auto_approve_sessions,
             sandbox_mode=settings.sandbox_mode,
+            print_pins=settings.print_pins,
             log_level=settings.log_level,
         )
     if not hasattr(app.state, "watched_sessions"):

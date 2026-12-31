@@ -177,6 +177,9 @@ that creates a `participant_hex`.
 
 Inputs: `root_dir`, `nickname`, optional `device` label.
 
+`small-sea-manage --root-dir DIR setup` asks for the nickname on a web page, creates the participant, prints its `participant_hex` and exits.
+The [`small-sea` command](../small-sea-start/README.md) runs it the first time, before it starts the Hub and the Manager.
+
 After creation, the participant has a NoteToSelf berth but no cloud storage and no teams other than NoteToSelf.
 
 ---

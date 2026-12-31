@@ -96,7 +96,30 @@ def serve_cmd(ctx, host, port, open_browser):
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
 
     click.echo(f"Manager UI → {url}")
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=2)
+
+
+@cli.command("setup")
+@click.option("--port", default=8001, show_default=True)
+@click.option("--open/--no-open", "open_browser", default=True,
+              help="Open browser on start")
+@click.pass_context
+def setup_cmd(ctx, port, open_browser):
+    """Ask who you are on a web page, create you, and print your participant ID."""
+    import threading
+    import webbrowser
+
+    from small_sea_manager.setup import ask_for_new_participant
+
+    root_dir = ctx.obj["root_dir"]
+    if not root_dir:
+        raise click.UsageError("--root-dir is required.")
+    if open_browser:
+        threading.Timer(0.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
+    participant_hex = ask_for_new_participant(root_dir, port)
+    if participant_hex is None:
+        sys.exit(1)
+    click.echo(participant_hex)
 
 
 # ---------------------------------------------------------------------------

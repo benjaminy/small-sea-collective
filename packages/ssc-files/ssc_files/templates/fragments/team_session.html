@@ -14,7 +14,7 @@
   </div>
   {% elif team_session_status == "pending" %}
   <p style="color:#78716c; font-size:0.88rem; margin-bottom:0.5rem">
-    PIN sent via notification. Enter it to confirm this team session:
+    Enter the PIN from the notification, or from the terminal where Small Sea is running:
   </p>
   <form class="inline-form"
         hx-post="/teams/{{ team_name }}/session/confirm"

@@ -91,7 +91,7 @@ def serve_cmd(files_root, participant, host, port, open_browser):
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
 
     click.echo(f"Files UI -> {url}")
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=2)
 
 
 # ---------------------------------------------------------------------------
@@ -584,3 +584,7 @@ def log_cmd(files_root, participant_hex, team_name, niche_name):
         return
     for entry in entries:
         click.echo(f"  {entry['hash']}  {entry['message']}")
+
+
+if __name__ == "__main__":
+    cli()

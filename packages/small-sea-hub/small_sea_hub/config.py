@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     debug: bool = False
     auto_approve_sessions: bool = False
     sandbox_mode: bool = False
+    print_pins: bool = False  # also print each PIN, for whoever started the Hub; its output must not reach the apps
     log_level: str = "INFO"  # console log level; file always gets DEBUG
     watcher_interval: int = 60  # seconds between peer-signal poll rounds; 0 never polls
     live_on_network: bool = False  # let teammates' computers reach this one for live sessions

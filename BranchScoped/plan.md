@@ -1,0 +1,184 @@
+# Can a developer friend go from a clone to a shared folder?
+
+Two people, each on their own computer and with their own storage, put a file in a shared folder and see each other's changes.
+They follow a written guide, without our help.
+
+The hard parts exist.
+In December [two people shared files](../Experiments/real_providers/README.md#providers) on R2, and on Google Drive with Dropbox.
+But test code created every Small Sea person so far, and nobody has done it by hand.
+
+On December 31, 2026 we cloned the repository afresh and tried.
+Installing went smoothly on a Mac that already had the packages cached.
+Then the Manager asked for a participant ID, and nothing makes one.
+
+What we want to learn:
+
+1. Where does a capable newcomer get stuck, and is it the software, the words or the waiting?
+2. Is ordinary storage, such as Dropbox or Drive, good enough for a first try?
+3. How much do the three pasted codes and the PINs hurt?
+4. How far is Small Sea's shared folder from the one people have in mind?
+   People may expect one folder that keeps itself the same everywhere.
+   Ours is a copy each, which each person publishes, and into which each decides what to merge.
+
+## The order
+
+1. Build the one command.
+2. Go through the whole guide on one computer, as two people with local storage (MinIO), using only the real screens.
+   Claude does this, to find what is broken. Claude knows the code, so it can't tell us what is confusing.
+3. Connect Dropbox, and repeat on two laptops. The person doing this is our first real test.
+4. The friend.
+
+Drive waits until we know that the friend needs it.
+December's trials already showed Drive and Dropbox working together.
+
+## 1. One command
+
+**Built, and tried on a Mac and on Linux** (December 31, in a container with no desktop, from a clean copy).
+See [its README](../packages/small-sea-start/README.md).
+Trying it from outside our usual setup turned up two problems, now fixed.
+
+- Creating a person failed where Git had never been told a name.
+- Where Git did know one, every commit that Small Sea made carried the person's own name and email address, and teammates received them.
+  This can still happen when someone finishes a merge by hand with their own Git.
+
+Still open:
+
+- The page after the name shows five cards and doesn't say what to do first. The rehearsal should settle the order.
+- Commands such as `ssc-files watch` don't know about the folder that this command uses.
+- No tests run on GitHub yet, and we haven't tried Linux with a desktop.
+
+The original goals:
+
+`uv sync`, then one command that starts the Hub, the Manager and Files, and opens the Manager in a browser.
+The first time, the Manager asks for a name and creates the person.
+After that, the same command picks up where they left off.
+
+- Nobody writes a settings file or copies a participant ID.
+- One Ctrl-C stops everything. If one part fails to start, the command says which and why.
+- Everything the person makes is in one folder, and the command says where, so they can start over.
+- If a desktop notification can't be shown, the PIN needs another way to reach the person.
+  The Hub only writes it to its log today, which a newcomer won't find.
+- The command must work for two people on one computer, each with their own folder and ports, because that's how we'll test it.
+
+**Mac and Linux, with Python, `uv` and Git.**
+
+- Make `pyobjus` a Mac-only requirement. Without it, the Hub's and Files' other packages all come ready-made for Linux and Windows.
+- Try Linux from the start, notifications included.
+- Windows waits unless the friend uses it.
+  Our code locks files in a way only Unix has (`fcntl`, in Cod Sync and the Manager), and stops Git in a Unix way. Expect other surprises.
+- We have no automatic tests on GitHub. A small run on Linux, and later Windows, would catch most of this.
+  It should install from a clean clone, start the command and create a person.
+
+## 2. The shared folder
+
+Files works today, but someone who joins a team can't find its folders in the web page (from reading the code; we haven't tried it).
+They see "No niches yet" and a box to add one.
+The button that checks a teammate for updates is inside a folder that is already listed.
+The command line can fetch an unlisted folder, but needs its name and the teammate's long ID.
+
+- **Show the folders that teammates have shared,** and let a person open one. The demo can't work without this.
+- **Leave the four clicks alone for now.**
+  The writer clicks Publish and Push; the reader clicks Check For Updates and Merge Changes.
+  `ssc-files watch` does the writer's half, and never merges a teammate's work.
+- **Find out whether each person can tell** that something is waiting for them, whose turn it is, and when they are finished.
+- Find out what happens if both people add a folder with the same name before either has seen the other's.
+
+## 3. Connect your storage
+
+In the Manager, a person chooses **Dropbox**, signs in with their browser, and comes back connected.
+**Google Drive** follows the same way if the friend needs it.
+The storage adapters exist, but the Manager can't sign anyone in to either ([#10](https://github.com/benjaminy/small-sea-collective/issues/10)).
+We start with Dropbox because it needs no review to begin.
+
+- **One Small Sea app per provider,** which a person on the project registers.
+  Nobody else should need a developer account. The app's public ID ships with the code.
+- **No shipped secret does any protecting.** Anyone could extract it.
+  Use PKCE, which is made for programs like ours. The Hub's token refresh now sends a client secret, so that has to change.
+  Google still has a secret for desktop programs, and says it "is obviously not treated as a secret".
+- **Ask for the least.** On Dropbox, only our app's own folder. On Drive, only files that our app made (`drive.file`).
+- **Who does what?** The Manager decides which accounts are connected and stores the credentials.
+  The exchange with Dropbox is internet traffic, which should go through the Hub. Settle this before building, and put it in both specs.
+- **Check before saying "connected".** Write, read back, and read as a teammate would.
+  If something fails, say what to do: sign in again, wait, or free some space ([#321](https://github.com/benjaminy/small-sea-collective/issues/321)).
+- **R2 goes in the same screen,** as an extra for people who have it.
+  Keep the S3 form for local testing, and check that it works, because #10 says that it broke.
+
+What we read on December 31, 2026:
+
+- Dropbox lets a new app have [up to 500 users](https://docs.dropboxapi.com/dropbox-api/docs/developer-resources/developer-guide). Once 50 have connected, it wants a review within two weeks.
+- Google's sign-ins [expire after 7 days](https://support.google.com/cloud/answer/15549945) while an app is in testing, so ours has to be published.
+  `drive.file` is ["non-sensitive"](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), so we expect only a light review. We haven't tried.
+- Our Drive adapter relies on an older version of Google's interface to notice two computers writing at once. We know of no plan to end it, and it's a risk.
+
+**It will be slow.** In December, publishing one change took about 16 seconds on Dropbox and 7 on Drive.
+Say so on the screen while it happens.
+Speeding it up is separate work, unless it spoils the demo.
+
+**Not now:**
+
+- **OneDrive** looks possible, but we don't know whether it can stop two computers from overwriting each other, or make a public link from our app's folder.
+  An afternoon of probes, like those for Dropbox and Drive, would tell us.
+- **iCloud Drive:** we found no way for a program like ours to use it.
+
+## 4. The guide
+
+Write it as we build, in the README or one link away from it.
+
+1. Install, and run the command.
+2. Say who you are, and connect storage.
+3. One person makes a team and invites the other.
+4. Make a shared folder, and both open it.
+5. Change a file on each side, publish it, and bring in the other person's change.
+6. What to do when it doesn't, and how to delete everything.
+
+Say plainly near the top that this is research, that the encryption hasn't been reviewed by a specialist, and that nobody should put anything precious or private in it.
+
+Every command in the guide should be one that a test runs.
+
+## 5. One person, as two people
+
+One person on the project sets up two laptops as two different people, each with their own Dropbox account, using only the guide.
+Claude watches the logs and doesn't help until asked.
+
+Our guesses, to check afterward:
+
+- The invitation is the worst part. Three codes go back and forth, and it's easy to lose track of whose turn it is.
+- Each person types about three PINs, and misses at least one notification.
+- Without a notification server, someone thinks it's broken while a Hub waits up to a minute to look.
+- The first change takes over a minute to arrive.
+- After publishing, someone waits for the other person's folder to change by itself.
+
+**Record each wait, and what the person thinks is happening.**
+
+- Small Sea is working, and they know it.
+- Small Sea is working, and they think it's broken.
+- Small Sea is waiting for them, and they think it's working.
+
+Faster storage won't fix the third, so watch for it most.
+
+Write down each place where the guide or a screen was wrong, and fix those first.
+Shorten the invitation or drop a PIN only if this shows that we should, because both protect something.
+
+## 6. The friend
+
+The same guide on their computer, with someone from the project beside them or on a call, saying as little as possible.
+Note where they hesitate, what they expected, what they ask, and the same three kinds of waiting.
+Then ask what they'd want to use it for.
+
+We're done when they have shared a folder and we know the three things most worth fixing.
+
+## What we need from a person
+
+- **Register the apps** with Dropbox, and Google if we need it, or check whether December's test apps will do.
+  Dropbox's app needs public clients allowed, and the address that the sign-in comes back to.
+- **Choose a license.** The repository has none, and a developer may ask what they're allowed to do.
+- **Ask the friend** what computer they have, and which storage.
+- **Two laptops and two Dropbox accounts** for the rehearsal, and an hour or two.
+  Two people sharing one account wouldn't be a fair test.
+
+## Leave for later
+
+Installers and app stores, phones, a second computer for one person, choosing a notification server together ([#314](https://github.com/benjaminy/small-sea-collective/issues/314)), Rendezvous between real people, and Tide Table.
+
+Rendezvous would be a good second demo.
+Today only made-up people can run it, but a person made in step 1 may be most of what it needs.
