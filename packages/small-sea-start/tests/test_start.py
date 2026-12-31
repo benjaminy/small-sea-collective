@@ -63,7 +63,13 @@ class Start:
 
 
 @pytest.fixture
-def start(tmp_path):
+def start(tmp_path, monkeypatch):
+    # A developer whose own Git settings would stop Small Sea if it used them.
+    (tmp_path / "ignore").write_text("*.db\n")
+    (tmp_path / "gitconfig").write_text(
+        f'[core]\n excludesFile = "{tmp_path / "ignore"}"\n[commit]\n gpgsign = true\n'
+        "[gpg]\n format = ssh\n[user]\n signingKey = /nowhere\n[merge]\n ff = only\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     started = []
 
     def begin(name="sea", **env):

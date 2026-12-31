@@ -33,7 +33,7 @@ from typing import Awaitable, Callable, NamedTuple
 import cod_sync.protocol as CS
 from cod_sync.protocol import CodSync as _AsyncCodSync
 from cod_sync.async_repo import Repo as _AsyncRepo
-from cod_sync.git import GitCmdFailed, gitCmd, gitCmdBinary, signing_git_env
+from cod_sync.git import GitCmdFailed, gitCmd, gitCmdBinary, personal_ignores, signing_git_env
 from cod_sync.repo import RefImmutableConflictError, Repo
 from cod_sync.work_context import WorkContext, commit_message_with_context
 
@@ -794,7 +794,7 @@ def _is_checkout_clean(checkout_path, git_dir):
         return False
     result = gitCmd(
         [
-            "--git-dir", str(git_dir), "--work-tree", str(checkout_path),
+            *personal_ignores(), "--git-dir", str(git_dir), "--work-tree", str(checkout_path),
             "status", "--porcelain",
         ],
         raise_on_error=False,
@@ -872,15 +872,25 @@ def _tree_paths(git_dir, tree):
 def _files_in_the_way(work_tree, writes, tracked):
     """What is on disk where Git would write one of these paths, but isn't in tracked.
 
-    Git refuses to replace most such files itself, but not ones that the person's
-    settings tell it to ignore, and it never mentions those.
+    Git refuses to replace most such files itself, but not ones that a .gitignore
+    tells it to ignore, and it never mentions those.
     """
-    # Many disks treat Notes.txt and notes.txt as one file, so changing only the
-    # case of a tracked file's name puts nothing new in the way.
     def key(path):
         return unicodedata.normalize("NFC", path).casefold()
 
-    known = {key(path) for path in tracked}
+    tracked = set(tracked)
+    spellings = {}
+    for path in tracked:
+        spellings.setdefault(key(path), []).append(path)
+
+    def known(file):
+        # Many disks treat Notes.txt and notes.txt as one file, so changing only the
+        # case of a tracked file's name puts nothing new in the way. Only the disk knows.
+        return file in tracked or any(
+            os.path.lexists(work_tree / path)
+            and os.path.samestat(os.lstat(work_tree / path), os.lstat(work_tree / file))
+            for path in spellings.get(key(file), ()))
+
     in_the_way = []
     for path in writes:
         parts = pathlib.PurePosixPath(path).parts
@@ -894,7 +904,7 @@ def _files_in_the_way(work_tree, writes, tracked):
                      if file.is_symlink() or not file.is_dir()]
         else:
             found = [place] if os.path.lexists(full) else []
-        in_the_way += [file for file in found if key(file) not in known]
+        in_the_way += [file for file in found if not known(file)]
     return sorted(set(in_the_way))
 
 
@@ -1342,7 +1352,7 @@ def publish(files_root, participant_hex, context, niche, checkout_path,
     _validate_signer(context, signer)
     git_dir = _niche_git_dir(files_root, context, niche)
     checkout = pathlib.Path(checkout_path).resolve()
-    git_prefix = ["--git-dir", str(git_dir), "--work-tree", str(checkout)]
+    git_prefix = [*personal_ignores(), "--git-dir", str(git_dir), "--work-tree", str(checkout)]
 
     if new_files is not None:
         # Watch saves tracked changes and only the new files it saw settle.
@@ -1372,7 +1382,7 @@ def status(files_root, participant_hex, context, niche, checkout_path, *, all_un
     git_dir = _niche_git_dir(files_root, context, niche)
     checkout = pathlib.Path(checkout_path)
     result = gitCmdBinary(
-        ["--git-dir", str(git_dir), "--work-tree", str(checkout),
+        [*personal_ignores(), "--git-dir", str(git_dir), "--work-tree", str(checkout),
          "status", "--porcelain", "-z", *(["--untracked-files=all"] if all_untracked else [])],
         raise_on_error=all_untracked,
     )

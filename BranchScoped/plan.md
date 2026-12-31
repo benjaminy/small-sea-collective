@@ -26,8 +26,9 @@ What we want to learn:
 2. Go through the whole guide on one computer, as two people with local storage (MinIO), using only the real screens.
    Claude does this, to find what is broken. Claude knows the code, so it can't tell us what is confusing.
    Use a team whose name has a space, such as Book Club, and share two folders before the other person opens either.
-3. Connect Dropbox, and repeat on two laptops. The person doing this is our first real test.
-4. The friend.
+3. Show what a merge would do before it happens ([below](#show-what-a-merge-would-do)).
+4. Connect Dropbox, and repeat on two laptops. The person doing this is our first real test.
+5. The friend.
 
 Drive waits until we know that the friend needs it.
 December's trials already showed Drive and Dropbox working together.
@@ -86,6 +87,10 @@ Opening one of a teammate's folders used to hide the rest of theirs. That's fixe
 So is a worse problem: bringing in a change could silently replace a file that the person's own Git settings ignore.
 Files now stops and names the file.
 
+A developer's own Git settings could also break Small Sea.
+Someone who ignores `*.db` files saw "Internal Server Error" as soon as they typed their name.
+Small Sea's Git commands no longer read those settings, except that Files still asks which files the person ignores.
+
 Still to do or find out:
 
 - **Leave the four clicks alone for now.**
@@ -97,6 +102,29 @@ Still to do or find out:
 - **Publish leaves out files that the person's own Git settings ignore, and doesn't say so.**
   Ignoring those settings would share clutter such as `.DS_Store`. Decide after the rehearsal.
 - If the list of folders includes work by someone since removed from the team, a newcomer may have to accept it first, and this page doesn't offer that yet.
+- **Seeing a folder in a teammate's list doesn't mean that they have a copy.**
+  Carol shares `recipes`, and Alice takes in Carol's list without opening the folder.
+  Bob's page says that both shared it, tries Alice first and fails, though Carol has it.
+  It takes three people, so it can wait. One fix is a button for each teammate, since only trying shows who has a copy.
+- **Ask before passing on the deletion of everything.**
+  Only `ssc-files watch` pauses when every file has disappeared. Publish and Merge Changes should ask too, as Unison does.
+  Decide after the rehearsal.
+
+### Show what a merge would do
+
+Today the page says "Changes from this teammate are available", gives a commit ID and offers Merge Changes.
+It doesn't say which files would change.
+
+[Unison](../packages/ssc-files/NOTES.md#unison) lists every file and what would happen to it before doing anything.
+We'd do the same: "Alice added `soup.txt` and changed `bread.txt`. You both changed `cake.txt`."
+Files already works out the merged result to look for files in the way, so it has most of what the list needs.
+
+Do this after the first rehearsal, which looks for what is broken, and before the two laptops, which test whether a person understands what is happening.
+
+Leave out two of Unison's ideas:
+
+- **Arrows.** Unison makes two copies match in one step. In Files, bringing in Alice's changes doesn't send her yours, and an arrow might suggest that it does.
+- **Choosing file by file.** A Git merge records that you took in all of Alice's version, so Git wouldn't offer a skipped file again.
 
 ## 3. Connect your storage
 

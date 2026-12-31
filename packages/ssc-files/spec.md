@@ -71,9 +71,10 @@ treated the same as tracked changes — the rule is simply "the folder must be
 clean", with no tracked/untracked distinction exposed to the user.
 
 **Files never replaces a file that it hasn't saved.**
-The clean-checkout rule misses files that the person's own Git settings ignore, and Git overwrites those without a word.
+The clean-checkout rule misses files that the person's Git settings or the folder's own `.gitignore` tell Git to ignore, and Git can overwrite ignored files without a word.
 So just before a merge writes anything, Files works out which paths it would add.
 If something else is already at one of them, it raises `LocalFilesInTheWayError`, which names the files, and changes nothing.
+Two names that differ only in case count as one file only if the disk says so.
 Attaching a checkout makes the same check against files that differ from the saved version.
 A file that appears in the moment between the check and Git's write is not protected.
 

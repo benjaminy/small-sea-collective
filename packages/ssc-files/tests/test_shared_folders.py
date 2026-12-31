@@ -178,11 +178,14 @@ def _adds(person, name, folder, path, text):
     person.uploads(name)
 
 
+@pytest.mark.parametrize("ignored_by", ["person", "team"])  # Git itself would replace the file only for "team"
 @pytest.mark.parametrize("both_changed", [False, True])
 @pytest.mark.parametrize("theirs, mine", [("day.log", "day.log"), ("day.log/one.txt", "day.log"), ("old/day.log", "old/day.log")])
-def test_a_merge_never_replaces_an_ignored_file(people, tmp_path, ignoring, both_changed, theirs, mine):
+def test_a_merge_never_replaces_an_ignored_file(people, tmp_path, ignoring, ignored_by, both_changed, theirs, mine):
     alice, bob, copy = people[ALICE], people[BOB], tmp_path / "copy"
     folder = alice.shares("recipes", "soup")
+    if ignored_by == "team":
+        _adds(alice, "recipes", folder, ".gitignore", "*.log\n")
     bob.look()
     assert "notice-err" not in bob.open("recipes", alice, copy)
     if both_changed:  # Git takes a different path here, with different safeguards
@@ -198,6 +201,34 @@ def test_a_merge_never_replaces_an_ignored_file(people, tmp_path, ignoring, both
     (copy / mine).rename(tmp_path / "moved")
     assert "Merged parked changes" in bob.merges("recipes", alice)
     assert (copy / theirs).read_text() == "Alice's"
+
+
+def test_a_file_whose_name_differs_only_in_case_is_not_replaced(people, tmp_path):
+    (tmp_path / "Case").touch()
+    if (tmp_path / "case").exists():
+        pytest.skip("this disk treats the two names as one file")
+    alice, bob, copy = people[ALICE], people[BOB], tmp_path / "copy"
+    folder = alice.shares("recipes", "soup")
+    _adds(alice, "recipes", folder, ".gitignore", "*.log\n")
+    _adds(alice, "recipes", folder, "Day.log", "Alice's old one")
+    bob.look()
+    bob.open("recipes", alice, copy)
+    _adds(alice, "recipes", folder, "day.log", "Alice's new one")
+    (copy / "day.log").write_text("Bob's")
+    assert "hasn&#39;t saved: day.log" in bob.merges("recipes", alice)
+    assert (copy / "day.log").read_text() == "Bob's"
+
+
+def test_publish_leaves_out_what_the_person_ignores(people, ignoring):
+    alice = people[ALICE]
+    folder = alice.shares("recipes", "soup")
+    (folder / "day.log").write_text("private")
+    (folder / "extra.txt").write_text("more")
+    where = alice.root, ALICE, alice.context, "recipes", folder
+    assert [entry["path"] for entry in files.status(*where)] == ["extra.txt"]
+    files.publish(*where, signer=alice.signer)
+    git_dir = files._niche_git_dir(alice.root, alice.context, "recipes")
+    assert "day.log" not in gitCmd(["--git-dir", str(git_dir), "ls-tree", "--name-only", "HEAD"]).stdout
 
 
 def test_a_file_put_in_a_new_copy_while_it_is_fetched_survives(people, tmp_path, ignoring, monkeypatch):

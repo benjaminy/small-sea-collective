@@ -8,7 +8,7 @@ import subprocess
 
 import anyio
 
-from cod_sync.git import GitCmdFailed, nameless
+from cod_sync.git import GitCmdFailed, impersonal
 
 logger = logging.getLogger("cod_sync")
 
@@ -38,7 +38,7 @@ async def _run(git_params, *, text, raise_on_error, env):
     # Git's own process group, so cancelling can stop the children git starts
     # (ssh, hooks, the signing program) as well as git.
     proc = await anyio.open_process(
-        git_cmd, stdin=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=nameless(env),
+        git_cmd, stdin=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=impersonal(env),
         start_new_session=True,
     )
     stdout, stderr = bytearray(), bytearray()
