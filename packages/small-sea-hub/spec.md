@@ -536,7 +536,7 @@ most remaining services without individual implementations. Planned for the futu
 
 An app can send small messages straight to one teammate's computer until an end time.
 By default the Hub accepts live connections only from its own computer.
-With `SMALL_SEA_LIVE_ON_NETWORK=true` it accepts them from the network too, which so far we've tried only between Hubs on one computer.
+With `SMALL_SEA_LIVE_ON_NETWORK=true` it accepts them from the network too, which we've tried [between two laptops](../../Experiments/rendezvous/README.md#findings-between-two-laptops).
 Either way, apps can reach the Hub's own API only from the same computer.
 Then `SMALL_SEA_LIVE_RELAY=<file>` lets it use this person's relay, either Cloudflare's or one they run. [`relay.py`](small_sea_hub/relay.py) says what the file holds.
 `SMALL_SEA_LIVE_LOOKUP=<URL>`, such as `stun:stun.cloudflare.com:3478`, names a server that tells the Hub its public address, which is often all that two home networks need to connect directly.

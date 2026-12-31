@@ -355,7 +355,7 @@ For example:
 | A desktop that's always on, and a router they're happy to configure | Their team's own relay, notifications or storage at home |
 
 This is where we want to go.
-Today the Hub can use several storage services and two notification services, and live connections work only between Hubs on one computer.
+Today the Hub can use several storage services and two notification services, and [two ways to make a live connection](packages/small-sea-live/ways-to-connect.md).
 
 When designing a feature, ask two questions: what happens for a team with only cloud storage, whether or not its computers can reach each other, and what gets better when somebody brings more?
 

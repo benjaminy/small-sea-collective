@@ -177,7 +177,7 @@ On a Mac, the Hubs in these tests now run in a [sandbox](../../devtools/local-on
 
 ## Findings between two laptops
 
-On December 31, 2026 we followed [this script](../../BranchScoped/two-laptops.md) with real laptops on two networks.
+On December 31, 2026 we followed [this script](two-laptops.md) with real laptops on two networks.
 The home one was on fiber, and the other on a slow Starlink connection.
 Storage and notifications ran on the home laptop, and always went over Tailscale.
 Alice was at home, except in the last row.

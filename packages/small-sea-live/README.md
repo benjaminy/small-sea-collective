@@ -27,8 +27,8 @@ The local Hub answers those questions from the participant's current view, just 
 
 [Alice and Bob find each other at a festival](find-each-other.md) walks through one app that needs this.
 
-Only a first slice exists: one app's messages, one way, to one of a teammate's computers, between Hubs on the same machine.
-The [Hub spec](../small-sea-hub/spec.md#real-time-connectivity) says how it works.
+Only a first slice exists: one app's messages, one way, to one of a teammate's computers.
+The [Hub spec](../small-sea-hub/spec.md#real-time-connectivity) says how it works, and [Two ways to connect](ways-to-connect.md) says what we learned by building it twice.
 The rest of this document describes where we'd like to go.
 
 ## Scope
@@ -94,6 +94,8 @@ They should not need to know whether the current path is LAN, STUN, TURN, or rel
 Falling back to storage is different, because storage keeps what it's given.
 Someone who saves a copy and later takes Bob's computer may be able to read it.
 So the Hub leaves an app's live events out of storage unless the app has agreed.
+Temporary keys for each session, deleted afterwards, should remove that danger, and then only lateness would be left for the app to decide about.
+We haven't built that.
 A chat message may be fine there, and Alice's position may not.
 Whether late news helps also depends on the app: a position from a minute ago might suit a hike and mislead two people in a railway station.
 
@@ -150,7 +152,7 @@ A WebRTC peer connection uses ICE with a STUN server to discover its public-faci
 
 When STUN cannot establish a direct path, both peers connect outbound to a TURN relay that forwards encrypted bytes between them.
 
-- **Shape:** probably personal-egress (vendor TURN as SaaS — Twilio Network Traversal, Cloudflare Calls, Xirsys, Metered, Vonage). The "only one side needs the provider account" version needs validation.
+- **Shape:** probably personal-egress (vendor TURN as SaaS — Twilio Network Traversal, Cloudflare Calls, Xirsys, Metered, Vonage). Only one side needs the provider account: [we tried it with Cloudflare](ways-to-connect.md#what-cloudflares-relay-gave-us).
 - **Strengths:** works on hostile networks where direct paths fail; vendor-replaceable; WebRTC data-channel payloads should remain encrypted between peers.
 - **Weaknesses:** paid metered service; latency higher than direct; short-lived session credentials must be minted on demand, not synced.
 - **Fit:** promising default-live candidate and natural WebRTC fallback, pending validation; the billing and setup model is still developer-shaped.

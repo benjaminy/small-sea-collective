@@ -5,7 +5,10 @@ The other is away, on a different network, and reaches the home one over Tailsca
 Storage and notifications run on the home laptop, and they always go over Tailscale.
 What changes from round to round is how the live session itself may travel.
 
-Allow about an hour.
+We did rounds A to E on December 31, 2026, and [the README has the results](README.md#findings-between-two-laptops).
+B2 and the longer session are still to do, and [#331](https://github.com/benjaminy/small-sea-collective/issues/331) says why they matter.
+
+Allow about an hour for all of it.
 You can stop after any round.
 
 **Claude can do everything marked "Home".** Then you only type on the laptop that's away.
@@ -16,7 +19,7 @@ Away:
 
 ```
 cd ~/Repos/small-sea-collective          # or wherever it is
-git fetch && git switch many-ways-to-connect && git pull
+git switch main && git pull
 uv sync --all-packages --all-extras
 export PATH="$PWD/.venv/bin:$PATH"
 export HOME_MAC=...                      # the home laptop's name in Tailscale; `tailscale status` lists it

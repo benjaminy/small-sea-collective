@@ -34,14 +34,14 @@ The project owner accepted that.
   When the same two computers reconnected, the caller offered only the mode that makes fresh keys again.
   We couldn't see the replies.
   The rest is the reputation of TLS 1.3 and of the library.
-- **That any of it works between two real computers.**
-  Each Hub listens only to its own computer.
-  Freezing a Hub stood in for sleep and lost signal.
+- **That it survives real sleep and real loss of signal.**
+  [Two laptops have connected](../../Experiments/rendezvous/README.md#findings-between-two-laptops), but freezing a Hub still stands in for a closed lid.
 - **That people understand the cards.**
   Nobody outside the project has seen "Someone, in another team" or "ask Jo".
 - **That a relay learns little.**
-  We don't use one yet.
-  It would see the same key each time a computer connects, so it could follow that computer around.
+  With WebRTC, a relay sees both people's internet addresses, and when and how much they send.
+  Each connection has a new certificate, so it should see no lasting key, but we haven't recorded the traffic to check.
+  We don't use Iroh's relays, which would see the same key each time.
 
 ## Known gaps
 

@@ -100,7 +100,7 @@ If each direction is its own session, "who can see me?" is the list of sessions 
 We read the Hub's code for these on December 29, 2026, and built the first two that day.
 
 1. **Hubs couldn't talk to each other directly.**
-   Now they can, but only on the same computer.
+   Now they can, by [two ways](ways-to-connect.md), and two laptops on different networks have.
 2. **An ordinary upload is the wrong envelope for the offer.**
    The whole team can open it, and so can anyone who joins later and is given our old keys.
    So Carol could see that Alice invited Bob, and somebody who joins next year could too.
