@@ -16,8 +16,9 @@ import time
 import httpx
 import pytest
 from live_test_support import festival, hubs, state
-from small_sea_hub import relay
+from small_sea_hub import live, relay
 from small_sea_hub.relay import MOST_SECONDS, Relay
+from small_sea_manager.live_offers import Offer
 from test_support import coturn_running
 
 
@@ -55,13 +56,14 @@ def test_one_persons_relay_is_enough(minio_server_gen, relay_file, who):
         assert state(bob, "ended")["ended_because"] == "stopped_there"
 
 
-def test_a_relay_that_does_not_answer_does_not_stop_a_direct_connection(minio_server_gen, tmp_path):
+def test_a_relay_that_fails_does_not_stop_a_direct_connection(minio_server_gen, tmp_path):
     path = tmp_path / "relay.toml"
     path.write_text('[turn]\nurls = ["turn:127.0.0.1:9?transport=udp"]\nsecret = "s"\n')
     with festival(minio_server_gen()) as team, hubs(
-            team.alice, team.bob, on_network=True, hidden=True, relays={"alice": path}) as (alice_hub, bob_hub):
+            team.alice, team.bob, on_network=True, hidden=True, relays={"alice": path, "bob": tmp_path / "gone.toml"}) as (alice_hub, bob_hub):
         alice = alice_hub.offer(team.bob, 90)
         state(bob_hub.open({"accept": bob_hub.offered()["id"]}), "connected", timeout=40)
+        assert "won't use a relay" in (team.bob.root / "Logging" / "small_sea_hub.log").read_text()
         alice.close()
 
 
@@ -100,7 +102,27 @@ def test_cloudflare_is_asked_for_no_more_than_it_allows(tmp_path, monkeypatch):
         "username": "u", "credential": "p"}]
 
 
-@pytest.mark.parametrize("text", ["", "[turn]\nurls = []\n", '[turn]\n[cloudflare_turn]\n'])
+def test_a_password_outlasts_the_session_whatever_the_clocks_say():
+    """Bob's clock is five minutes ahead, so he'd think that an hour from Alice is over sooner."""
+    asked = []
+
+    class Ours:
+        async def with_password(self, seconds):
+            asked.append(seconds)
+            return []
+
+    sessions = live.LiveSessions(None, None, relay=Ours())
+    sessions.now = lambda: 1300.0
+    offer = Offer("ab" * 32, "", "", "", until=1000 + 3600, seconds_left=3600, addresses=[])
+    session = live.LiveSession(offer, outgoing=False, ss_session=None, session_hex="", ends_at=float("inf"))
+    asyncio.run(sessions._own_relays(session))
+    asyncio.run(sessions._own_relays(session))  # the same one still serves
+    session.ends_at, session.relays_until = 1300 + 1800, 0  # connected, so now he knows
+    asyncio.run(sessions._own_relays(session))
+    assert asked == [3661, 1861]
+
+
+@pytest.mark.parametrize("text", ["", "turn = 3", '[turn]\nurls = "turn:r:1"\nsecret = "s"\n', "[turn]\nurls = []\n", '[turn]\n[cloudflare_turn]\n'])
 def test_a_file_without_one_whole_relay_is_refused(tmp_path, text):
     with pytest.raises(ValueError):
         _file(tmp_path, text)

@@ -89,7 +89,7 @@ def test_an_offer_must_agree_with_the_file_that_holds_it(team):
     with pytest.raises(OffersRefused):
         _open(bob, _seal(alice, _offer(alice, bob, from_teammate_id="00" * 16)), alice)
     for broken in ({"id": "ab"}, {"until": "soon"}, {"addresses": "127.0.0.1:1"}, {"webrtc": {_device(bob)[1].hex(): 1}},
-                   {"relays": ["turn:r"]}, {"relays": [{"urls": "turn:r"}]}, {"relays": [{"urls": [], "more": "x"}]}):
+                   {"seconds_left": float("nan")}, {"seconds_left": -1}, {"relays": ["turn:r"]}, {"relays": [{"urls": "turn:r"}]}, {"relays": [{"urls": [], "more": "x"}]}):
         with pytest.raises(OffersRefused):
             _open(bob, _seal(alice, _offer(alice, bob, **broken)), alice)
 

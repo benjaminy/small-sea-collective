@@ -572,12 +572,20 @@ When attempts keep failing, the sender's Hub waits longer each time before the n
 One person's relay is enough for both.
 Their Hub makes a password that expires, and seals it for the other in the offer or the reply.
 The key that makes passwords never leaves the Hub that holds it.
-The password lasts a little longer than the session, and at least 10 minutes.
+The password lasts a little longer than the session.
+Before they connect, the Hub that replies goes by how long the offer says was left when it was written, because their clocks may disagree.
+So its password can also outlast the session by however long the offer waited.
 Nobody can take it back before then, so a teammate could use the relay for something else, even after being removed.
 A password can last at most 48 hours, which is Cloudflare's limit, so a longer session is cut off then and reconnects with a new one.
 If only the one who accepts has a relay, the sender's Hub learns of it from the reply and writes a new invitation, which takes another trip through storage.
 Whoever runs the relay sees both computers' internet addresses, and when and how much they send, but not what.
 Both Hubs ask the relay for an address as soon as they prepare for WebRTC, so it sees them even if they then connect directly.
+The log says when a relay has heard from this Hub.
+If the file can't be used, the Hub warns in its log and works without a relay.
+
+Once one computer is let in, the sender's Hub closes its invitations to the others, and writes a new one only if one of them answers, to tell it that it's too late.
+It keeps one ready for the computer that's connected, in case the connection is lost.
+While an invitation waits, the Hub sends the relay a packet every 15 seconds.
 
 The Hub that replied gives up as `unreachable` after 150 seconds if it never connects, or 270 if its person has a relay.
 It rewrites the reply if its addresses change, and clears it when the session ends.

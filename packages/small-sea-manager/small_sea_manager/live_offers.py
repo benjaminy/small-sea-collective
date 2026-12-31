@@ -15,6 +15,7 @@ answering whom. They could also have kept an older copy.
 """
 
 import json
+import math
 import secrets
 import sqlite3
 from contextlib import closing
@@ -41,6 +42,8 @@ class Offer:
     webrtc: dict[str, str] = field(default_factory=dict)
     # The sender's own relays, for the recipient to use too, with a password that expires. See small_sea_live.webrtc.
     relays: list[dict] = field(default_factory=list)
+    # How long was left when the sender wrote this. It's never less than what's left now, whatever the clocks say.
+    seconds_left: float = 0
 
 
 @dataclass(frozen=True)
@@ -164,7 +167,8 @@ def unseal(root_dir, participant_hex, team_name, payload: bytes, *,
             else:
                 found, kept = Offer(**contents["offer"]), offers
                 valid = (len(bytes.fromhex(found.id)) == 32 and isinstance(found.berth_id, str)
-                         and type(found.until) in (int, float) and isinstance(found.webrtc, dict)
+                         and type(found.until) in (int, float)
+                         and type(found.seconds_left) in (int, float) and 0 <= found.seconds_left < math.inf and isinstance(found.webrtc, dict)
                          and all(isinstance(v, str) for v in found.webrtc.values()))
             valid = (valid and (contents["for_device"], found.from_teammate_id, found.to_teammate_id) == (
                 public_key.hex(), sender_teammate_id.hex(), self_in_team.hex())

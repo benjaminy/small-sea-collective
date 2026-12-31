@@ -33,6 +33,15 @@ MOST_SECONDS = 48 * 60 * 60
 _CLOUDFLARE_PORTS = [("turn:", ":3478?transport=udp"), ("turns:", ":443?transport=tcp"), ("turn:", ":80?transport=tcp")]
 
 
+def configured(path: str, logger) -> "Relay | None":
+    """The relay that this file describes. Without a usable one, say so and carry on, because everything else works."""
+    try:
+        return Relay(path) if path else None
+    except (OSError, ValueError) as exn:
+        logger.warning("Live sessions won't use a relay, because its file can't be used: %s", exn)
+        return None
+
+
 class Relay:
     def __init__(self, path: str):
         """Raises ValueError or OSError if the file doesn't hold what we need."""
@@ -41,9 +50,13 @@ class Relay:
         if len(found) != 1:
             raise ValueError("The file for a relay needs either [cloudflare_turn] or [turn]")
         ((kind, self._key),) = found.items()
+        if not isinstance(self._key, dict):
+            raise ValueError(f"{kind} in the file for a relay isn't a section")
         needs = ("key_id", "api_token") if kind == "cloudflare_turn" else ("urls", "secret")
         if missing := [name for name in needs if not self._key.get(name)]:
             raise ValueError(f"[{kind}] in the file for a relay needs {' and '.join(missing)}")
+        if kind == "turn" and not isinstance(self._key["urls"], list):
+            raise ValueError("[turn] in the file for a relay needs a list of urls")
         self._make = self._cloudflare if kind == "cloudflare_turn" else self._own
 
     async def with_password(self, seconds: int) -> list[dict]:

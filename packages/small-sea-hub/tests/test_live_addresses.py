@@ -313,3 +313,70 @@ async def test_bob_gives_up_if_nobody_calls_back(sessions, monkeypatch):
         ended = await sessions.accept("session", OFFER.id, lambda session, incoming: anyio.sleep_forever())
     assert ended["ended_because"] == "unreachable"
     assert stored == [Reply(OFFER.id, BOB.hex(), ALICE.hex(), ALICES_KEY.hex(), CAFE)]
+
+
+async def test_once_one_computer_is_in_the_others_invitation_closes_until_it_answers(sessions, monkeypatch):
+    phone, laptop, invited, closed = b"phone", b"laptop", [], []
+    monkeypatch.setattr(live.live_offers, "trusted_devices", lambda *team: {ALICE: {ALICES_KEY}, BOB: {phone, laptop}})
+    told = []
+
+    class Connection:
+        has_relay = True
+
+        def __init__(self):
+            invited.append(self)
+            self.description = f"invitation {len(invited)}"
+
+    async def invite(relays):
+        return Connection()
+
+    async def let_in(connection, answer, admit, seconds_left):
+        if (code := admit()) is not None:
+            told.append(code)
+            return False
+        return True
+
+    async def write(session):
+        return set()
+
+    monkeypatch.setattr(live.webrtc, "Connection", Connection)
+    monkeypatch.setattr(live.webrtc, "invite", invite)
+    monkeypatch.setattr(live.webrtc, "let_in", let_in)
+    monkeypatch.setattr(live.webrtc, "wait_closed", lambda connection: anyio.sleep_forever())
+    monkeypatch.setattr(live.webrtc, "finished", lambda connection: anyio.sleep(0))
+    monkeypatch.setattr(live.webrtc, "watch_routes", lambda *args: anyio.sleep_forever())
+    monkeypatch.setattr(live.webrtc, "close", lambda connection, code: closed.append(connection.description))
+    monkeypatch.setattr(link, "addresses_of", lambda endpoint, tailscale: HOME)
+    monkeypatch.setattr(link, "new_addresses", lambda *args: anyio.sleep_forever())
+    monkeypatch.setattr(link, "call_back", lambda *args: anyio.sleep_forever())
+    monkeypatch.setattr(sessions, "_write", write)
+    monkeypatch.setattr(sessions, "webrtc", True)
+    sessions.backend.logger = logging.getLogger("test")
+
+    async def attach(session):
+        def answers(key):
+            sessions.took_in(sessions.person, key, [], [Reply(
+                session.offer.id, BOB.hex(), ALICE.hex(), ALICES_KEY.hex(), CAFE,
+                webrtc_invitation=session.offer.webrtc[key.hex()], webrtc_answer="answer")])
+
+        async def until(so):
+            while not so():
+                await anyio.sleep(0.01)
+
+        with anyio.fail_after(5):
+            await until(lambda: len(session.offer.webrtc) == 2)
+            for_laptop = session.offer.webrtc[laptop.hex()]
+            answers(phone)
+            await until(lambda: closed == [for_laptop])
+            await anyio.sleep(0.1)
+            assert session.state == "connected" and len(invited) == 2
+            answers(laptop)  # with the invitation that we've closed
+            await until(lambda: len(invited) == 3 and session.offer.webrtc[laptop.hex()] != for_laptop)
+            assert told == []
+            answers(laptop)
+            await until(lambda: told == [link.ANSWERED_ELSEWHERE])
+            await anyio.sleep(0.1)
+            assert len(invited) == 3
+        session.end("stopped_here")
+
+    await sessions.offer("session", BOB.hex(), 9e12, attach)
