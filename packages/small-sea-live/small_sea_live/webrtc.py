@@ -22,7 +22,7 @@ from aiortc import (
     RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription)
 from aiortc.exceptions import InvalidStateError
 
-from small_sea_live.link import GAVE_UP, MAX_MESSAGE_BYTES, Closed
+from small_sea_live.link import GAVE_UP, MAX_MESSAGE_BYTES, RELAY, Closed, is_tailscale, kind_of
 
 # aiortc's checks took 97 seconds to notice that a relay had cut us off. These are ours.
 CHECK_SECONDS = 5
@@ -33,6 +33,8 @@ LOST_SECONDS = 20
 CONNECT_SECONDS = 40
 
 _NO_MORE_ADDRESSES = "a=end-of-candidates\r\n"
+
+_tasks = set()  # or Python may forget those still running
 
 
 class Connection:
@@ -49,7 +51,7 @@ class Connection:
         self._open, self._closed, self._let_in = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self._code, self._seconds_left, self._last_heard = None, None, time.monotonic()
         self._arrived = asyncio.Queue()
-        self._tasks = set()
+        self._closing = None
         self._control.on("open", self._open.set)
         self._control.on("message", self._heard)
         self._messages.on("message", self._message)
@@ -98,8 +100,9 @@ class Connection:
 
     def _start(self, work):
         task = asyncio.ensure_future(work)
-        self._tasks.add(task)  # or Python may forget it
-        task.add_done_callback(self._tasks.discard)
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+        return task
 
     async def _keep_checking(self):
         """Notice when we've lost each other. An app may be quiet for as long as it likes."""
@@ -120,42 +123,83 @@ class Connection:
         if self._closed.is_set():
             raise Closed(self._code)
 
-    # Once connected. These match link.py's.
 
-    def send(self, message: bytes) -> bool:
-        """Send without waiting. It may be lost or overtaken. Return False if the connection has closed."""
-        if len(message) > MAX_MESSAGE_BYTES:
-            raise ValueError(f"A live message can be at most {MAX_MESSAGE_BYTES} bytes, not {len(message)}")
-        if self._closed.is_set():
-            return False
+# Once connected. These match link.py's.
+
+
+def send(connection: Connection, message: bytes) -> bool:
+    """Send without waiting. It may be lost or overtaken. Return False if the connection has closed."""
+    if len(message) > MAX_MESSAGE_BYTES:
+        raise ValueError(f"A live message can be at most {MAX_MESSAGE_BYTES} bytes, not {len(message)}")
+    if connection._closing or connection._closed.is_set():
+        return False
+    try:
+        connection._messages.send(message)
+        return True
+    except InvalidStateError:
+        return False
+
+
+async def receive(connection: Connection) -> bytes:
+    """Wait for the next message. Raises Closed when there won't be one."""
+    message = None if connection._closed.is_set() else await connection._arrived.get()
+    if message is None:
+        raise Closed(connection._code)
+    return message
+
+
+async def wait_closed(connection: Connection) -> int | None:
+    """Wait for the connection to end, and return the other side's code, or None if it was lost."""
+    await connection._closed.wait()
+    return connection._code
+
+
+def close(connection: Connection, code: int) -> None:
+    """Start telling the other side why, if we can still reach it, and let go. Only the first call counts."""
+    if connection._closing is None:
+        connection._closing = connection._start(_close(connection, code))
+
+
+async def _close(connection, code):
+    if not connection._closed.is_set() and connection._say(closed=code):
         try:
-            self._messages.send(message)
+            async with asyncio.timeout(1):
+                await connection._closed.wait()  # it closes as soon as it hears
+        except TimeoutError:
+            pass
+    connection._end(None)
+    await connection._peer.close()
+
+
+async def finished(connection: Connection) -> None:
+    """After `close`, wait until the other side has been told, or can't be."""
+    await asyncio.shield(connection._closing)
+
+
+async def watch_routes(connection: Connection, heard: Callable[[str, bool], None], missed) -> None:
+    """Until cancelled, say what kind of path messages go over. None of these reports is ever missed."""
+    while True:
+        # aiortc has no public way to ask.
+        pair = connection._peer.sctp.transport.transport._connection._nominated.get(1)
+        if pair is not None:
+            here, there = pair.local_candidate, pair.remote_candidate
+            relayed = "relay" in (here.type, there.type)
+            heard(RELAY if relayed else kind_of(f"{there.host}:{there.port}"), True)
+        await asyncio.sleep(CHECK_SECONDS)
+
+
+def without_tailscale(description: str) -> str:
+    """Leave Tailscale's addresses out of a description."""
+    def keep(line):
+        words = line.split()
+        if not line.startswith("a=candidate:") or len(words) < 6:
             return True
-        except InvalidStateError:
-            return False
+        try:
+            return not is_tailscale(f"{words[4]}:{words[5]}")
+        except ValueError:
+            return True  # a name
 
-    async def receive(self) -> bytes:
-        """Wait for the next message. Raises Closed when there won't be one."""
-        message = None if self._closed.is_set() else await self._arrived.get()
-        if message is None:
-            raise Closed(self._code)
-        return message
-
-    async def wait_closed(self) -> int | None:
-        """Wait for the connection to end, and return the other side's code, or None if it was lost."""
-        await self._closed.wait()
-        return self._code
-
-    async def close(self, code: int) -> None:
-        """Tell the other side why, if we can still reach it, and let go."""
-        if not self._closed.is_set() and self._say(closed=code):
-            try:
-                async with asyncio.timeout(1):
-                    await self._closed.wait()  # it closes as soon as it hears
-            except TimeoutError:
-                pass
-        self._end(None)
-        await self._peer.close()
+    return "".join(line for line in description.splitlines(keepends=True) if keep(line))
 
 
 async def _describe(relays, describe) -> Connection:
@@ -170,11 +214,11 @@ async def _describe(relays, describe) -> Connection:
         try:
             await describe(connection._peer)
         except BaseException:
-            await connection._peer.close()
+            close(connection, GAVE_UP)
             raise
         if way is None or i == len(ways) - 1 or " typ relay" in connection.description:
             return connection
-        await connection._peer.close()
+        close(connection, GAVE_UP)
 
 
 # The host's side
@@ -202,14 +246,14 @@ async def let_in(connection: Connection, answer: str, admit: Callable[[], int | 
             await connection._peer.setRemoteDescription(RTCSessionDescription(answer, "answer"))
             await connection._until(connection._open)
     except (TimeoutError, ValueError, InvalidStateError) as exn:
-        await connection.close(GAVE_UP)
+        close(connection, GAVE_UP)
         raise Closed(None) from exn
     except BaseException:
-        await connection.close(GAVE_UP)
+        close(connection, GAVE_UP)
         raise
     code = admit()
     if code is not None:
-        await connection.close(code)
+        close(connection, code)
         return False
     connection._say(seconds_left=max(0, seconds_left()))
     connection._last_heard = time.monotonic()

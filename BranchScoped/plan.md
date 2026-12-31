@@ -140,26 +140,24 @@ Micro tests: a stranger who has the relay's password still can't join; a swapped
 
 Then run it between the two laptops, with no relay, with Alice's, and with Bob's.
 
-**The connection works by itself, and the Hub doesn't use it yet.**
-It's in [`webrtc.py`](../packages/small-sea-live/small_sea_live/webrtc.py). What we learned:
+**The Hub now uses WebRTC when Iroh can't connect, but without a relay so far.**
+The connection is in [`webrtc.py`](../packages/small-sea-live/small_sea_live/webrtc.py), and [the Hub spec](../packages/small-sea-hub/spec.md#real-time-connectivity) says how the Hub uses it.
+Rendezvous passes its story either way, with [the same app](../Experiments/rendezvous/README.md#findings-on-one-laptop-before-trying-two).
+What we learned:
 
-- Each side refuses the other if its certificate isn't the one named in the invitation or reply.
 - With our own checks, both sides noticed a stopped relay within 25 seconds.
 - If a relay's UDP address doesn't answer, it tries the next, such as TLS. That takes 5 seconds.
 - By default, `aiortc` asks Google's server for our public address. We turn that off.
 - `aiortc` gives up on a late answer after about a minute, so we make it keep waiting.
-  Without notifications, connecting can take up to 30 seconds more once Alice has Bob's reply.
-- Only one computer can answer each WebRTC invitation.
+- Only one computer can answer each WebRTC invitation, so each of Bob's computers needs its own.
 - It adds about 45 MB of video code that we don't use.
+- While connected over WebRTC, neither Hub keeps trying Iroh.
+  A session on a relay stays there even if a direct path becomes possible.
 
-How to join it to the Hub:
+Still to do: the relay's password.
 
-- Alice's Hub makes a separate WebRTC invitation for each of Bob's computers, and seals each for that computer alone.
-- Bob's Hub tries Iroh for 10 seconds, and then leaves one reply that serves both ways.
-- The first way to connect is used.
-  If Iroh connects later, it takes over, because it's direct and costs nobody anything.
-- After a loss, Alice's Hub writes a new WebRTC invitation, and Bob's answers it without asking him.
-- If only Bob has a relay, Alice's Hub must first learn of it from his reply and then write a new invitation.
+- Alice's Hub asks the relay's company for one, and seals it for Bob in the offer. His Hub does the same in his reply.
+- If only Bob has a relay, Alice's Hub first learns of it from his reply, and then writes a new invitation.
   That costs one more trip through storage.
 
 ### A hard case to think through, and not build
@@ -168,7 +166,7 @@ Alice and Bob are connected directly by Iroh, and Alice also has a relay.
 Bob moves to a network where the direct connection stops working.
 
 We expect that this is still the same session, with the same ID and end time.
-The computer that answered may already come back without asking anyone, so changing to WebRTC should need no new invitation, and Bob shouldn't have to accept again.
+The computer that answered may already come back without asking anyone, so Bob shouldn't have to accept again.
 Two things are open:
 
 - WebRTC may need another invitation and reply through storage, which could take minutes without notifications.

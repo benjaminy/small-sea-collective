@@ -22,7 +22,9 @@ def _run(story):
             try:
                 await story(host, guest)
             finally:
-                await asyncio.gather(host.close(link.STOPPED), guest.close(link.STOPPED))
+                for connection in (host, guest):
+                    webrtc.close(connection, link.STOPPED)
+                    await webrtc.finished(connection)
 
     asyncio.run(main())
 
@@ -42,15 +44,15 @@ def test_messages_pass_and_the_guest_hears_why_it_ended():
     async def story(host, guest):
         assert await _meet(host, guest) == [True, 12.5]
         biggest = b"x" * link.MAX_MESSAGE_BYTES
-        assert host.send(biggest)
-        assert await guest.receive() == biggest
+        assert webrtc.send(host, biggest)
+        assert await webrtc.receive(guest) == biggest
         with pytest.raises(ValueError):
-            host.send(biggest + b"x")
-        await host.close(link.TIME_RAN_OUT)
+            webrtc.send(host, biggest + b"x")
+        webrtc.close(host, link.TIME_RAN_OUT)
         with pytest.raises(link.Closed) as closed:
-            await guest.receive()
+            await webrtc.receive(guest)
         assert closed.value.code == link.TIME_RAN_OUT
-        assert not host.send(b"too late")
+        assert not webrtc.send(host, b"too late")
 
     _run(story)
 
@@ -71,7 +73,7 @@ def test_a_guest_must_hold_the_certificate_that_its_answer_names():
         asked = []
         with pytest.raises(link.Closed):
             await webrtc.let_in(host, swapped, lambda: asked.append("admit"), lambda: 12.5)
-        assert not asked and not host.send(b"by the main gate") and not guest._let_in.is_set()
+        assert not asked and not webrtc.send(host, b"by the main gate") and not guest._let_in.is_set()
 
     _run(story)
 
@@ -95,11 +97,11 @@ def test_a_quiet_app_stays_connected_but_a_vanished_computer_is_noticed(monkeypa
     async def story(host, guest):
         await _meet(host, guest)
         await asyncio.sleep(1.5)
-        assert host.send(b"after a long silence")
-        assert await guest.receive() == b"after a long silence"
+        assert webrtc.send(host, b"after a long silence")
+        assert await webrtc.receive(guest) == b"after a long silence"
 
         guest._say = lambda **what: True  # as if none of its checks arrived
-        assert await host.wait_closed() is None
+        assert await webrtc.wait_closed(host) is None
         guest._closed.set()
 
     _run(story)
@@ -128,3 +130,10 @@ def test_nobody_but_the_relays_we_name_is_asked_for_help():
         assert host._peer.sctp.transport.transport._connection.stun_server is None
 
     _run(story)
+
+
+def test_tailscale_addresses_can_be_left_out():
+    description = "v=0\r\n" + "".join(
+        f"a=candidate:1 1 udp 1 {ip} 50000 typ host\r\n" for ip in ("192.0.2.1", "100.64.1.2", "fd7a:115c:a1e0::1", "x.local"))
+    left = webrtc.without_tailscale(description)
+    assert [line.split()[4] for line in left.splitlines()[1:]] == ["192.0.2.1", "x.local"]

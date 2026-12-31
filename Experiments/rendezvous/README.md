@@ -100,6 +100,12 @@ With notifications they connected about 0.2 seconds after that, in all four trie
 With storage alone it took 30 to 48 seconds more, in four tries, because her Hub looks once a minute.
 This was on one computer, with Alice's Hub giving out an address where nobody listens.
 
+**If neither can reach the other with Iroh, WebRTC connects them, and the app doesn't change.** (December 30, 2026)
+With notifications that took 10.2 to 10.3 seconds from when Bob accepted, in four tries.
+With storage alone it took 45 to 57 seconds, in four tries.
+Both Hubs gave out addresses where nobody listens, but WebRTC could connect directly, on the same computer.
+So this says nothing yet about real routers, where a late answer could take up to 30 seconds more.
+
 **Finding the invitation takes far longer than connecting.**
 We timed five pairs of people at once, with and without a notification server, all on one computer.
 

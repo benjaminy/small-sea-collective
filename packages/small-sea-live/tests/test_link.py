@@ -152,7 +152,7 @@ def test_the_endpoint_listens_only_where_we_asked():
 
 
 def test_a_route_is_named_without_its_address():
-    assert {address: link._kind(address) for address in (
+    assert {address: link.kind_of(address) for address in (
         "127.0.0.1:1", "[::1]:1", "192.168.1.5:1", "[fe80::1%en0]:1", "100.101.102.103:1", "8.8.8.8:1",
         "[fd7a:115c:a1e0::1]:1", "[fd00::1]:1", "https://relay.example./",
         "[::ffff:192.168.1.5]:1")} == {

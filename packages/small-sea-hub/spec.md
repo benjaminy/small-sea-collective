@@ -542,6 +542,8 @@ There are no relays yet.
 The Hub's log says what kinds of path a session has and which it uses, such as the local network or the internet, without the address.
 `SMALL_SEA_LIVE_AVOID_TAILSCALE=true` is for trials: the Hub then doesn't offer or dial Tailscale addresses, and warns in its log if a session gets such a path anyway.
 The code is in [`live.py`](small_sea_hub/live.py), and [`link.py`](../small-sea-live/small_sea_live/link.py) wraps [Iroh](https://github.com/n0-computer/iroh-ffi), which makes the connection.
+If Iroh can't, [`webrtc.py`](../small-sea-live/small_sea_live/webrtc.py) makes one with [aiortc](https://github.com/aiortc/aiortc).
+The app isn't told which one is in use.
 
 The app opens a WebSocket at `/live` with its session token, and says whom to share with and until when, or which offer it accepts.
 The live session lasts as long as that WebSocket, so an app that crashes ends it.
@@ -558,6 +560,14 @@ Both keep trying, so it's enough if either can reach the other.
 The sender's Hub ignores a reply unless it answers an open offer and comes from a computer of the person invited, by its own view of the team.
 If two of that person's computers reply, it takes the first that it connects to, and calls the other to say so.
 An attempt to connect that fails or takes too long, or that another connection replaces, never ends the session.
+
+With `SMALL_SEA_LIVE_ON_NETWORK=true`, the offer also holds a WebRTC invitation for each of the recipient's computers, and each computer is sent only its own.
+The sender's Hub adds these just after it first writes the offer.
+A reply answers one.
+Each names the certificate that its writer will use, so both Hubs know who is there because the offer and reply were sealed and signed.
+An invitation works once, so the sender's Hub writes another after a failure or a loss, or when its addresses change, and the other Hub answers it without asking anyone.
+If both ways work at about the same time, the sender's Hub keeps Iroh's connection.
+
 The Hub that replied gives up as `unreachable` after 150 seconds if it never connects.
 It rewrites the reply if its addresses change, and clears it when the session ends.
 
@@ -575,6 +585,8 @@ The sender probably stopped, but a damaged or missing file looks the same.
 If the sender's addresses change, its Hub rewrites the offer, and the other Hub dials the new ones.
 When a session ends, the Hub tells the app at once and then takes the offer out of storage, trying again until that works.
 Iroh takes about 30 seconds to notice a lost connection.
+Over WebRTC the two Hubs check on each other every 5 seconds, and notice within about 25.
+An app that sends nothing doesn't look like a lost connection.
 
 ## Encryption Layer
 

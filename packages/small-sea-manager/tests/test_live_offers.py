@@ -54,6 +54,12 @@ def test_every_computer_of_the_recipient_can_read_an_offer_and_the_sender_cannot
     assert _open(bob, payload, alice) == _open(laptop, payload, alice) == [offer]
     assert _open(alice, payload, alice) == []
 
+    # A WebRTC invitation is good for one computer, so each gets only its own.
+    keys = [_device(computer)[1].hex() for computer in (bob, laptop)]
+    payload = _seal(alice, dataclasses.replace(offer, webrtc=dict(zip(keys, ("phone's", "laptop's")))))
+    assert [_open(computer, payload, alice)[0].webrtc for computer in (bob, laptop)] == [
+        {keys[0]: "phone's"}, {keys[1]: "laptop's"}]
+
 
 def test_an_offer_sealed_with_a_replaced_prekey_still_opens(team):
     alice, bob = team
@@ -82,7 +88,7 @@ def test_an_offer_must_agree_with_the_file_that_holds_it(team):
     alice.hear(bob)
     with pytest.raises(OffersRefused):
         _open(bob, _seal(alice, _offer(alice, bob, from_teammate_id="00" * 16)), alice)
-    for broken in ({"id": "ab"}, {"until": "soon"}, {"addresses": "127.0.0.1:1"}):
+    for broken in ({"id": "ab"}, {"until": "soon"}, {"addresses": "127.0.0.1:1"}, {"webrtc": {_device(bob)[1].hex(): 1}}):
         with pytest.raises(OffersRefused):
             _open(bob, _seal(alice, _offer(alice, bob, **broken)), alice)
 
@@ -113,6 +119,7 @@ def test_only_the_computer_that_offered_can_read_a_reply(team):
 
     assert _open(alice, seal(reply), bob) == [_offer(bob, alice), reply]
     assert _open(laptop, seal(reply), bob) == [_offer(bob, alice)]
-    for broken in ({"offer_id": "ab"}, {"addresses": "127.0.0.1:1"}, {"from_teammate_id": alice.teammate.hex()}):
+    for broken in ({"offer_id": "ab"}, {"addresses": "127.0.0.1:1"}, {"from_teammate_id": alice.teammate.hex()},
+                   {"webrtc_answer": 1}):
         with pytest.raises(OffersRefused):
             _open(alice, seal(dataclasses.replace(reply, **broken)), bob)

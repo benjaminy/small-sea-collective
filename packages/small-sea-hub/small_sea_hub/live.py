@@ -5,6 +5,11 @@ teammate's computers connects straight to it. If it can't, it leaves a sealed
 reply that says where it is, and the sender's Hub calls back. Each Hub looks
 the other up in its own view of the team, by the key that the connection proved.
 
+There are two ways to connect. Iroh (link.py) comes first. WebRTC (webrtc.py)
+joins in once Iroh hasn't worked for a while. It needs the offer and the reply
+to carry a description each, and what proves who's there is that they were
+sealed and signed. The app isn't told which one is in use.
+
 A session lasts as long as the app holds its WebSocket open, so an app that
 stops or crashes ends it. If the connection is lost, the computer that answered
 keeps dialing until the end time. Offers, replies and messages stay in memory.
@@ -16,7 +21,7 @@ from dataclasses import dataclass, field, replace
 
 import anyio
 from small_sea_hub.backend import SmallSeaSessionNotFoundExn
-from small_sea_live import link
+from small_sea_live import link, webrtc
 from small_sea_manager import live_offers
 from small_sea_manager.live_offers import Offer, Reply
 from small_sea_manager.provisioning import get_current_team_device_key
@@ -29,11 +34,18 @@ THIS_COMPUTER, ANY_NETWORK = ["127.0.0.1:0", "[::1]:0"], ["0.0.0.0:0", "[::]:0"]
 # our reply only once a minute, and may have to look twice if storage is slow.
 UNREACHABLE_SECONDS = 150
 
+DESCRIBE_SECONDS = 5  # how long a reply waits for its WebRTC part
+
 RETRY_SECONDS = 1  # between attempts to reconnect; each attempt also waits for an answer
 
 # What the other side's code means here. A lost connection has none.
 _ENDED_BY_CODE = {link.STOPPED: "stopped_there", link.TIME_RAN_OUT: "time_ran_out",
                   link.ANSWERED_ELSEWHERE: "answered_elsewhere", link.REFUSED: "refused"}
+
+
+def _way(connection):
+    """The module that made this connection. Both have the same functions for using one."""
+    return webrtc if isinstance(connection, webrtc.Connection) else link
 
 
 def _not_shared(some: list[Offer], others: list[Offer]) -> list[Offer]:
@@ -59,7 +71,7 @@ class LiveSession:
     peer_key: bytes | None = None
     team_facts: object = None
     changed: anyio.Event = field(default_factory=anyio.Event)
-    replied: anyio.Event = field(default_factory=anyio.Event)  # set when any reply changes
+    news: anyio.Event = field(default_factory=anyio.Event)  # set when any of this may have changed, or their file has
     ended: anyio.Event = field(default_factory=anyio.Event)
 
     @property
@@ -70,6 +82,11 @@ class LiveSession:
         self.state = state
         self.changed.set()
         self.changed = anyio.Event()
+        self.has_news()
+
+    def has_news(self):
+        self.news.set()
+        self.news = anyio.Event()  # so take hold of one before looking, and wait for it afterward
 
     def end(self, because: str):
         if self.ended_because is None:
@@ -84,6 +101,7 @@ class LiveSessions:
         self.wake_berth = wake_berth  # called with a berth ID whose list of sessions changed
         self.now = time.time
         self.bind_to = ANY_NETWORK if on_network else THIS_COMPUTER
+        self.webrtc = on_network  # aiortc can't listen on this computer alone
         self.tailscale = tailscale  # may live sessions use its addresses?
         self.open: list[LiveSession] = []
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
@@ -136,10 +154,10 @@ class LiveSessions:
         key = (ss_session.participant_id, ss_session.team_id, sender)
         before = self.offers.get(key, [])
         self.offers[key] = offers
-        if list(replies) != self.replies.get(key, []):
+        if offers != before or list(replies) != self.replies.get(key, []):
             self.replies[key] = list(replies)
             for session in self.open:
-                session.replied.set()
+                session.has_news()
         for berth in {o.berth_id for o in _not_shared(before, offers)}:
             self.wake_berth(berth)
 
@@ -283,9 +301,9 @@ class LiveSessions:
         async def hold(connection):
             before, session.connection = session.connection, connection
             if before is not None:
-                link.close(before, link.REPLACED)
+                _way(before).close(before, link.REPLACED)
             self._now(session, "connected")
-            code = await link.wait_closed(connection)
+            code = await _way(connection).wait_closed(connection)
             if session.connection is connection:
                 if code is None:
                     self._now(session, "interrupted")
@@ -298,17 +316,19 @@ class LiveSessions:
         def seconds_left():
             return session.ends_at - self.now()
 
-        calling = set()
+        calling, told = set(), set()
 
         async def call_back():
             """Dial the computers that say they couldn't reach us."""
             async with anyio.create_task_group() as calls:
                 while True:
-                    replied = session.replied = anyio.Event()
-                    for sender in self._replies(session).keys() - calling:
+                    news = session.news
+                    replies = self._replies(session).keys()
+                    told.intersection_update(replies)
+                    for sender in replies - calling - told:
                         calling.add(sender)
                         calls.start_soon(call, sender)
-                    await replied.wait()
+                    await news.wait()
 
         async def call(sender):
             try:
@@ -325,11 +345,51 @@ class LiveSessions:
                     connection = await link.call_back(
                         endpoint, sender, self._usable(reply.addresses), admit, seconds_left)
                     if connection is None:
-                        return  # another computer answered first, and this one now knows
+                        told.add(sender)  # that another computer answered first
+                        return
                     await hold(connection)
                 except link.Closed:
                     pass  # it may be reachable later, or have reached us meanwhile
                 await anyio.sleep(RETRY_SECONDS)
+
+        async def use_webrtc():
+            if self.webrtc:
+                async with anyio.create_task_group() as invitations:
+                    for key in devices[session.teammate_id]:
+                        invitations.start_soon(invite, key)
+
+        async def invite(key):
+            """Keep a WebRTC invitation open for this computer, and make another whenever one is used up."""
+            while session.peer_key in (None, key):
+                addresses = session.offer.addresses  # first, in case we move meanwhile
+                connection = await webrtc.invite([])
+                try:
+                    description = self._usable_description(connection.description)
+                    session.offer = replace(session.offer, webrtc={**session.offer.webrtc, key.hex(): description})
+                    await self._write_until_stored(session)
+                    answer = await answer_to(description, key, addresses)
+                    if answer and await webrtc.let_in(
+                            connection, self._usable_description(answer), lambda: admit_by_webrtc(key), seconds_left):
+                        await hold(connection)
+                except link.Closed:
+                    pass  # we could each have moved since
+                finally:
+                    self._hang_up(session, connection)
+                await anyio.sleep(RETRY_SECONDS)
+
+        async def answer_to(description, key, addresses):
+            """Wait for that computer's answer. Return None if we've moved, because then we need a new invitation."""
+            while session.offer.addresses == addresses:
+                news = session.news
+                reply = self._replies(session).get(key)
+                if reply is not None and reply.webrtc_invitation == description:
+                    return reply.webrtc_answer
+                await news.wait()
+
+        def admit_by_webrtc(key):
+            if session.state == "connected" and session.peer_key == key and _way(session.connection) is link:
+                return link.REPLACED  # Iroh got there first
+            return self._admit(session, key, bytes.fromhex(session.offer.id))
 
         async def announce():
             if session.offer.id in await self._write(session):
@@ -339,10 +399,11 @@ class LiveSessions:
             while True:
                 addresses = await link.new_addresses(endpoint, session.offer.addresses, self.tailscale)
                 session.offer = replace(session.offer, addresses=addresses)
+                session.has_news()
                 await self._write_until_stored(session)
 
         try:
-            await self._run(session, endpoint, [network, call_back, follow_addresses], attach, announce)
+            await self._run(session, endpoint, [network, call_back, follow_addresses], attach, announce, use_webrtc)
         finally:
             self._clear_later(session)
         return self.describe(session)
@@ -365,6 +426,7 @@ class LiveSessions:
 
         live = []  # usually one, but we may reach them just as they reach us
         unreached, started = anyio.Event(), self.now()
+        _private_key, own_key = get_current_team_device_key(*self._team(ss))
 
         async def dial():
             while True:
@@ -393,7 +455,7 @@ class LiveSessions:
                 self._now(session, "connected")
             try:
                 while True:
-                    await queue_in.send(await link.receive(connection))
+                    await queue_in.send(await _way(connection).receive(connection))
             except link.Closed as closed:
                 live.remove(connection)
                 refused(closed)
@@ -409,15 +471,75 @@ class LiveSessions:
         async def reply():
             """If we can't reach them, say where we are, and take their call."""
             await unreached.wait()
-            async with anyio.create_task_group() as callers:
-                callers.start_soon(listen, callers)
-                addresses = link.addresses_of(endpoint, self.tailscale)
+            addresses = link.addresses_of(endpoint, self.tailscale)
+            session.reply = Reply(
+                offer_id=offer.id, from_teammate_id=offer.to_teammate_id,
+                to_teammate_id=offer.from_teammate_id, to_device_key=sender.hex(), addresses=addresses)
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(listen, tasks)
+                if self.webrtc:
+                    tasks.start_soon(answer_by_webrtc)
+                    with anyio.move_on_after(DESCRIBE_SECONDS):  # so that one reply can hold both
+                        while not session.reply.webrtc_answer and invitation():
+                            await anyio.sleep(0.05)
                 while True:
-                    session.reply = Reply(
-                        offer_id=offer.id, from_teammate_id=offer.to_teammate_id,
-                        to_teammate_id=offer.from_teammate_id, to_device_key=sender.hex(), addresses=addresses)
+                    session.reply = replace(session.reply, addresses=addresses)
                     await self._write_until_stored(session)
                     addresses = await link.new_addresses(endpoint, addresses, self.tailscale)
+
+        def invitation():
+            """The WebRTC invitation for this computer, as the sender's file has it now, or None."""
+            latest = self._latest_offer(session)
+            return latest and latest.webrtc.get(own_key.hex())
+
+        async def answer_by_webrtc():
+            """Answer each invitation once, unless we're connected."""
+            answered = None
+            while True:
+                news = session.news
+                latest = invitation()
+                if live or latest in (None, answered):
+                    await news.wait()
+                    continue
+                answered = latest
+                try:
+                    connection = await webrtc.answer(self._usable_description(latest), [])
+                except ValueError:
+                    self.backend.logger.warning("Could not read a WebRTC invitation")
+                    continue
+                try:
+                    session.reply = replace(
+                        session.reply, webrtc_invitation=latest,
+                        webrtc_answer=self._usable_description(connection.description))
+                    await self._write_until_stored(session)
+                    left = await let_in(connection, latest)
+                    if left is None:
+                        webrtc.close(connection, link.GAVE_UP)
+                    else:
+                        await hold(connection, left)
+                except link.Closed as closed:
+                    refused(closed)
+                finally:
+                    self._hang_up(session, connection)
+
+        async def let_in(connection, answered):
+            """Wait until they let us in, or return None if they've made another invitation."""
+            left = None
+
+            async def wait():
+                nonlocal left
+                try:
+                    left = await webrtc.wait_to_be_let_in(connection)
+                except link.Closed as closed:
+                    refused(closed)
+                waiting.cancel_scope.cancel()
+
+            async with anyio.create_task_group() as waiting:
+                waiting.start_soon(wait)
+                while invitation() in (None, answered):
+                    await session.news.wait()
+                waiting.cancel_scope.cancel()
+            return left
 
         async def listen(callers):
             while (incoming := await endpoint.accept_next()) is not None:
@@ -442,6 +564,9 @@ class LiveSessions:
     def _usable(self, addresses: list[str]) -> list[str]:
         return [a for a in addresses if self.tailscale or not link.is_tailscale(a)]
 
+    def _usable_description(self, description: str) -> str:
+        return description if self.tailscale else webrtc.without_tailscale(description)
+
     async def _log_routes(self, session):
         """Log each kind of path the session has, and whenever it moves to another. Leave out the addresses."""
         opened, in_use = set(), None
@@ -456,7 +581,8 @@ class LiveSessions:
                         "Live session %s has a path that we were told to avoid", session.offer.id[:8])
             if selected and kind != in_use:
                 in_use = kind
-                self.backend.logger.info("Live session %s goes over %s", session.offer.id[:8], kind)
+                self.backend.logger.info("Live session %s goes over %s, by %s", session.offer.id[:8], kind,
+                                         "WebRTC" if _way(connection) is webrtc else "Iroh")
 
         def missed(count):
             self.backend.logger.warning(
@@ -467,13 +593,13 @@ class LiveSessions:
             connection, in_use = session.connection, None
             async with anyio.create_task_group() as tasks:
                 if connection is not None:
-                    tasks.start_soon(link.watch_routes, connection, heard, missed)
+                    tasks.start_soon(_way(connection).watch_routes, connection, heard, missed)
                 while session.connection is connection:
                     await session.changed.wait()
                 tasks.cancel_scope.cancel()
 
     def _hang_up(self, session, connection):
-        link.close(connection, link.TIME_RAN_OUT if session.ended_because == "time_ran_out" else link.STOPPED)
+        _way(connection).close(connection, link.TIME_RAN_OUT if session.ended_because == "time_ran_out" else link.STOPPED)
 
     def _now(self, session, state):
         session.set_state(state)
@@ -483,8 +609,11 @@ class LiveSessions:
         private_key, _public_key = get_current_team_device_key(*self._team(ss_session))
         return await link.open_endpoint(private_key, self.bind_to)
 
-    async def _run(self, session, endpoint, network, attach, announce=None):
-        """Run the session until it ends, with these network tasks. `announce()` must succeed first."""
+    async def _run(self, session, endpoint, network, attach, announce=None, afterward=None):
+        """Run the session until it ends, with these network tasks.
+
+        `announce()` must succeed first, and `afterward()` starts only then.
+        """
         async def watch_clock():
             while self.check(session):
                 await anyio.sleep(max(0.01, min(session.ends_at - self.now(), CHECK_SECONDS)))
@@ -502,6 +631,8 @@ class LiveSessions:
                         refusal = exn  # raised below, outside the group, which would wrap it
                         session.end("not_offered")
                 if refusal is None:
+                    if afterward is not None:
+                        tasks.start_soon(afterward)
                     tasks.start_soon(watch_clock)
                     tasks.start_soon(self._log_routes, session)
                     tasks.start_soon(attach, session)
@@ -513,6 +644,8 @@ class LiveSessions:
             with anyio.CancelScope(shield=True):
                 if session.connection is not None:
                     self._hang_up(session, session.connection)
+                    if _way(session.connection) is webrtc:
+                        await webrtc.finished(session.connection)
                 await endpoint.close()
             self.open.remove(session)
             self.wake_berth(session.offer.berth_id)
@@ -525,4 +658,4 @@ class LiveSessions:
             return "too_big"
         if not self.check(session) or session.state != "connected":
             return "not_connected"
-        return None if link.send(session.connection, message) else "not_connected"
+        return None if _way(session.connection).send(session.connection, message) else "not_connected"

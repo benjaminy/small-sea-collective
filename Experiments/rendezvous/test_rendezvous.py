@@ -101,9 +101,11 @@ def test_a_position_disappears_at_the_end_even_if_the_hub_says_nothing():
     assert alice.line() == "You can't see where Alice is: time ran out."
 
 
-def test_three_people_find_each_other(team, tmp_path):
+@pytest.mark.parametrize("ways", [{}, {"on_network": True, "hidden": True}], ids=["iroh", "webrtc"])
+def test_three_people_find_each_other(team, tmp_path, ways):
+    """The app is the same, whichever way the Hubs connect."""
     alice, bob, carol = team.alice, team.bob, team.carol
-    with hubs(alice, bob, carol) as running:
+    with hubs(alice, bob, carol, **ways) as running:
         # Bob joined before Carol did, so he hasn't heard of her yet.
         anyio.run(running[0].manager().push_team, TEAM)
         learn_core_from(running[1], alice)
@@ -140,7 +142,7 @@ def test_three_people_find_each_other(team, tmp_path):
                 assert carol.teammate_id not in bobs.sharing
 
                 # Bob's laptop wakes, and finds an invitation that his phone has answered.
-                with hubs(laptop) as (laptop_hub,):
+                with hubs(laptop, **ways) as (laptop_hub,):
                     async with _apps(laptop_hub) as (laptops,):
                         (invitation,) = await _until(laptops.invitations, "the laptop found the invitation")
                         await laptops.follow(invitation)

@@ -40,6 +40,7 @@ class Closed(Exception):
 # Tailscale gives each computer an address in both.
 _TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 TAILSCALE = "Tailscale, or an internet provider's shared addresses"
+RELAY = "a relay"
 
 
 class _BindTo(iroh.Preset):
@@ -98,7 +99,7 @@ class _OnPath(iroh.PathEventCallback):
         if event.is_lagged():
             self.loop.call_soon_threadsafe(self.missed, event.missed)
         if event.is_opened() or event.is_selected():
-            self.loop.call_soon_threadsafe(self.heard, _kind(event.remote_addr), event.is_selected())
+            self.loop.call_soon_threadsafe(self.heard, kind_of(event.remote_addr), event.is_selected())
 
 
 async def watch_routes(connection: iroh.Connection, heard: Callable[[str, bool], None],
@@ -113,7 +114,7 @@ async def watch_routes(connection: iroh.Connection, heard: Callable[[str, bool],
     watch = connection.watch_path_events(_OnPath(loop, heard, missed))
     try:
         for path in connection.paths():  # those that opened before we were listening
-            heard(_kind(path.remote_addr), path.is_selected)
+            heard(kind_of(path.remote_addr), path.is_selected)
         await asyncio.Event().wait()
     finally:
         await asyncio.shield(watch.stop())
@@ -129,11 +130,11 @@ def is_tailscale(address: str) -> bool:
     return any(_ip(address) in network for network in _TAILSCALE)
 
 
-def _kind(address: str) -> str:
+def kind_of(address: str) -> str:
     try:
         ip = _ip(address)
     except ValueError:
-        return "a relay"  # it has a URL instead
+        return RELAY  # it has a URL instead
     if ip.is_loopback:
         return "this computer"
     if is_tailscale(address):

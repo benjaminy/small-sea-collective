@@ -36,6 +36,7 @@ TEAM, APP = "Festival", "Rendezvous"
 
 # A Hub whose clock is wrong by the number of seconds in its second argument, and
 # which may give out an address where nobody can reach it, as if behind a strict router.
+# If nobody can reach the other Hub either, only WebRTC is left, on loopback here.
 HUB = """
 import sys, time, uvicorn
 import small_sea_hub.live as live
@@ -45,6 +46,9 @@ class Clock:
 live.time = Clock
 if sys.argv[3] == "hidden":
     live.link.addresses_of = lambda endpoint, tailscale=True: ["127.0.0.1:9"]
+    import aioice.ice
+    aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"]
+    live.webrtc.CHECK_SECONDS, live.webrtc.LOST_SECONDS = 0.5, 3
 uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """
 
@@ -205,11 +209,11 @@ def state(socket, wanted, timeout=15):
 
 
 @contextlib.contextmanager
-def hubs(*people, bob_clock=0):
+def hubs(*people, bob_clock=0, **settings):
     running = []
     try:
         for person in people:
-            running.append(Hub(person, bob_clock if person.name == "bob" else 0))
+            running.append(Hub(person, bob_clock if person.name == "bob" else 0, **settings))
         yield running
     finally:
         for hub in running:

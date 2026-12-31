@@ -18,7 +18,7 @@ import json
 import secrets
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from small_sea_manager import provisioning as p
 
@@ -37,6 +37,8 @@ class Offer:
     to_teammate_id: str
     until: float  # by the sender's clock
     addresses: list[str]
+    # A WebRTC invitation for each of the recipient's computers, by device key. Each is sent only its own.
+    webrtc: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,8 @@ class Reply:
     to_teammate_id: str
     to_device_key: str
     addresses: list[str]
+    webrtc_invitation: str = ""  # the one that this answers, because the sender may since have made another
+    webrtc_answer: str = ""
 
 
 def live_path(sender_device_key_id: bytes) -> str:
@@ -97,8 +101,11 @@ def seal(root_dir, participant_hex, team_name, offers: list[Offer],
                         bundles.append((key, bundle))
                 if not bundles:
                     unsent.add(offer_id)
-                envelopes += [_seal(header, bundle, {"for_device": key.hex(), kind: asdict(message)})
-                              for key, bundle in bundles]
+                for key, bundle in bundles:
+                    contents = asdict(message)
+                    if kind == "offer":
+                        contents["webrtc"] = {k: v for k, v in message.webrtc.items() if k == key.hex()}
+                    envelopes.append(_seal(header, bundle, {"for_device": key.hex(), kind: contents}))
     finally:
         engine.dispose()
     secrets.SystemRandom().shuffle(envelopes)
@@ -149,11 +156,13 @@ def unseal(root_dir, participant_hex, team_name, payload: bytes, *,
         try:
             if "reply" in contents:
                 found, kept = Reply(**contents["reply"]), replies
-                valid = found.to_device_key == public_key.hex() and len(bytes.fromhex(found.offer_id)) == 32
+                valid = (found.to_device_key == public_key.hex() and len(bytes.fromhex(found.offer_id)) == 32
+                         and isinstance(found.webrtc_invitation, str) and isinstance(found.webrtc_answer, str))
             else:
                 found, kept = Offer(**contents["offer"]), offers
                 valid = (len(bytes.fromhex(found.id)) == 32 and isinstance(found.berth_id, str)
-                         and type(found.until) in (int, float))
+                         and type(found.until) in (int, float) and isinstance(found.webrtc, dict)
+                         and all(isinstance(v, str) for v in found.webrtc.values()))
             valid = (valid and (contents["for_device"], found.from_teammate_id, found.to_teammate_id) == (
                 public_key.hex(), sender_teammate_id.hex(), self_in_team.hex())
                 and isinstance(found.addresses, list) and all(isinstance(a, str) for a in found.addresses))
