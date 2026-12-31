@@ -322,6 +322,7 @@ async def test_once_one_computer_is_in_the_others_invitation_closes_until_it_ans
 
     class Connection:
         has_relay = True
+        knows_public_address = False
 
         def __init__(self):
             invited.append(self)

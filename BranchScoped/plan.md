@@ -212,7 +212,8 @@ Decide this before the Manager gets a screen for relays.
 
 **Whatever we choose, one fix costs no privacy.**
 WebRTC seems to wait 5 seconds for a public address from a network that never answers, perhaps Tailscale's.
-Confirm that first. If it's right, stop asking from there.
+**Confirmed on the home laptop:** Cloudflare's server answers over the home network in 0.01 seconds, and never answers a question sent from Tailscale's address.
+So stop asking from there.
 
 ### A hard case to think through, and not build
 
@@ -225,6 +226,49 @@ Two things are open:
 
 - WebRTC may need another invitation and reply through storage, which could take minutes without notifications.
 - The relay's company would now see both people's internet addresses. Should that happen without telling them?
+
+## A team without a relay
+
+Most teams will start without one, so what can they have? Two experiments, in this order.
+
+### First: ask for our public address
+
+A relay did two jobs in round C. It told each laptop its public address, and it stood by to carry messages, which it never had to do.
+The first job alone needs only an address lookup (STUN), a tiny service that some companies give away.
+[Cloudflare's](https://developers.cloudflare.com/realtime/turn/faq/) is "free and unlimited", and on December 31, 2026 it answered us without an account.
+
+**Built.** A setting names the server, and one person's is enough for both.
+In micro tests, two Hubs that must ask for their addresses connect with it and don't without it.
+**Next:** round B again, as B2 in [the script](two-laptops.md).
+Our guess is that it connects directly.
+
+Some routers use a different public port for each destination, and then a lookup doesn't help.
+Two laptops can't tell us how common that is. [Tailscale's essay](https://tailscale.com/blog/how-nat-traversal-works) explains the cases.
+
+### Second: carry messages through storage
+
+If no direct path exists, Alice's Hub can overwrite one small sealed file every 2 seconds, and Bob's can check it every second.
+That's good enough for positions, turn-based games or slow chat, and not for voice or live cursors.
+
+- **Start slow, then speed up.** Tailscale starts on its own relays and moves to a direct path when it finds one.
+  Bob could see Alice's position in a few seconds through storage while the Hubs go on looking for something faster.
+  The Hub can't move a live session between ways yet.
+- **Make temporary keys for each session.** Each Hub puts the public half of a new key in its offer or reply, and deletes the private half afterwards.
+  Then a laptop's lasting keys, stolen later, don't open what the storage company kept.
+  Use an existing design, such as [Noise](https://noiseprotocol.org/noise.html). Don't invent one.
+  Offers and replies are sealed with keys that last longer, so check that nothing in them is enough to open the messages.
+- **Number and date each message.** The storage company can't forge one, but it can hold some back or repeat old ones. The screen shows how old a position is.
+- **What encryption doesn't hide:** that Alice writes a small file every 2 seconds, from where, and when she stops, and which addresses read it.
+  Cloudflare sees much the same when it runs a relay, so this can be an ordinary path that the screen names.
+  A team that minds could send its Hub's traffic through something like Tor, which is a different experiment.
+- **ntfy only announces that a session has started.** [ntfy.sh allows 250 messages a day](https://docs.ntfy.sh/publish/#limitations) from one address, or about 8 minutes at this rate. A team's own ntfy server could carry everything.
+- **Be a modest guest.** We found no limit or rule that this breaks, read December 31, 2026.
+  But Cloudflare's terms forbid an "undue burden", and Backblaze's forbid use "outside its intended design", as it judges.
+  So the Hub slows down when it's told to, and stops when the session ends.
+
+Measure first, before building any of it into the Hub: 10 minutes each on R2, Drive and Dropbox, with made-up positions and the test accounts.
+How old is each position when Bob reads it, how often is a request refused, and what does it cost?
+Our guess: 1 to 2 seconds old on R2, and 2 to 3 on Drive and Dropbox.
 
 ## 5. Write down what the two had in common
 

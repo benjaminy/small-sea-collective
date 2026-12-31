@@ -43,6 +43,7 @@ It also can't see a path that opened and closed in the moment before it began to
 If a laptop sends its ordinary traffic through Tailscale (an exit node or a subnet route), the log can't tell, so turn that off first.
 
 With `--away` or `join`, `--relay FILE` gives the people on that laptop a relay, and `--relay-only` lets nothing but a relay connect them.
+`--lookup URL` names a server that tells both laptops their public addresses.
 [`relay.py`](../../packages/small-sea-hub/small_sea_hub/relay.py) says what the file holds.
 
 When you stop, each Hub's log is copied to `Scratch/rendezvous/`.
@@ -194,18 +195,19 @@ These are the seconds from when Bob accepted until he was connected:
 
 **A relay can help two computers connect directly.**
 With Alice's relay configured, all three sessions went straight between the laptops, and the relay carried none of them.
-Without it, they never connected.
+Without it, our one try failed.
 We think that's because our Hubs then have nobody to ask for their public addresses: we turned off Iroh's relays, and the server that WebRTC would ask.
-We haven't tested that explanation, or tried a pair of routers that blocks direct connections.
+We can now test that explanation, with `--lookup`. We haven't tried a pair of routers that blocks direct connections.
 
 **The relay's company learns both laptops' addresses even when it carries nothing.**
 Both Hubs contacted Cloudflare in every session that had a relay, including the three that then went directly.
 
 **Connecting is slower than on one laptop, mostly because of fixed waits.**
-This comes from reading the code and comparing the rounds, not from a test of its own.
+Except where noted, this comes from reading the code and comparing the rounds, not from a test of its own.
 
 - Bob's Hub gives Iroh 10 seconds to itself before it prepares WebRTC.
 - To learn the laptop's public address, WebRTC asks from each of its network addresses, and waits up to 5 seconds for all the answers.
+  On the home laptop, Cloudflare's server answered in 0.01 seconds over the home network, and a question sent from Tailscale's address got no answer in 5.
   With only the relay allowed it doesn't ask, and both Hubs were ready about 5 seconds sooner.
 - If the relay is Bob's, Alice's Hub learns of it from his reply, and both Hubs prepare a second time.
 

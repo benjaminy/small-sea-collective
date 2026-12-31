@@ -24,6 +24,7 @@ import tomllib
 from pathlib import Path
 
 import httpx
+from small_sea_live.webrtc import is_lookup
 
 # Cloudflare allows no more. A longer session gets a new password when it's cut off and reconnects.
 MOST_SECONDS = 48 * 60 * 60
@@ -40,6 +41,14 @@ def configured(path: str, logger) -> "Relay | None":
     except (OSError, ValueError) as exn:
         logger.warning("Live sessions won't use a relay, because its file can't be used: %s", exn)
         return None
+
+
+def configured_lookup(url: str, logger) -> list[dict]:
+    """The server that tells us our public address, in the form that small_sea_live.webrtc takes. Empty if there's none."""
+    if url and not is_lookup(url):
+        logger.warning("Live sessions won't look up our public address, because this isn't a STUN server's URL: %s", url)
+        return []
+    return [{"urls": [url]}] if url else []
 
 
 class Relay:

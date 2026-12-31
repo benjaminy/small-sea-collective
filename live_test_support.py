@@ -40,6 +40,7 @@ TEAM, APP = "Festival", "Rendezvous"
 # which may give out an address where nobody can reach it, as if behind a strict router.
 # If nobody can reach the other Hub either, only WebRTC is left, on loopback here.
 # Or it may have no address of its own at all, so that only a relay is left.
+# Or it may have to ask a server for its address, as if behind an ordinary home router.
 HUB = """
 import sys, time, uvicorn
 import small_sea_hub.live as live
@@ -50,8 +51,11 @@ live.time = Clock
 if sys.argv[3]:
     live.link.addresses_of = lambda endpoint, tailscale=True: ["127.0.0.1:9"]
     import aioice.ice
-    aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if sys.argv[3] == "hidden" else []
-if sys.argv[3] == "hidden":
+    aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if sys.argv[3] in ("hidden", "must ask") else []
+if sys.argv[3] == "must ask":
+    live.LiveSessions._usable_description = lambda self, text: "".join(
+        line for line in text.splitlines(keepends=True) if " typ host" not in line)
+if sys.argv[3] in ("hidden", "must ask"):
     live.webrtc.CHECK_SECONDS, live.webrtc.LOST_SECONDS = 0.5, 3
 uvicorn.run("small_sea_hub.server:app", host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """
@@ -123,16 +127,17 @@ def festival(minio, ntfy_url=None):
 
 class Hub:
     def __init__(self, person, clock_offset=0, bare=False, look_every=1, on_network=False, local_only=True, avoid_tailscale=False,
-                 hidden=False, relay_only=False, relay=None):
+                 hidden=False, relay_only=False, relay=None, must_ask=False, lookup=None):
         self.person = person
         (port,) = reserve_ports([None])
         env = {**os.environ, "SMALL_SEA_ROOT_DIR": str(person.root), "SMALL_SEA_AUTO_APPROVE_SESSIONS": "true",
                "SMALL_SEA_WATCHER_INTERVAL": str(look_every),
                **({"SMALL_SEA_LIVE_ON_NETWORK": "true"} if on_network else {}),
                **({"SMALL_SEA_LIVE_AVOID_TAILSCALE": "true"} if avoid_tailscale else {}),
-               **({"SMALL_SEA_LIVE_RELAY": str(relay)} if relay else {})}
+               **({"SMALL_SEA_LIVE_RELAY": str(relay)} if relay else {}),
+               **({"SMALL_SEA_LIVE_LOOKUP": lookup} if lookup else {})}
         self.process = subprocess.Popen([*(LOCAL_ONLY if local_only else []), sys.executable, "-c", HUB, str(port), str(clock_offset),
-                                         "relay only" if relay_only else "hidden" if hidden else ""], env=env)
+                                         "relay only" if relay_only else "must ask" if must_ask else "hidden" if hidden else ""], env=env)
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
         until(self._answers, "the Hub started")
         if bare:
@@ -214,13 +219,14 @@ def state(socket, wanted, timeout=15):
 
 
 @contextlib.contextmanager
-def hubs(*people, bob_clock=0, relays=None, **settings):
-    """`relays` gives the file that holds a person's relay key, by their name."""
+def hubs(*people, bob_clock=0, relays=None, lookups=None, **settings):
+    """By a person's name, `relays` gives the file that holds their relay key, and `lookups` a STUN server's URL."""
     running = []
     try:
         for person in people:
             running.append(Hub(person, bob_clock if person.name == "bob" else 0,
-                               relay=(relays or {}).get(person.name), **settings))
+                               relay=(relays or {}).get(person.name),
+                               lookup=(lookups or {}).get(person.name), **settings))
         yield running
     finally:
         for hub in running:

@@ -50,7 +50,7 @@ Every round uses the same five steps. Only the options change.
 
    ```
    scp $HOME_MAC:Repos/small-sea-collective/Scratch/rendezvous/bob.tar.gz Scratch/
-   python Experiments/rendezvous/try_it.py join Scratch/bob.tar.gz OPTIONS-WITHOUT-RELAY
+   python Experiments/rendezvous/try_it.py join Scratch/bob.tar.gz OPTIONS-WITHOUT-RELAY-OR-LOOKUP
    ```
 
    In a second terminal: `python Experiments/rendezvous/try_it.py open bob`
@@ -69,9 +69,14 @@ Bob's file holds private keys, so use it only for these made-up people.
 | --- | --- | --- | --- |
 | A | none | That the logs notice Tailscale | Under a second, over Tailscale |
 | B | `--avoid-tailscale` | Whether two real routers let them connect with nothing extra | It may well fail |
+| B2 | `--avoid-tailscale --lookup stun:stun.cloudflare.com:3478` | Whether knowing their public addresses is all that B lacked | Directly over the internet, in about 17 seconds, as in C |
 | C | `--avoid-tailscale --relay ~/.config/small-sea/providers.toml` | What a relay adds, and what it hears if they connect directly anyway | If B worked, the same as B. If not, about 11 seconds, over the relay |
 | D | C's options and `--relay-only` | That Cloudflare's relay works between two real places | About 11 seconds, over the relay |
 | E | `--away alice`, with D's options | That it doesn't matter who brings the relay | About 12 seconds |
+
+B2 needs no account and no key. Like `--relay`, `--lookup` is only for the home laptop: Bob's Hub learns of it from the invitation.
+Cloudflare sees both laptops' internet addresses, as in C, D and E.
+B2 counts only if both logs say `without a relay, and knows our public address`.
 
 In E, Alice is on the laptop that's away and Bob is at home, so `scp` and `join` use `alice.tar.gz`, and the relay is Bob's.
 It has to be D's options, because otherwise a direct connection could hide the answer.

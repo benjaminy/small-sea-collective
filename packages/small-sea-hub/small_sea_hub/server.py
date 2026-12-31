@@ -795,7 +795,8 @@ async def lifespan(app: FastAPI):
     app.state.live = LiveSessions(
         app.state.backend, lambda berth: _pulse_berth_event(app, berth),
         on_network=settings.live_on_network, tailscale=not settings.live_avoid_tailscale,
-        relay=relay.configured(settings.live_relay, app.state.backend.logger))
+        relay=relay.configured(settings.live_relay, app.state.backend.logger),
+        lookup=relay.configured_lookup(settings.live_lookup, app.state.backend.logger))
     app.state.logger = app.state.backend.logger
     logger = app.state.backend.logger
     logger.info("Starting up...")

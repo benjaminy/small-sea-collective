@@ -35,7 +35,7 @@ THIS_COMPUTER, ANY_NETWORK = ["127.0.0.1:0", "[::1]:0"], ["0.0.0.0:0", "[::]:0"]
 # our reply only once a minute, and may have to look twice if storage is slow.
 UNREACHABLE_SECONDS = 150
 
-# How much longer if we have a relay. If they don't, their Hub first learns of
+# How much longer if we have a relay or an address lookup. If they don't, their Hub first learns of
 # ours from our reply, and then we need another invitation and reply.
 RELAY_SECONDS = 120
 
@@ -63,6 +63,11 @@ def _way(connection):
 def _not_shared(some: list[Offer], others: list[Offer]) -> list[Offer]:
     """The offers that are in one list and not the other."""
     return [o for o in some if o not in others] + [o for o in others if o not in some]
+
+
+def _more(theirs: list[dict], ours: list[dict]) -> list[dict]:
+    """What a teammate's relays add to ours. One address lookup is enough, so if we have any, theirs adds nothing."""
+    return [r for r in theirs if "username" in r or not ours]
 
 
 class LiveRefused(Exception):
@@ -110,7 +115,7 @@ class LiveSession:
 
 
 class LiveSessions:
-    def __init__(self, backend, wake_berth, on_network=False, tailscale=True, relay=None):
+    def __init__(self, backend, wake_berth, on_network=False, tailscale=True, relay=None, lookup=()):
         self.backend = backend
         self.wake_berth = wake_berth  # called with a berth ID whose list of sessions changed
         self.now = time.time
@@ -118,6 +123,7 @@ class LiveSessions:
         self.webrtc = on_network  # aiortc can't listen on this computer alone
         self.tailscale = tailscale  # may live sessions use its addresses?
         self.relay = relay  # this person's own, if they have one (see relay.py)
+        self.lookup = list(lookup)  # likewise, a server that tells us our public address
         self.open: list[LiveSession] = []
         self.offers: dict[tuple, list[Offer]] = {}  # (participant, team ID, sender's device key) → offers
         self.replies: dict[tuple, list[Reply]] = {}  # likewise, from computers that couldn't reach us
@@ -390,7 +396,7 @@ class LiveSessions:
                         session.offer, relays=ours, seconds_left=max(0, seconds_left()), webrtc={**session.offer.webrtc, key.hex(): description})
                     await self._write_until_stored(session)
                     self._log_prepared(session, connection)
-                    answer = await answer_to(description, key, addresses, None if connection.has_relay else theirs)
+                    answer = await answer_to(description, key, addresses, ours, None if connection.has_relay else theirs)
                     if answer:
                         if await webrtc.let_in(connection, self._usable_description(answer),
                                                lambda: admit_by_webrtc(key), seconds_left):
@@ -410,16 +416,16 @@ class LiveSessions:
             """Does this computer need an invitation? Once another is let in, only if it answers too, so that we can tell it."""
             return session.peer_key in (None, key) or key in self._replies(session)
 
-        async def answer_to(description, key, addresses, tried):
+        async def answer_to(description, key, addresses, ours, tried):
             """Wait for that computer's answer. Return None if we need a new invitation first.
 
-            That's when we've moved, or have no relay and it now offers others than those we `tried`.
+            That's when we've moved, or have no relay and it now offers something other than what we `tried`.
             Return None too if it no longer needs one.
             """
             while session.offer.addresses == addresses and wanted(key):
                 news = session.news
                 reply = self._replies(session).get(key)
-                if reply is not None and tried is not None and reply.relays != tried:
+                if reply is not None and tried is not None and _more(reply.relays, ours) != _more(tried, ours):
                     return None
                 if reply is not None and reply.webrtc_invitation == description:
                     return reply.webrtc_answer
@@ -465,7 +471,7 @@ class LiveSessions:
 
         live = []  # usually one, but we may reach them just as they reach us
         unreached, started = anyio.Event(), self.now()
-        patience = UNREACHABLE_SECONDS + (RELAY_SECONDS if self.relay else 0)
+        patience = UNREACHABLE_SECONDS + (RELAY_SECONDS if self.relay or self.lookup else 0)
         _private_key, own_key = get_current_team_device_key(*self._team(ss))
 
         async def dial():
@@ -610,7 +616,7 @@ class LiveSessions:
         return description if self.tailscale else webrtc.without_tailscale(description)
 
     async def _own_relays(self, session) -> list[dict]:
-        """This person's relay, with a password that outlasts the session. Empty if they have none, or it fails."""
+        """This person's address lookup and relay, as far as they have them and they work. The password outlasts the session."""
         if self.relay is not None and session.relays_until - self.now() < SPARE_SECONDS:
             # Until we connect to the sender, only they know when it ends.
             left = session.offer.seconds_left if session.ends_at == float("inf") else session.ends_at - self.now()
@@ -620,12 +626,14 @@ class LiveSessions:
                 session.relays_until = self.now() + seconds
             except Exception as exn:  # we may still connect without it
                 self.backend.logger.warning("Could not get a password for our relay: %s", type(exn).__name__)
-                return []
-        return session.relays
+                return self.lookup
+        return self.lookup + session.relays
 
     def _log_prepared(self, session, connection):
-        self.backend.logger.info("Live session %s is ready for WebRTC, %s", session.offer.id[:8],
-                                 "and a relay has heard from us" if connection.has_relay else "without a relay")
+        self.backend.logger.info("Live session %s is ready for WebRTC, %s, %s", session.offer.id[:8],
+                                 "and a relay has heard from us" if connection.has_relay else "without a relay",
+                                 "and knows our public address" if connection.knows_public_address
+                                 else "and doesn't know our public address")
 
     async def _log_routes(self, session):
         """Log each kind of path the session has, and whenever it moves to another. Leave out the addresses."""

@@ -75,6 +75,11 @@ class Connection:
         """Did a relay give us an address?"""
         return " typ relay" in self.description
 
+    @property
+    def knows_public_address(self) -> bool:
+        """Did a server tell us how we look from the internet? It could be wrong for everyone but that server."""
+        return " typ srflx" in self.description
+
     def _state_changed(self):
         if self._peer.connectionState in ("failed", "closed"):
             self._end(None)
@@ -236,6 +241,11 @@ def without_tailscale(description: str) -> str:
             return True  # a name
 
     return "".join(line for line in description.splitlines(keepends=True) if keep(line))
+
+
+def is_lookup(url: str) -> bool:
+    """Is this a server that only tells us our public address (STUN), and doesn't pass messages on?"""
+    return url.startswith("stun:") and _readable(url)
 
 
 def _readable(url: str) -> bool:

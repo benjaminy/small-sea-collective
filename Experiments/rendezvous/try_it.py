@@ -101,11 +101,11 @@ def _opened(hub):
     return str(hub.http.base_url).rstrip("/"), hub.app["Authorization"].removeprefix("Bearer ")
 
 
-def start(ntfy, away, address, relay, **reach):
+def start(ntfy, away, address, relay, lookup, **reach):
     FOLDER.mkdir(parents=True, exist_ok=True)
     try:
         with (_services(ntfy, (address or _my_address()) if away else "127.0.0.1") as services,
-              _festival(*services, away=away, relay=relay, **reach) as (_people, running)):
+              _festival(*services, away=away, relay=relay, lookup=lookup, **reach) as (_people, running)):
             if away:
                 print(f"\nCopy {FOLDER / away}.tar.gz to the other laptop, and there run:\n")
                 print(f"  PATH=\"$PWD/.venv/bin:$PATH\" python Experiments/rendezvous/try_it.py join {away}.tar.gz"
@@ -281,6 +281,8 @@ if __name__ == "__main__":
                         help="with --away or join: keep live sessions off Tailscale. Storage may still use it")
     parser.add_argument("--relay", metavar="FILE",
                         help="with --away or join: a file with the key to a relay for the people here (see relay.py in the Hub)")
+    parser.add_argument("--lookup", metavar="URL",
+                        help="with --away or join: a server that tells the people here their public address, such as stun:stun.cloudflare.com:3478")
     parser.add_argument("--relay-only", action="store_true",
                         help="with --away or join: hide this computer's own addresses, so that only a relay can connect them")
     parser.add_argument("--ntfy", action="store_true", help="use a local notification server, in Docker")
@@ -288,11 +290,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     reach = {"avoid_tailscale": args.avoid_tailscale, "relay_only": args.relay_only}
     if args.what == "start":
-        start(args.ntfy, args.away, args.address, args.relay, **reach)
+        start(args.ntfy, args.away, args.address, args.relay, args.lookup, **reach)
     elif args.what == "time":
         time_it(args.ntfy, args.times)
     elif args.what == "join" and args.name:
-        join(args.name, relay=args.relay, **reach)
+        join(args.name, relay=args.relay, lookup=args.lookup, **reach)
     elif args.name not in WHERE:
         parser.error("say whose app to open, such as: open alice")
     else:

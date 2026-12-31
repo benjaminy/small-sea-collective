@@ -539,6 +539,7 @@ By default the Hub accepts live connections only from its own computer.
 With `SMALL_SEA_LIVE_ON_NETWORK=true` it accepts them from the network too, which so far we've tried only between Hubs on one computer.
 Either way, apps can reach the Hub's own API only from the same computer.
 Then `SMALL_SEA_LIVE_RELAY=<file>` lets it use this person's relay, either Cloudflare's or one they run. [`relay.py`](small_sea_hub/relay.py) says what the file holds.
+`SMALL_SEA_LIVE_LOOKUP=<URL>`, such as `stun:stun.cloudflare.com:3478`, names a server that tells the Hub its public address, which is often all that two home networks need to connect directly.
 The Hub's log says what kinds of path a session has and which it uses, such as the local network or the internet, without the address.
 `SMALL_SEA_LIVE_AVOID_TAILSCALE=true` is for trials: the Hub then doesn't offer or dial Tailscale addresses, and warns in its log if a session gets such a path anyway.
 The code is in [`live.py`](small_sea_hub/live.py), and [`link.py`](../small-sea-live/small_sea_live/link.py) wraps [Iroh](https://github.com/n0-computer/iroh-ffi), which makes the connection.
@@ -580,14 +581,17 @@ A password can last at most 48 hours, which is Cloudflare's limit, so a longer s
 If only the one who accepts has a relay, the sender's Hub learns of it from the reply and writes a new invitation, which takes another trip through storage.
 Whoever runs the relay sees both computers' internet addresses, and when and how much they send, but not what.
 Both Hubs ask the relay for an address as soon as they prepare for WebRTC, so it sees them even if they then connect directly.
-The log says when a relay has heard from this Hub.
+The log says when a relay has heard from this Hub, and whether it knows its public address.
 If the file can't be used, the Hub warns in its log and works without a relay.
+
+One person's address lookup is enough for both, in the same way, and it needs no password.
+Whoever runs that server sees both computers' internet addresses and when they prepare to connect, and nothing after that except the packets that keep an invitation open.
 
 Once one computer is let in, the sender's Hub closes its invitations to the others, and writes a new one only if one of them answers, to tell it that it's too late.
 It keeps one ready for the computer that's connected, in case the connection is lost.
-While an invitation waits, the Hub sends the relay a packet every 15 seconds.
+While an invitation waits, the Hub sends the relay or the lookup server a packet every 15 seconds.
 
-The Hub that replied gives up as `unreachable` after 150 seconds if it never connects, or 270 if its person has a relay.
+The Hub that replied gives up as `unreachable` after 150 seconds if it never connects, or 270 if its person has a relay or an address lookup.
 It rewrites the reply if its addresses change, and clears it when the session ends.
 
 Whoever can read a teammate's storage sees that this file changed and how many envelopes it holds, but not whether they are offers or replies.

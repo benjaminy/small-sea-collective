@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     live_on_network: bool = False  # let teammates' computers reach this one for live sessions
     live_avoid_tailscale: bool = False  # for trials: don't offer or dial Tailscale addresses, and warn if one is used
     live_relay: str = ""  # a file with the key to a relay for live sessions (see relay.py); empty means none
+    live_lookup: str = ""  # a server that tells us our public address, such as stun:example.org:3478; empty means none
     look_interval: int = 300  # seconds between telling waiting apps to look in storage anyway; 0 never does
 
     def get_root_dir(self) -> str:
