@@ -927,11 +927,12 @@ def create_app(
     ):
         mgr = _mgr(request)
         try:
-            token = mgr.create_invitation(
-                team_name,
-                invitee_label=invitee_label or None,
-                role=role,
-            )
+            async with mgr.publishing(team_name):
+                token = mgr.create_invitation(
+                    team_name,
+                    invitee_label=invitee_label or None,
+                    role=role,
+                )
             error = None
         except Exception as e:
             token = None
@@ -959,7 +960,8 @@ def create_app(
     async def revoke_invitation(request: Request, team_name: str, inv_id: str):
         mgr = _mgr(request)
         try:
-            mgr.revoke_invitation(team_name, inv_id)
+            async with mgr.publishing(team_name):
+                mgr.revoke_invitation(team_name, inv_id)
             notice = "Invitation revoked."
             error = None
         except Exception as e:
@@ -973,7 +975,8 @@ def create_app(
     async def approve_invitation(request: Request, team_name: str, inv_id: str):
         mgr = _mgr(request)
         try:
-            mgr.endorse_admission(team_name, inv_id)
+            async with mgr.publishing(team_name):
+                mgr.endorse_admission(team_name, inv_id)
             notice = "Endorsement recorded."
             error = None
         except Exception as e:
@@ -987,7 +990,8 @@ def create_app(
     async def finalize_invitation(request: Request, team_name: str, inv_id: str):
         mgr = _mgr(request)
         try:
-            mgr.finalize_admission(team_name, inv_id)
+            async with mgr.publishing(team_name):
+                mgr.finalize_admission(team_name, inv_id)
             notice = "Admission finalized."
             error = None
         except Exception as e:
@@ -1204,7 +1208,8 @@ def create_app(
         mgr = _mgr(request)
         admission_package_token = None
         try:
-            result = mgr.complete_invitation_acceptance(team_name, acceptance_token)
+            async with mgr.publishing(team_name):
+                result = mgr.complete_invitation_acceptance(team_name, acceptance_token)
             notice = "Acceptance recorded. " + _ROUTE_DELIVERY_NOTICE[
                 result["route_delivery"]
             ]

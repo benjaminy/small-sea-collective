@@ -10,10 +10,13 @@ from fastapi.templating import Jinja2Templates
 from small_sea_client import client as hub_client
 
 from ssc_files import sync, files
+from ssc_files.preview import merge_preview, open_merge
+from ssc_files.watch import display_path
 
 _template_dir = pathlib.Path(__file__).parent / "templates"
 _static_dir = pathlib.Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=_template_dir)
+templates.env.filters["filename"] = display_path
 
 
 def create_app(
@@ -115,6 +118,9 @@ def create_app(
                     peer["teammate_id"],
                     current_signal_count=int(peer.get("signal_count", 0)),
                 )
+                if peer["update_status"].ready_to_merge:
+                    peer["preview"] = merge_preview(
+                        vr, ph, _team_context(request, team_name), niche_id, peer["teammate_id"])
         except sync.FilesSyncError:
             peers = []
         return peers
@@ -129,6 +135,7 @@ def create_app(
                 "niche_name": _label(request, team_name, niche_id),
                 "team_session_status": _session_state(request, team_name),
                 "peers": await _build_peers(request, team_name, niche_id),
+                "open_merge": open_merge(_vr(request), _ph(request), _team_context(request, team_name), niche_id),
             },
         )
 
@@ -228,6 +235,7 @@ def create_app(
                 "from_teammate_id": from_teammate_id,
                 "team_session_status": team_session_status,
                 "peers": peers,
+                "open_merge": open_merge(vr, ph, context, niche_id),
             },
         )
 
@@ -690,6 +698,7 @@ def create_app(
         team_name: str,
         niche_id: str = Depends(_niche_id),
         from_teammate_id: str = Form(...),
+        shown: str | None = Form(None),
     ):
         vr, ph, hub_port, http_client = (
             _vr(request),
@@ -706,6 +715,7 @@ def create_app(
                 team_name,
                 niche_id,
                 teammate_id,
+                shown=shown,
                 hub_port=hub_port,
                 _http_client=http_client,
             )

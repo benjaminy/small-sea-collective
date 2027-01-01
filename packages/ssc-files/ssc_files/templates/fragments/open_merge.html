@@ -1,0 +1,6 @@
+{% if open_merge %}
+<div style="border:1px solid #d6d3d1; border-radius:0.75rem; padding:0.75rem; margin-bottom:0.75rem">
+  <div style="font-weight:600; margin-bottom:0.5rem">Unfinished merge</div>
+  {% with preview = open_merge, whose = "the other" %}{% include "fragments/merge_preview.html" %}{% endwith %}
+</div>
+{% endif %}

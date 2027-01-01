@@ -253,6 +253,15 @@ def _write_integration_mode_change(conn, event):
     _ensure_teammate(conn, values["teammate_id"])
 
 
+def mode_changes(conn, teammate_id, berth_id):
+    """Every recorded role change for one teammate and berth, newest first; the first is the role in use."""
+    return conn.execute(text(
+        "SELECT record_id, author_teammate_id, mode FROM integration_mode_change "
+        "WHERE teammate_id = :teammate_id AND berth_id = :berth_id "
+        "ORDER BY created_at DESC, record_id DESC"
+    ), {"teammate_id": teammate_id, "berth_id": berth_id}).fetchall()
+
+
 def record_workhorse_delegation(conn, delegation, delegator_private_key):
     """Record a delegation this device signed; a delegation already recorded adds no event."""
     if conn.execute(text("SELECT 1 FROM workhorse_delegation WHERE record_id = :record_id"), {"record_id": delegation.record_id}).first():

@@ -1,3 +1,4 @@
+{% include "fragments/open_merge.html" %}
 {% if team_session_status == "active" %}
   {% if peers %}
   <div style="display:flex; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.75rem">
@@ -17,6 +18,14 @@
       <p class="notice notice-ok" style="margin-bottom:0.5rem; font-size:0.88rem">
         Changes from this teammate are available ({{ peer.update_status.parked_sha[:8] }}).
       </p>
+      {% if open_merge %}
+      <p style="font-size:0.88rem; margin-bottom:0.5rem">Finish the merge above first.</p>
+      {% elif peer.preview %}
+      {% set whose %}{{ peer.label }}'s{% endset %}
+      {% with preview = peer.preview %}{% include "fragments/merge_preview.html" %}{% endwith %}
+      {% else %}
+      <p style="font-size:0.88rem; margin-bottom:0.5rem">Attach a folder above to see what merging would do to it.</p>
+      {% endif %}
       {% elif peer.status != "removed" and peer.update_status.has_unfetched_hint %}
       <p style="color:#92400e; font-size:0.88rem; margin-bottom:0.5rem">
         Has changes since your last fetch.
@@ -42,11 +51,14 @@
           </button>
         </form>
         {% endif %}
-        {% if peer.update_status.ready_to_merge %}
+        {% if peer.update_status.ready_to_merge and not open_merge and not (peer.preview and peer.preview.unrelated) %}
         <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/merge"
               hx-target="#niche-detail"
               hx-swap="innerHTML">
           <input type="hidden" name="from_teammate_id" value="{{ peer.teammate_id }}">
+          {% if peer.preview %}
+          <input type="hidden" name="shown" value="{{ peer.preview.shown }}">
+          {% endif %}
           <button class="btn btn-primary" type="submit">
             Merge Changes
           </button>

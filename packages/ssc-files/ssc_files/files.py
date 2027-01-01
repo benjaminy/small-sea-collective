@@ -155,6 +155,16 @@ class LocalFilesInTheWayError(RuntimeError):
         )
 
 
+class PreviewOutdatedError(RuntimeError):
+    """Raised, before anything changes, when a merge isn't the one that the person was shown."""
+
+    def __init__(self):
+        super().__init__(
+            "Something changed after this page listed what the merge would do, so nothing was merged. "
+            "Look at the new list, then merge if you still want to."
+        )
+
+
 class UnknownNicheError(ValueError):
     """No niche of this name is listed here or in any list fetched so far."""
 
@@ -850,7 +860,10 @@ def _driver():
 
 
 def _merged_tree(git_dir, work_tree, sha, scope):
-    """The tree that merging sha into HEAD would give, and the paths that would conflict.
+    """The tree that merging sha into HEAD would give, the paths that would conflict, and Git's messages.
+
+    Each message is (paths, type, text). Git keeps the types stable, such as
+    "Auto-merging" and "CONFLICT (binary)", so that programs can rely on them.
 
     Git computes the merge without touching HEAD, the index or the work tree.
     It runs inside the work tree so that it reads the .gitattributes there, as
@@ -858,19 +871,22 @@ def _merged_tree(git_dir, work_tree, sha, scope):
     """
     command = [
         *_driver(), "-C", str(work_tree), "--git-dir", str(pathlib.Path(git_dir).resolve()), "--work-tree", ".",
-        "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+        "merge-tree", "--write-tree", "--name-only", "--messages", "-z",
         *_unrelated(scope), "HEAD", sha,
     ]
     result = gitCmdBinary(command, raise_on_error=False)
     if result.returncode not in (0, 1):
         raise GitCmdFailed(command, result.returncode, result.stdout, result.stderr)
-    tree, *conflicts = _nul_fields(result)
-    return tree, [path for path in conflicts if path]
+    fields = iter(_nul_fields(result))
+    tree = next(fields)
+    conflicts = list(iter(lambda: next(fields, ""), ""))  # an empty field ends them
+    messages = [([next(fields) for _ in range(int(count))], next(fields), next(fields).strip()) for count in fields]
+    return tree, conflicts, messages
 
 
 def _require_no_merge_conflict(git_dir, work_tree, sha, scope):
     """Raise MergeWouldConflictError if merging sha into HEAD would conflict."""
-    _tree, conflicts = _merged_tree(git_dir, work_tree, sha, scope)
+    _tree, conflicts, _messages = _merged_tree(git_dir, work_tree, sha, scope)
     if conflicts:
         raise MergeWouldConflictError(scope, conflicts)
 
@@ -918,16 +934,18 @@ def _files_in_the_way(work_tree, writes, tracked):
     return sorted(set(in_the_way))
 
 
-def _require_nothing_in_the_way(git_dir, work_tree, sha, scope):
-    """Raise LocalFilesInTheWayError if merging sha would replace a file that HEAD doesn't have."""
-    if _has_commits(git_dir):
-        tree, _conflicts = _merged_tree(git_dir, work_tree, sha, scope)
-        tracked = _tree_paths(git_dir, "HEAD")
-    else:
-        tree, tracked = sha, []
+def _would_replace(git_dir, work_tree, tree):
+    """The files here that HEAD doesn't have and that writing tree would replace."""
+    tracked = _tree_paths(git_dir, "HEAD") if _has_commits(git_dir) else []
     had = set(tracked)
     writes = [path for path in _tree_paths(git_dir, tree) if path not in had]
-    in_the_way = _files_in_the_way(pathlib.Path(work_tree), writes, tracked)
+    return _files_in_the_way(pathlib.Path(work_tree), writes, tracked)
+
+
+def _require_nothing_in_the_way(git_dir, work_tree, sha, scope):
+    """Raise LocalFilesInTheWayError if merging sha would replace a file that HEAD doesn't have."""
+    tree = _merged_tree(git_dir, work_tree, sha, scope)[0] if _has_commits(git_dir) else sha
+    in_the_way = _would_replace(git_dir, work_tree, tree)
     if in_the_way:
         raise LocalFilesInTheWayError(in_the_way)
 
@@ -1626,13 +1644,26 @@ async def fetch_self_niche(files_root, participant_hex, context, niche, remote, 
     return await _cod_fetch_self(git_dir, remote, signer)
 
 
-async def merge_niche(files_root, participant_hex, context, niche, teammate_id, *, signer):
+def require_as_shown(files_root, context, niche, teammate_id, shown):
+    """Raise PreviewOutdatedError unless shown still names both versions of the niche."""
+    if shown is None:
+        return
+    git_dir = _niche_git_dir(files_root, context, niche)
+    theirs = _resolve_ref(git_dir, _peer_ref_name(teammate_id))
+    if shown != f"{_resolve_ref(git_dir, 'HEAD') or ''}:{theirs}":
+        raise PreviewOutdatedError()
+
+
+async def merge_niche(files_root, participant_hex, context, niche, teammate_id, *, signer, shown=None):
     """Merge a previously parked niche ref from a peer.
 
     Requires a checkout to be attached (raises NoCheckoutError if none).
     Requires the checkout to be clean (raises DirtyCheckoutError if not).
     The clean-checkout guard fires before any merge step that writes into
     the user checkout.
+
+    shown is MergePreview.shown, if the person saw a preview. If either version
+    has changed since, raises PreviewOutdatedError.
     """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
@@ -1643,15 +1674,18 @@ async def merge_niche(files_root, participant_hex, context, niche, teammate_id, 
     parked_sha = _resolve_ref(git_dir, ref_name)
     if parked_sha is None:
         return None
+    require_as_shown(files_root, context, niche, teammate_id, shown)
     if _has_commits(git_dir) and _is_ancestor(git_dir, parked_sha, "HEAD"):
         _record_peer_merge(
             files_root, participant_hex, context, "niche", niche, teammate_id, parked_sha
         )
         return parked_sha
-    await _cod_merge_ref(
-        git_dir, checkout, ref_name, signer,
-        _rechecker(files_root, participant_hex, context, niche),
-    )
+    def recheck():
+        require_as_shown(files_root, context, niche, teammate_id, shown)
+        return _require_clean_checkout(files_root, participant_hex, context, niche)
+
+    # By ID, because a fetch may move the ref while the Hub checks the history.
+    await _cod_merge_ref(git_dir, checkout, parked_sha, signer, recheck)
     _record_peer_merge(
         files_root, participant_hex, context, "niche", niche, teammate_id, parked_sha
     )

@@ -36,6 +36,9 @@
       ({% for sha in self_conflict.niche_shas + self_conflict.registry_shas %}{{ sha[:8] }}{{ ", " if not loop.last }}{% endfor %}).
       Merge them here, then push again.
     </p>
+    {% if open_merge %}
+    <p style="font-size:0.88rem">Finish the merge below first.</p>
+    {% else %}
     <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/merge-self"
           hx-target="#niche-detail"
           hx-swap="innerHTML">
@@ -43,6 +46,7 @@
         Merge Changes
       </button>
     </form>
+    {% endif %}
   </div>
   {% endif %}
   <div id="peer-panel-{{ team_name | replace(' ', '-') | replace('/', '-') }}-{{ niche_id }}"
@@ -51,10 +55,13 @@
        hx-swap="innerHTML">
     {% if peers is not none %}
     {% include "fragments/peer_panel.html" %}
-    {% elif team_session_status == "active" %}
+    {% else %}
+    {% include "fragments/open_merge.html" %}
+    {% if team_session_status == "active" %}
     <p style="color:#78716c; font-size:0.88rem; margin-bottom:0.75rem">
       Teammate status refreshes separately.
     </p>
+    {% endif %}
     {% endif %}
   </div>
   <p style="color:#78716c; font-size:0.88rem">

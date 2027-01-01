@@ -18,7 +18,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
 from small_sea_manager.berth_authority import Standing
-from small_sea_manager.constitution_projection import check_event, decode_certificate, store_and_project
+from small_sea_manager.constitution_projection import check_event, decode_certificate, mode_changes, store_and_project
 from small_sea_manager.own_devices import _database
 from small_sea_manager.spine import bootstrap, encoding
 from wrasse_trust.events import decode_event
@@ -141,8 +141,12 @@ def _with_stored(conn, origin, stored):
 
 def _waiting(conn, origin, stored, authority):
     events, spine = stored
+    their_modes = {bytes.fromhex(event.payload["record_id"]) for event in events.values()
+                   if event.event_type == "integration_mode_change"}
     held_events = set(conn.execute(text("SELECT event_id FROM constitution_event")).scalars())
     events = {key: event for key, event in events.items() if key not in held_events}
+    new_modes = {bytes.fromhex(event.payload["record_id"]) for event in events.values()
+                 if event.event_type == "integration_mode_change"}
     held = bootstrap.objects(conn)
     new = {key: raw for key, _kind, raw in spine if key not in held}
     if not events and not new:
@@ -152,6 +156,8 @@ def _waiting(conn, origin, stored, authority):
     # each signer by what the team looks like with all of it taken in.
     with _with_stored(conn, origin, stored) as after:
         view, core, owners = authority(after)
+        recorded = {pair: mode_changes(after, *pair) for pair in {
+            _role_pair(event) for event in events.values() if event.event_type == "integration_mode_change"}}
     # A role that someone already has isn't part of their joining any more.
     roles = set(conn.execute(text("SELECT teammate_id, berth_id FROM berth_role")).tuples())
     roles |= set(conn.execute(text("SELECT teammate_id, berth_id FROM integration_mode_change")).tuples())
@@ -177,9 +183,19 @@ def _waiting(conn, origin, stored, authority):
             elif cert.cert_type != CertType.DEVICE_LINK:
                 waiting.append(Change("unknown", by))
         elif event.event_type == "integration_mode_change":
-            teammate, berth = (bytes.fromhex(event.payload[name]) for name in ("teammate_id", "berth_id"))
-            if (teammate, berth) in roles or not decides(core):
-                waiting.append(Change("role", by, teammate, berth, event.payload["mode"], decides(berth)))
+            teammate, berth = _role_pair(event)
+            mode = event.payload["mode"]
+            # The newest role set here that their Core doesn't hold, so its signer may not have known of it.
+            unheard = next((c for c in recorded[teammate, berth] if c.record_id not in their_modes), None)
+            if unheard is not None and unheard.mode != mode:
+                waiting.append(Change("disagreement", choices=(
+                    Change("role", by, teammate, berth, mode),
+                    Change("role", unheard.author_teammate_id, teammate, berth, unheard.mode))))
+            elif (teammate, berth) in roles or not decides(core):
+                # The newest by the clock is the one used, and their clock may be slow.
+                used = recorded[teammate, berth][0]
+                in_use = used.mode == mode or used.record_id in new_modes
+                waiting.append(Change("role", by, teammate, berth, mode, decides(berth) and in_use))
             roles.add((teammate, berth))
         elif event.event_type != "workhorse_delegation":
             waiting.append(Change("unknown", by))
@@ -197,6 +213,10 @@ def _waiting(conn, origin, stored, authority):
                 _spine_change(encoding.decode_object(everything[head])["body"], everything, owners)
                 for head in result["heads"])))
     return list(dict.fromkeys(waiting))
+
+
+def _role_pair(event):
+    return bytes.fromhex(event.payload["teammate_id"]), bytes.fromhex(event.payload["berth_id"])
 
 
 def _spine_change(body, objects, owners):

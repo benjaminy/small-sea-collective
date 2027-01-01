@@ -1,0 +1,58 @@
+{# `whose` is a possessive, "Alice's" or "the other". #}
+<div style="font-size:0.88rem; margin-bottom:0.5rem">
+  {% if preview.unrelated %}
+  <p class="notice notice-err">
+    Your copy and {{ whose }} began separately, so Files can't combine them.
+    Nothing has been lost. Talk to them about which one to go on with.
+  </p>
+  {% else %}
+  {% if preview.started %}
+  <p>You started to merge {{ whose }} version into your folder and haven't finished.
+    {% if preview.clashes %}Settle these files in your folder, then publish:{% else %}Look over the files in your folder, then publish.{% endif %}</p>
+  {% elif preview.changes_files %}
+  <p>If you merge {{ whose }} version, your folder would change like this:</p>
+  {% else %}
+  <p>Merging {{ whose }} version wouldn't change any file in this folder.</p>
+  {% endif %}
+
+  <ul style="margin:0.25rem 0 0.5rem 1.25rem; max-height:16rem; overflow:auto; overflow-wrap:anywhere">
+    {% for clash in preview.clashes %}
+    <li>
+      <strong>Needs you: {{ clash.path | filename }}</strong><br>
+      {% if clash.kind == "marked" %}
+      Changed in the same place in both versions.
+      Both go into the file, marked, and you choose what to keep.
+      {% elif clash.kind == "binary" %}
+      Changed in both versions, and Files can't combine them.
+      Your version stays in the folder, and publishing keeps it instead of {{ whose }}{{ " one" if whose == "the other" }}.
+      {% elif clash.kind == "they_deleted" %}
+      You changed it, and {{ whose }} version deletes it.
+      It stays in the folder. Delete it before you publish if it should go.
+      {% elif clash.kind == "you_deleted" %}
+      You deleted it, and {{ whose }} version changes it.
+      It comes back with those changes. Delete it again before you publish if it should go.
+      {% else %}
+      The two versions disagree about this file or its name.
+      Look at it in your folder before you publish.
+      {% if clash.git_says %}<br>Git says: {{ clash.git_says }}{% endif %}
+      {% endif %}
+    </li>
+    {% endfor %}
+    {% if not preview.started %}
+    {% for path in preview.deleted %}<li>Deletes {{ path | filename }}</li>{% endfor %}
+    {% for path in preview.added %}<li>Adds {{ path | filename }}</li>{% endfor %}
+    {% for path in preview.changed %}<li>Changes {{ path | filename }}</li>{% endfor %}
+    {% for path in preview.combined %}<li>Combines your changes and {{ whose }} in {{ path | filename }}</li>{% endfor %}
+    {% for old, new in preview.renamed %}<li>Renames {{ old | filename }} to {{ new | filename }}</li>{% endfor %}
+    {% for old, new in preview.rewritten %}<li>Renames {{ old | filename }} to {{ new | filename }}, and changes it</li>{% endfor %}
+    {% endif %}
+  </ul>
+
+  {% if preview.unsaved %}
+  <p>First publish your own changes to {{ preview.unsaved | map("filename") | join(", ") }}.</p>
+  {% elif preview.in_the_way %}
+  <p>First move or rename {{ preview.in_the_way | map("filename") | join(", ") }}.
+    Files hasn't saved {{ "it" if preview.in_the_way | length == 1 else "them" }}, and the merge would write over {{ "it" if preview.in_the_way | length == 1 else "them" }}.</p>
+  {% endif %}
+  {% endif %}
+</div>

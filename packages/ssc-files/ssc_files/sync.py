@@ -173,6 +173,10 @@ class LocalFilesInTheWayError(FilesSyncError):
         super().__init__(str(files.LocalFilesInTheWayError(paths)))
 
 
+class PreviewOutdatedError(FilesSyncError):
+    """What the person was shown isn't what a merge would do now, so nothing was merged."""
+
+
 class UnauthorizedHistoryError(FilesSyncError):
     """A fetched head contains commits the Hub did not authorize.
 
@@ -259,6 +263,8 @@ def _explaining_merge(scope: str):
         raise BadRegistryError(str(exc)) from exc
     except files.LocalFilesInTheWayError as exc:
         raise LocalFilesInTheWayError(exc.paths) from exc
+    except files.PreviewOutdatedError as exc:
+        raise PreviewOutdatedError(str(exc)) from exc
     except files.DirtyCheckoutError as exc:
         raise DirtyCheckoutError(exc.paths) from exc
     except files.NoCheckoutError as exc:
@@ -936,6 +942,7 @@ async def merge_via_hub(
     niche: str,
     from_teammate_id: str,
     *,
+    shown: str | None = None,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
 ) -> MergeResult:
@@ -944,6 +951,9 @@ async def merge_via_hub(
     Preflights the niche checkout before touching the registry, so a
     dirty-checkout or no-checkout condition never leaves the registry
     merged while the niche merge is still pending.
+
+    shown names the versions in the preview that the person saw, as in
+    files.merge_niche.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
     niche = resolve_niche(files_root, context, niche)
@@ -961,6 +971,9 @@ async def merge_via_hub(
     if dirty_entries:
         raise DirtyCheckoutError([e["path"] for e in dirty_entries])
 
+    with _explaining_merge("niche"):
+        files.require_as_shown(files_root, context, niche, from_teammate_id, shown)
+
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
 
     with _explaining_merge("registry"):
@@ -968,7 +981,7 @@ async def merge_via_hub(
             files_root, participant_hex, context, from_teammate_id, signer=signer)
     with _explaining_merge("niche"):
         niche_sha = await files.merge_niche(
-            files_root, participant_hex, context, niche, from_teammate_id, signer=signer)
+            files_root, participant_hex, context, niche, from_teammate_id, signer=signer, shown=shown)
 
     return MergeResult(
         teammate_id=from_teammate_id,

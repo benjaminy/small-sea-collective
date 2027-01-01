@@ -1395,6 +1395,9 @@ It takes in ordinary news by itself:
 
 If nothing of the person's own was waiting to be pushed, it publishes the result, so that whoever is invited next gets all of it from anyone.
 It publishes this device's new signing keys in the same way.
+The same goes for what the person does about an invitation on the team page: creating, revoking, endorsing, finalizing or completing it.
+Their click is the decision to share it, and a second click on "Push to cloud" would hold back the signing keys until then.
+The commands for invitations still publish nothing; after them, the person pushes.
 An app gets its key when it first signs something, and until teammates know the key they refuse what the app sends.
 
 Anything a person should decide waits for them:
@@ -1404,6 +1407,10 @@ Anything a person should decide waits for them:
 - a new teammate or a role, signed by someone who is proposal-only on Core;
 - decisions that conflict, whether this device holds one of them or has just fetched both;
 - a kind of event that this version doesn't recognize.
+
+Two people who set opposite roles for the same teammate also conflict, if the newly fetched Core lacks the role that this device holds.
+Its signer may not have known of the other decision, so this device doesn't let the later clock time choose between them.
+If the fetched Core does hold this device's role, its signer chose to change that one, and the person here can accept the change.
 
 Each device applies this rule to itself, using only what it fetched and what it holds.
 It goes by who signed a decision, not by whose Core it came in, since everyone passes on what others decided.
@@ -1416,6 +1423,8 @@ For a removal that this device can't act on, such as the founder's, the page say
 There is no button for decisions that conflict, for a role change that this device can't act on, or for a kind it doesn't recognize.
 Accepting both sides of a conflict would stop this person from linking a device and anyone from accepting a new invitation, and the Manager has no way yet to settle it.
 So the page shows the newest decision on each side and asks people to talk.
+Nothing in the Manager changes a role after someone joins yet, though `set_teammate_integration_mode` can.
+Before anything does, roles need a design of their own: once a teammate has signed records for both roles, the authority view calls their standing ambiguous, and no later record clears that.
 Meanwhile everything new in that teammate's Core waits, including any ordinary news beside it.
 So if Bob removes Carol and then moves his files, Alice doesn't learn the new place until she accepts the removal.
 There is no button to refuse; a person who disagrees leaves it and talks to the others.
@@ -1439,7 +1448,7 @@ It uses only the session the person opened, so it never asks for a PIN.
   If the decisions conflict, or there are too many to check, integration keeps them all and stores no join.
   Until they are settled, the person can't link another device, and nobody can accept a new invitation; each refusal says which of the two it is.
   The Manager has no way yet to settle them.
-- Anything else that is outstanding, such as an invitation, a removal or a storage route, waits for the person to push, and holds back the device's own facts until then.
+- Anything else that is outstanding, such as a removal or a storage route, waits for the person to push, and holds back the device's own facts until then.
   A decision made while an automatic push is running is not sent with it.
 - If two devices each changed one of those other tables, neither version is dropped.
   The second device's push is refused, and the Manager has no way yet for the person to choose.

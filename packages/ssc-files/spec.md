@@ -78,6 +78,34 @@ Two names that differ only in case count as one file only if the disk says so.
 Attaching a checkout makes the same check against files that differ from the saved version.
 A file that appears in the moment between the check and Git's write is not protected.
 
+### Seeing what a merge would do
+
+Before a person merges a teammate's fetched version, the web page lists what would happen to each file in their folder (`preview.py`).
+Git computes the same merge without touching the folder, and Files lists the differences between the folder's saved version and the result.
+Git also names the kind of each conflict (`git merge-tree --messages`); Files has no rules of its own for finding or sorting them, and shows Git's message for the rarer kinds.
+Files that would come out the same aren't listed, even if both people changed them.
+
+A file that Git can't settle is listed first, with what the merge would leave in the folder:
+
+- Both versions between conflict markers, if both people changed the same lines.
+- This device's version, if both changed a file that Git calls binary, such as a photo.
+  Publishing then keeps that one. The teammate's stays in the history, and Files can't open it from there yet.
+- The changed version, if one person changed the file and the other deleted it.
+
+`publish` refuses only the first kind, because only markers show that nobody has looked at the file yet.
+
+A renamed file is listed as renamed, and also as changed if Git finds that its contents differ.
+
+The list speaks of "Alice's version", and not of what Alice did, because her version may include other teammates' changes.
+
+Merge Changes sends back the two commits that the list compared.
+If either version has changed since, this device merges nothing and shows a new list.
+After a merge stops at a conflict, the page lists the files still to settle, above the teammates.
+It works the list out from Git's record of the version being merged (`MERGE_HEAD`), so fetching something newer doesn't hide it.
+The page offers no other merge until the person publishes the result of this one.
+
+The command line and merges from a person's own other devices have no preview yet.
+
 ### Niche residency
 
 A niche can be in one of three **residency modes** on a given device:
@@ -268,7 +296,8 @@ The Manager uploads all of Core again in that case, but Files doesn't upload fol
 | `push_niche` | Publish a niche to a cloud store via Cod Sync. Returns the `PublishResult`; disposition `already_present` means the store already held this head or a descendant of it and nothing was uploaded. A publication that needs attention raises its typed Cod Sync error, and a divergent stored head is parked locally first. |
 | `pull_niche` | Fetch from a cloud remote and merge into the local niche repo. Requires a clean checkout if one is attached; refreshes it after merge. |
 | `fetch_niche` | Fetch from a peer and park the ref locally without merging. No checkout required. If the peer's storage offers an older version than the one already parked, the newer one stays, and the CLI and web page warn the user, even if a later step then fails. If it offers a version that split from the parked one, the fetch fails with `SplitVersionError`: the parked version stays, the other is kept under `refs/peers/<teammate>/split/`, and the error names both. If that upload reuses the ID of a different version already kept there, Files keeps the earlier one and the error says so. |
-| `merge_niche` | Merge a previously parked peer ref. Requires a clean attached checkout. |
+| `merge_preview` | List what `merge_niche` would do to each file, changing nothing in the checkout. |
+| `merge_niche` | Merge a previously parked peer ref. Requires a clean attached checkout. If given the versions that a preview compared, it raises `PreviewOutdatedError` and changes nothing unless they are still the current ones. |
 | `fetch_self` | Fetch this participant's own registry, then one named niche, and park both heads for `merge_self_niche`; CLI: `fetch --from-self`. Without a niche name, it fetches only the registry, and the CLI lists the names and IDs in it without merging. A listed niche may not have been uploaded yet. The two fetches are not atomic: if the niche fails, the registry head stays parked and the error says so. If the store has no registry head (push publishes the niche first, so an interrupted push can leave one), the niche is still fetched if the caller gives its ID, since only a registry says what a name means, and the CLI reports the missing registry; if neither has a head, the fetch fails and parks nothing. A malformed registry chain is an error, not an absence. Publications are unsigned, so a parked head shows what the store held, not which device wrote it. |
 | `merge_self_niche` | Merge every outstanding head Cod Sync parked from this participant's own niche chain, published by another of their devices. Purely local, and requires a clean attached checkout. With `refuse_conflicts`, a merge that would conflict, or that has several unrelated heads to combine, raises `MergeWouldConflictError` and changes nothing, so automatic sync can combine changes that do not overlap and leave the rest to a person. |
 | `repair_niche` (target) | Append a forward restoration commit containing a selected earlier tree, then optionally replay chosen intervening work as new commits without resetting the shared branch. Files must describe what provenance, if any, supports the replay. |

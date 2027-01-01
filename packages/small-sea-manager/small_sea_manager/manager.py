@@ -1648,6 +1648,23 @@ class TeamManager:
         anything, only_device_facts = own_devices.unpublished(repo, repo.head(), published)
         return not anything or only_device_facts
 
+    @contextlib.asynccontextmanager
+    async def publishing(self, team_name):
+        """Publish what the person decides inside this block, such as completing an invitation.
+
+        Their click is the decision to share it. If they already had something
+        else to push, all of it waits for them instead. Never asks for a PIN:
+        in a team that isn't connected, nothing is published.
+        """
+        if team_name not in self.connected_teams():
+            yield
+            return
+        async with self._team_lock(team_name):
+            nothing_waiting = self._nothing_waits_for_push(team_name)
+            yield
+            if nothing_waiting:
+                await self._publish_what_needs_nobody(team_name)
+
     async def _publish_what_needs_nobody(self, team_name):
         """Publish Core. A failure is only logged: the team page then shows that there is something to push."""
         try:

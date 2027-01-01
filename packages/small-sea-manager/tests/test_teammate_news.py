@@ -76,7 +76,9 @@ def _two_people_use_the_pages(root, http, minio_server_gen):
     assert len(_route(alice, alice_id, FILES)) == 1
     assert alice.get_team_sync_status(TEAM) == "synced"
 
+    alice_post(f"/teams/{TEAM}/session/request")
     invitation = _token(alice_post(f"/teams/{TEAM}/invitations", invitee_label="Bob"))
+    assert alice.get_team_sync_status(TEAM) == "synced"
     accepted = bob_post("/accept-invitation", invitation_token=invitation)
     # Bob reloads the page, and then pastes the invitation again.
     reloaded = bob_page.get(f"/teams/{TEAM}").text
@@ -93,10 +95,9 @@ def _two_people_use_the_pages(root, http, minio_server_gen):
         await tell(team)
 
     alice.tell_hub_team_changed = count_telling
-    alice_post(f"/teams/{TEAM}/session/request")
-    told.clear()
     finished = alice_post(f"/teams/{TEAM}/complete-acceptance", acceptance_token=_token(accepted))
-    assert told == [TEAM]  # so that Alice's Hub sends Bob her keys now, not at its next check
+    assert told and alice.get_team_sync_status(TEAM) == "synced"
+    # The Hub is told so that Alice's Hub sends Bob her keys now, not at its next check
     bob_post(f"/teams/{TEAM}/session/request")
     bob_post(f"/teams/{TEAM}/import-admission-package", package_token=_token(finished))
     assert "invitation isn't finished" not in bob_page.get(f"/teams/{TEAM}").text
@@ -114,6 +115,12 @@ def _two_people_use_the_pages(root, http, minio_server_gen):
     assert _route(alice, bob_id, FILES) == [where]
     assert anyio.run(alice.take_in_teammates_core, TEAM) == "took in 0, 0 waiting for the person"
 
+    # Something else that Alice hasn't pushed stays hers to push, and so does what she does next.
+    alice.create_invitation(TEAM, invitee_label="Carol")
+    carols = next(i["id"] for i in alice.list_invitations(TEAM) if i["invitee_label"] == "Carol")
+    alice_post(f"/teams/{TEAM}/invitations/{carols}/revoke")
+    assert alice.get_team_sync_status(TEAM) == "needs_push"
+
 
 @pytest.fixture
 def pair(playground_dir, monkeypatch):
@@ -126,15 +133,18 @@ def pair(playground_dir, monkeypatch):
 def trio(playground_dir, monkeypatch, request):
     """Alice, Bob, Carol, and Alice's Manager. Carol is a steward unless the test asks for another role."""
     alice, bob = two_teammates(pathlib.Path(playground_dir))
-    carol = provisioning.create_new_participant(alice.root, "Carol")
-    role = getattr(request, "param", "steward")
-    acceptance = _admit(alice.root, alice.participant, carol, alice.root / "alice-cloud", label="Carol",
-                        mode_plan=provisioning.mode_plan_for_preset(role))
-    package = provisioning.export_admission_package(*alice.me, bytes.fromhex(acceptance["record_id"]))
-    provisioning.import_admission_package(alice.root, carol, TEAM, package)
-    carol = Computer(alice.root, carol)
+    carol = _joins(alice, "Carol", getattr(request, "param", "steward"))
     bob.hear(alice)
     return alice, bob, carol, *_manager(monkeypatch, alice, bob, carol)
+
+
+def _joins(alice, name, role):
+    person = provisioning.create_new_participant(alice.root, name)
+    acceptance = _admit(alice.root, alice.participant, person, alice.root / "alice-cloud", label=name,
+                        mode_plan=provisioning.mode_plan_for_preset(role))
+    package = provisioning.export_admission_package(*alice.me, bytes.fromhex(acceptance["record_id"]))
+    provisioning.import_admission_package(alice.root, person, TEAM, package)
+    return Computer(alice.root, person)
 
 
 def _manager(monkeypatch, reader, *others):
@@ -258,6 +268,51 @@ def test_a_change_of_role_waits(trio, whose, can_accept):
     if can_accept:
         anyio.run(manager.accept_teammate_news, TEAM, item["head_sha"])
         assert _roles(alice, target) == {"read-only"}
+
+
+def _set_role(person, teammate, mode):
+    core = provisioning.derive_team_join_state(*person.me)["berth_id"]
+    provisioning.set_teammate_integration_mode(*person.me, teammate.teammate, core, mode)
+    _commit(person)
+
+
+@pytest.mark.parametrize("alice_is_last", [True, False])
+def test_opposite_roles_set_without_knowing_of_each_other_cant_be_accepted(trio, alice_is_last):
+    alice, bob, carol, manager, _pushes = trio
+    decisions = [(bob, "proposal-only"), (alice, "automatic")]
+    for person, mode in decisions if alice_is_last else reversed(decisions):
+        _set_role(person, carol, mode)
+    assert _take_in(manager).endswith("1 waiting for the person")
+    [item] = manager.teammate_news_waiting(TEAM)
+    [change] = item["changes"]
+    assert change["kind"] == "disagreement" and not item["can_accept"]
+    assert [(c["by"], c["about"], c["detail"]) for c in change["choices"]] == [
+        ("Bob", "Carol", "proposal-only"), ("Alice", "Carol", "automatic")]
+
+
+def test_opposite_roles_fetched_together_both_wait(trio, monkeypatch):
+    alice, bob, carol, _manager_for_three, _pushes = trio
+    dave = _joins(alice, "Dave", "steward")
+    manager, _pushes = _manager(monkeypatch, alice, bob, carol, dave)
+    for person, mode in ((bob, "proposal-only"), (carol, "automatic")):
+        person.hear(alice)
+        _set_role(person, dave, mode)
+    _take_in(manager)
+    items = manager.teammate_news_waiting(TEAM)
+    assert [(item["can_accept"], any(c["kind"] == "disagreement" for c in item["changes"])) for item in items] == [
+        (False, True)] * 2
+
+
+def test_a_role_set_by_someone_who_knew_of_the_last_one_can_be_accepted(trio):
+    alice, bob, carol, manager, _pushes = trio
+    _set_role(alice, carol, "proposal-only")
+    bob.hear(alice)
+    _set_role(bob, carol, "automatic")
+    _take_in(manager)
+    [item] = manager.teammate_news_waiting(TEAM)
+    assert item["can_accept"]
+    anyio.run(manager.accept_teammate_news, TEAM, item["head_sha"])
+    assert _roles(alice, carol.teammate) == {"read-write"}
 
 
 @pytest.mark.parametrize("change, kinds", [

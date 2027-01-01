@@ -104,10 +104,17 @@ Still open:
 
 - **Turning on an app after someone has joined** still leaves them without permission to use it.
   This matters as soon as a team wants a second app.
-- After Alice completes Bob's invitation, her Manager says "needs push". Two people don't need that push, but a third wouldn't hear of Bob until she clicks it.
+- **Anything that waits for "Push to cloud" also holds back the key that an app has just made,** and teammates refuse the app's work until they have it.
+  On January 1, Alice first used Files after inviting Bob, and he couldn't open her folders until she clicked it.
+  What a person does about an invitation on the team page is now published at once, so that order works.
+  Something else that waits, such as a removal or an invitation made before connecting the team, would still hold the key back.
 - The rest of the misleading list above, except the steps that are gone, the fourth PIN, and the order of the invitation steps.
 - **Conflicting decisions can't be settled yet.** The Manager shows them and asks people to talk.
   Until then, other news in those teammates' copies waits too.
+- **Changing someone's role needs a design before it gets a button.**
+  Only tests do it today. Once a teammate has been given both roles, our authority check calls their standing ambiguous, and giving the first role back doesn't clear it.
+  The team page would then say "automatic" while the check holds back that teammate's work.
+  Until then, opposite roles set by two people who hadn't heard of each other's choice count as a conflict, and nobody can accept either.
 - **Demoting the founder** leaves a computer unable to tell who has a say, because everyone's comes from the founder's. The page shows such a change but offers no button.
 
 A review then found that conflicting decisions fetched together were both taken in silently, and that anyone's signature could add a teammate, even a proposal-only teammate's.
@@ -192,16 +199,23 @@ Still to do or find out:
 
 ### Show what a merge would do
 
-Today the page says "Changes from this teammate are available", gives a commit ID and offers Merge Changes.
-It doesn't say which files would change.
+**Built.** As [Unison](../packages/ssc-files/NOTES.md#unison) does, the page lists every file that would change, and how, before the person clicks Merge Changes.
+See [the spec](../packages/ssc-files/spec.md#seeing-what-a-merge-would-do).
 
-[Unison](../packages/ssc-files/NOTES.md#unison) lists every file and what would happen to it before doing anything.
-We'd do the same: "Alice added `soup.txt` and changed `bread.txt`. You both changed `cake.txt`."
-Files already works out the merged result to look for files in the way, so it has most of what the list needs.
+- The list says "If you merge Alice's version", not "Alice added `soup.txt`", because her version may hold Carol's changes too.
+- It warns about conflicts that leave no markers, such as two people changing the same photo.
+  Without the warning, Publish would keep one version and nobody would know.
+- The merge does only what was listed. If anything has changed since, it stops and shows a new list.
+- An unfinished merge stays at the top of the page until the person publishes it.
+  Before January 1, checking for updates in the middle of one hid the warning about a photo that both had changed.
 
-Do this after the first rehearsal, which looks for what is broken, and before the two laptops, which test whether a person understands what is happening.
+Still open:
 
-Leave out two of Unison's ideas:
+- **Nobody can choose the teammate's photo.** The page says whose version stays, and offers no way to take the other.
+  Git already has one (`git checkout --theirs`), so this needs a button and no merge code of ours.
+- The command line has no preview, nor do merges from a person's own other computers.
+
+We left out two of Unison's ideas:
 
 - **Arrows.** Unison makes two copies match in one step. In Files, bringing in Alice's changes doesn't send her yours, and an arrow might suggest that it does.
 - **Choosing file by file.** A Git merge records that you took in all of Alice's version, so Git wouldn't offer a skipped file again.

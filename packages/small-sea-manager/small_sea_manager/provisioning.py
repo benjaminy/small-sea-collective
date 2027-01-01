@@ -126,6 +126,7 @@ from small_sea_manager import note_to_self_sync
 from small_sea_manager import teammate_news
 from small_sea_manager.git_signing import core_signed_repo, nts_signed_repo
 from small_sea_manager.constitution_projection import (
+    mode_changes,
     record_integration_mode_change,
     record_key_certificate,
     record_workhorse_delegation,
@@ -4873,13 +4874,9 @@ def _project_berth_role(conn, teammate_id: bytes, berth_id: bytes, mode: str) ->
 
 def _reproject_berth_roles(conn, touched_pairs) -> None:
     for teammate_id, berth_id in set(touched_pairs):
-        row = conn.execute(text(
-            "SELECT mode FROM integration_mode_change "
-            "WHERE teammate_id = :teammate_id AND berth_id = :berth_id "
-            "ORDER BY created_at DESC, record_id DESC LIMIT 1"
-        ), {"teammate_id": teammate_id, "berth_id": berth_id}).fetchone()
-        if row is not None:
-            _project_berth_role(conn, teammate_id, berth_id, row[0])
+        changes = mode_changes(conn, teammate_id, berth_id)
+        if changes:
+            _project_berth_role(conn, teammate_id, berth_id, changes[0].mode)
 
 
 def issue_device_link_for_teammate(root_dir, participant_hex, team_name, linked_device_public_key,
