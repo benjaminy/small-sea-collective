@@ -13,7 +13,7 @@ from typing import Awaitable, Callable, Optional
 import httpx
 from cod_sync.format import LinkFormatError, UnsupportedLinkVersionError
 from cod_sync.repo import RepoError
-from cod_sync.store import PeerSmallSeaStore, SmallSeaStore, StoreError
+from cod_sync.store import PeerSmallSeaStore, PeerStorageUnknownError, SmallSeaStore, StoreError
 from cod_sync.protocol import (
     CodSyncError,
     NoPublishedHeadError,
@@ -1005,16 +1005,18 @@ async def look_for_shared_folders(
     *,
     hub_port: int = hub_client.DEFAULT_PORT,
     _http_client=None,
-) -> tuple[list[SharedFolder], list[str]]:
+) -> tuple[list[SharedFolder], list[str], list[str]]:
     """Fetch each teammate's registry, and list the folders that have no copy here.
 
     Merges nothing. Also returns what went wrong for each teammate whose registry
     couldn't be fetched, and still lists folders from what they sent earlier.
     A teammate who has published nothing yet is not a problem.
+    Nor is one whose storage for Files this computer hasn't heard of, since that
+    is how every teammate starts. But they may have published, so the third list names them.
     """
     context = resolve_team_context(files_root, participant_hex, team_name)
     signer = await commit_signer(team_name, hub_port, _http_client=_http_client)
-    problems = []
+    problems, unheard = [], []
     async with hub_http(hub_port, _http_client) as http:
         session = SmallSeaSession(http, signer.session_token)
         peers = {peer["teammate_id"]: peer for peer in await session.session_peers()
@@ -1029,7 +1031,9 @@ async def look_for_shared_folders(
                 if fetched.offered_older:
                     problems.append(_older_copy_warning(peer["label"], ["the list of folders"]))
             except FilesSyncError as exc:
-                if not isinstance(exc.__cause__, NoPublishedHeadError):
+                if isinstance(exc.__cause__, PeerStorageUnknownError):
+                    unheard.append(peer["label"])
+                elif not isinstance(exc.__cause__, NoPublishedHeadError):
                     problems.append(str(exc))
     shared, unusable = files.niches_shared_by(files_root, participant_hex, context, peers)
     problems += [f"{peers[teammate_id]['label']}: {exc}" for teammate_id, exc in unusable.items()]
@@ -1037,7 +1041,7 @@ async def look_for_shared_folders(
     named.update((id_, row["name"]) for id_, row in shared.items())
     names = list(named.values())
     return [SharedFolder(id_, row["name"], [peers[t] for t in row["teammates"]], names.count(row["name"]) > 1)
-            for id_, row in shared.items()], problems
+            for id_, row in shared.items()], problems, unheard
 
 
 def new_folder_path(text: str) -> pathlib.Path:

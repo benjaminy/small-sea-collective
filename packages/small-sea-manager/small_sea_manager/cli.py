@@ -217,6 +217,8 @@ _ROUTE_HELP = {
         "it in the Manager under Cloud Storage, then retry."
     ),
     "hub_session_unavailable": "Open a session for this team, then retry.",
+    "sign_in_required": "The storage provider no longer accepts this device's sign-in. Sign in again in the Manager.",
+    "sign_in_unavailable": "The storage provider's sign-in service didn't answer. Retry later.",
     "user_action_required": "The storage provider needs your attention, then retry.",
     "materialization_failed": "Setting up cloud storage failed. Retry.",
     "allocation_conflict": "The cloud location changed underneath. Retry.",

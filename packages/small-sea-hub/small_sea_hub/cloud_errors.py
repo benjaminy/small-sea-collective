@@ -42,6 +42,26 @@ class CloudMaterializationFailedExn(CloudStorageRequiredExn):
         }
 
 
+class CloudSignInRequiredExn(CloudStorageRequiredExn):
+    """The provider refused this device's sign-in. Only the person can repair that, by signing in again."""
+
+    reason = "cloud_sign_in_required"
+
+    def __init__(self, provider_code: str):
+        super().__init__()
+        self.details = {"provider_code": provider_code}
+
+
+class CloudSignInUnavailableExn(CloudStorageRequiredExn):
+    """The provider's sign-in service couldn't be reached or failed. Trying again later may work."""
+
+    reason = "cloud_sign_in_unavailable"
+
+    def __init__(self, provider_code: str):
+        super().__init__()
+        self.details = {"provider_code": provider_code}
+
+
 class CloudSetupIncompleteExn(CloudStorageRequiredExn):
     """An indexed berth (Dropbox) has no index yet; explicit setup creates it.
 

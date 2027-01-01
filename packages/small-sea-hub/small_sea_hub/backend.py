@@ -32,8 +32,10 @@ from small_sea_hub.adapters import (SmallSeaDropboxAdapter,
 from small_sea_hub.adapters.gdrive import generate_ids as generate_drive_ids
 from small_sea_hub.adapters.base import timed_provider_call
 from small_sea_hub.adapters.indexed import (INDEX_READ_HOSTS, IndexedStorageAdapter,
-                                            IndexReader, read_route_kind)
-from small_sea_hub.adapters.oauth import (is_token_expired,
+                                            IndexConflict, IndexProviderError, IndexReader,
+                                            IndexTransportError, read_route_kind)
+from small_sea_hub.adapters.oauth import (finish_dropbox_sign_in,
+                                          is_token_expired,
                                           refresh_dropbox_token,
                                           refresh_google_token)
 from small_sea_hub.cloud_errors import (
@@ -153,6 +155,14 @@ class FutureHubDatabaseVersionError(SmallSeaBackendExn):
 
 class SmallSeaNotFoundExn(SmallSeaBackendExn):
     pass
+
+
+class WrongPinExn(SmallSeaBackendExn):
+    """The PIN isn't the one shown for this request, which is still waiting."""
+
+
+class PinExpiredExn(SmallSeaNotFoundExn):
+    """The request for a session has expired, or was already confirmed, so its PIN is no use."""
 
 
 class SmallSeaSessionNotFoundExn(SmallSeaNotFoundExn):
@@ -912,7 +922,7 @@ class SmallSeaBackend:
         """Step 2 of session approval: validate PIN and TTL, create real session.
 
         Returns the session token (bytes) on success.
-        Raises SmallSeaBackendExn on invalid or expired PIN.
+        Raises WrongPinExn or PinExpiredExn if the PIN is refused.
         """
         pending_id = bytes.fromhex(pending_id_hex)
         engine_local = create_engine(f"sqlite:///{self.path_local_db}")
@@ -924,17 +934,17 @@ class SmallSeaBackend:
                 .first()
             )
             if pending is None:
-                raise SmallSeaNotFoundExn("No pending session found")
+                raise PinExpiredExn("No pending session found")
 
             now = datetime.now(timezone.utc)
             expires_at = datetime.fromisoformat(pending.expires_at)
             if now > expires_at:
                 sess.delete(pending)
                 sess.commit()
-                raise SmallSeaBackendExn("PIN expired")
+                raise PinExpiredExn("PIN expired")
 
             if pending.pin != pin:
-                raise SmallSeaBackendExn("Invalid PIN")
+                raise WrongPinExn("Invalid PIN")
 
             participant_dir = (
                 self.root_dir / "Participants" / pending.participant_hex
@@ -1483,7 +1493,9 @@ class SmallSeaBackend:
         if cloud.protocol in ("dropbox", "gdrive"):
             if cloud.access_token and not is_token_expired(cloud.token_expiry):
                 return False
-            return not (cloud.client_id and cloud.client_secret and cloud.refresh_token)
+            # A Dropbox sign-in made with PKCE has no secret. Google still wants one.
+            secret = cloud.client_secret or cloud.protocol == "dropbox"
+            return not (cloud.client_id and secret and cloud.refresh_token)
         return False
 
     def _make_storage_adapter(self, ss_session: SmallSeaSession):
@@ -1571,13 +1583,8 @@ class SmallSeaBackend:
     def materialize_for_session(self, session_hex):
         return self._materialize(self._lookup_session(session_hex))
 
-    def generate_drive_ids(self, session_hex, cloud_storage_id_hex):
-        """Ask Drive for a folder ID and an index ID, for an allocation the Manager is about to write.
-
-        The Manager records both in the allocation, so every device's setup
-        creates the same folder and index. The Hub writes nothing here.
-        """
-        ss_session = self._lookup_session(session_hex)
+    def _cloud_account(self, ss_session, cloud_storage_id_hex):
+        """One of the participant's storage accounts, with this device's credentials for it."""
         with attached_note_to_self_connection(
             self.root_dir, ss_session.participant_id.hex()
         ) as conn:
@@ -1604,20 +1611,83 @@ class SmallSeaBackend:
             ).fetchone()
         if account is None:
             raise SmallSeaNotFoundExn(f"No cloud storage account {cloud_storage_id_hex}")
-        account = CloudStorageRecord(*account)
+        return CloudStorageRecord(*account)
+
+    def generate_drive_ids(self, session_hex, cloud_storage_id_hex):
+        """Ask Drive for a folder ID and an index ID, for an allocation the Manager is about to write.
+
+        The Manager records both in the allocation, so every device's setup
+        creates the same folder and index. The Hub writes nothing here.
+        """
+        ss_session = self._lookup_session(session_hex)
+        account = self._cloud_account(ss_session, cloud_storage_id_hex)
         if account.protocol != "gdrive":
             raise SmallSeaBackendExn(f"Generated IDs are for Google Drive, not {account.protocol}")
         if self._cloud_credentials_missing(account):
             raise CloudCredentialsMissingExn()
-        import httpx
-
-        try:
-            access_token = self._refresh_token_if_needed(ss_session, account)
-        except (httpx.HTTPError, KeyError, ValueError) as exn:
-            # Other refreshes in the Hub let this escape; see the design notes.
-            raise CloudMaterializationFailedExn("RefreshToken", type(exn).__name__) from exn
+        access_token = self._refresh_token_if_needed(ss_session, account)
         folder_id, index_file_id = generate_drive_ids(access_token)
         return {"folder_id": folder_id, "index_file_id": index_file_id}
+
+    def check_cloud_storage(self, session_hex, cloud_storage_id_hex):
+        """Try what sharing needs on one account: write a file, read it back, and read it as a teammate.
+
+        It works in a new folder, and deletes that afterward. Returns
+        {"failed": None}, or the step that failed ("write", "read" or
+        "teammate_read") and what went wrong, in the provider's words if it
+        gave any. Only Dropbox so far.
+        """
+        ss_session = self._lookup_session(session_hex)
+        account = self._cloud_account(ss_session, cloud_storage_id_hex)
+        if account.protocol != "dropbox":
+            raise SmallSeaBackendExn(f"Checking {account.protocol} storage isn't supported yet")
+        if self._cloud_credentials_missing(account):
+            raise CloudCredentialsMissingExn()
+        name = secrets.token_hex(8)
+        raw = SmallSeaDropboxAdapter(
+            self._refresh_token_if_needed(ss_session, account), folder_prefix=f"connection-check-{name}")
+        adapter = IndexedStorageAdapter(raw, {})
+        sent = f"Small Sea connection check {name}".encode()
+
+        def teammate_reads():
+            return IndexReader(index_url, INDEX_READ_HOSTS["dropbox"], evidence_wait=30).download(
+                "check.txt", expect_present=True)
+
+        try:
+            try:
+                raw.overwrite("first.txt", sent)
+            except (IndexConflict, IndexProviderError, IndexTransportError) as exn:
+                return {"failed": "write", "detail": str(exn)}
+            try:
+                index_url = adapter.enable_public_reads()
+            except CloudMaterializationFailedExn as exn:
+                return {"failed": "teammate_read", "detail": str(exn.__cause__)}
+            for step, call in (
+                ("write", lambda: adapter.upload_fresh("check.txt", sent)),
+                ("read", lambda: adapter.download("check.txt")),
+                ("teammate_read", teammate_reads),
+            ):
+                ok, got, said = call()
+                if not ok:
+                    return {"failed": step, "detail": str(said)}
+                if step != "write" and got != sent:
+                    return {"failed": step, "detail": "it returned something else"}
+            return {"failed": None}
+        finally:
+            try:
+                raw.delete_folder()
+            except (IndexProviderError, IndexTransportError) as exn:
+                logging.getLogger(__name__).warning("A connection check left a small folder behind: %s", exn)
+
+    def finish_sign_in(self, session_hex, protocol, client_id, code, code_verifier, redirect_uri):
+        """Finish a sign-in that the Manager began, and return credentials for the Manager to store.
+
+        The Hub keeps and logs none of them.
+        """
+        self._lookup_session(session_hex)
+        if protocol != "dropbox":
+            raise SmallSeaBackendExn(f"Signing in to {protocol} isn't supported yet")
+        return finish_dropbox_sign_in(client_id, code, code_verifier, redirect_uri)
 
     def materialize_berth_for_manager(self, session_hex, berth_id_hex):
         """Materialize another berth of the Manager session's own team.
@@ -1728,7 +1798,11 @@ class SmallSeaBackend:
         return cur.rowcount == 1
 
     def _refresh_token_if_needed(self, ss_session, cloud):
-        """Refresh OAuth token if expired, persisting the new token to the DB."""
+        """Refresh OAuth token if expired, persisting the new token to the DB.
+
+        If the Manager has replaced or removed the credentials meanwhile, the
+        new token isn't stored: it belongs to the sign-in that was replaced.
+        """
         if not is_token_expired(cloud.token_expiry):
             return cloud.access_token
 
@@ -1751,9 +1825,9 @@ class SmallSeaBackend:
                 """
                 UPDATE local.cloud_storage_credential
                 SET access_token = ?, token_expiry = ?
-                WHERE cloud_storage_id = ?
+                WHERE cloud_storage_id = ? AND refresh_token IS ?
                 """,
-                (access_token, expiry, cloud_storage_id),
+                (access_token, expiry, cloud_storage_id, cloud.refresh_token),
             )
             conn.commit()
 
@@ -2199,16 +2273,13 @@ class SmallSeaBackend:
     _SIGNAL_PATH = "signals.yaml"
     _SIGNAL_MAX_RETRIES = 5
 
-    def _bump_signal(self, session_hex):
+    def _bump_berth_signal(self, ss_session, session_hex):
         """Atomically increment the berth counter in this session's signals.yaml.
 
         Uses a CAS retry loop. If every try fails, logs a warning, leaves the
         berth in unraised_counts and returns None.
         Over-counting (from concurrent device pushes) is acceptable.
         """
-        return self._bump_berth_signal(self._lookup_session(session_hex), session_hex)
-
-    def _bump_berth_signal(self, ss_session, session_hex):
         key = (ss_session.participant_id, ss_session.berth_id)
         count = None
         try:
@@ -2252,7 +2323,7 @@ class SmallSeaBackend:
             # CAS conflict — re-read and retry
 
         self.logger.warning(
-            f"_bump_signal: gave up after {self._SIGNAL_MAX_RETRIES} retries "
+            f"_bump_berth_signal: gave up after {self._SIGNAL_MAX_RETRIES} retries "
             f"(session {session_hex[:8]})"
         )
         return None

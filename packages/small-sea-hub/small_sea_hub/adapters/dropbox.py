@@ -10,6 +10,7 @@ from small_sea_hub.cloud_errors import (
     cas_conflict,
     provider_failure,
 )
+from small_sea_hub.waiting import send
 
 from .indexed import (
     IndexAbsent,
@@ -50,8 +51,8 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
 
     def download(self, path: str):
         api_arg = json.dumps({"path": self._make_path(path)})
-        resp = httpx.post(
-            f"{DROPBOX_CONTENT}/files/download",
+        resp = send(
+            "POST", f"{DROPBOX_CONTENT}/files/download",
             headers=self._headers({"Dropbox-API-Arg": api_arg}),
         )
 
@@ -129,8 +130,8 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
             # bytes match the file already there, so two writers who both
             # computed the same new contents would each think they won.
             api_arg["strict_conflict"] = True
-        return httpx.post(
-            f"{DROPBOX_CONTENT}/files/upload",
+        return send(
+            "POST", f"{DROPBOX_CONTENT}/files/upload",
             headers=self._headers(
                 {
                     "Dropbox-API-Arg": json.dumps(api_arg),
@@ -149,7 +150,7 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
 
     def _send(self, url: str, what: str, **kwargs) -> httpx.Response:
         try:
-            return httpx.post(url, timeout=60, **kwargs)
+            return send("POST", url, timeout=60, **kwargs)
         except httpx.HTTPError as exn:
             raise IndexTransportError(f"{what}: {type(exn).__name__}") from exn
 
@@ -222,6 +223,15 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
             raise IndexProviderError(f"listing links for {path}: HTTP {resp.status_code} {_error_summary(resp)}")
         links = resp.json().get("links", [])
         return links[0]["url"] if links else None
+
+    def delete_folder(self) -> None:
+        """Delete this adapter's whole folder, such as the one a connection check made."""
+        if not self.folder_prefix:
+            raise ValueError("refusing to delete everything")
+        resp = self._send(f"{DROPBOX_API}/files/delete_v2", f"deleting {self.folder_prefix}",
+                          headers=self._headers(), json={"path": f"/{self.folder_prefix}"})
+        if resp.status_code != 200 and "not_found" not in _error_summary(resp):
+            raise IndexProviderError(f"deleting {self.folder_prefix}: HTTP {resp.status_code} {_error_summary(resp)}")
 
     def set_up_index(self) -> str:
         """Create the empty index, or find the one already there; return its URL."""

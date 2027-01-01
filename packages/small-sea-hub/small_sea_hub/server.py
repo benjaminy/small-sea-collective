@@ -32,7 +32,9 @@ from small_sea_hub.backend import (
     NoteToSelfPlaintextWriteExn,
     SmallSeaAppBootstrapRequiredExn,
     SmallSeaBackend,
+    PinExpiredExn,
     SmallSeaNotFoundExn,
+    WrongPinExn,
     SmallSeaSessionNotFoundExn,
     SigningPurposeNotAllowedError,
     PUSH_TITLE,
@@ -51,6 +53,7 @@ from small_sea_hub.crypto import (PublicationExn, PublicationNotAuthenticExn,
 from small_sea_hub.config import Settings
 from small_sea_hub.live import LiveRefused, LiveSessions
 from small_sea_hub import relay
+from small_sea_hub.waiting import without_blocking
 
 _templates = Jinja2Templates(directory=str(pathlib.Path(__file__).parent / "templates"))
 
@@ -811,7 +814,7 @@ async def lifespan(app: FastAPI):
             # Rebuild watcher state from persisted sessions so a Hub restart does not
             # require apps to re-open their sessions or wait for the first watcher round.
             for token_hex in app.state.backend.all_session_tokens():
-                _register_session_peers(token_hex)
+                await without_blocking(_register_session_peers, token_hex)
 
             task_group.start_soon(_peer_watcher_loop, app)
             task_group.start_soon(app.state.live.clear_ended)
@@ -1008,7 +1011,7 @@ async def request_session(req: SessionRequestReq):
     if app.state.backend.auto_approve_sessions:
         token = small_sea.confirm_session(pending_id_hex, pin)
         token_hex = token.hex()
-        _register_session_peers(token_hex)
+        await without_blocking(_register_session_peers, token_hex)
         return {"token": token_hex}
     result = {"pending_id": pending_id_hex}
     if req.client == "Smoke Tests":
@@ -1024,9 +1027,14 @@ class SessionConfirmReq(pydantic.BaseModel):
 @app.post("/sessions/confirm")
 async def confirm_session(req: SessionConfirmReq):
     small_sea = app.state.backend
-    token = small_sea.confirm_session(req.pending_id, req.pin)
+    try:
+        token = small_sea.confirm_session(req.pending_id, req.pin)
+    except WrongPinExn as exn:
+        return JSONResponse(status_code=400, content={"error": "wrong_pin", "detail": str(exn)})
+    except PinExpiredExn as exn:
+        return JSONResponse(status_code=404, content={"error": "pin_expired", "detail": str(exn)})
     token_hex = token.hex()
-    _register_session_peers(token_hex)
+    await without_blocking(_register_session_peers, token_hex)
     return token_hex
 
 
@@ -1497,8 +1505,9 @@ async def upload_to_cloud(
     small_sea = app.state.backend
     decoded_data = base64.b64decode(req.data)
     try:
-        ok, etag, msg = small_sea.upload_to_cloud(
-            session_hex, req.path, decoded_data, expected_etag=req.expected_etag
+        ss_session = small_sea._lookup_session(session_hex)  # it may be closed while we wait
+        ok, etag, msg = await without_blocking(
+            small_sea.upload_to_cloud, session_hex, req.path, decoded_data, expected_etag=req.expected_etag
         )
     except CloudStorageRequiredExn as exn:
         return _cloud_storage_required_response(exn)
@@ -1533,14 +1542,14 @@ async def upload_to_cloud(
     if req.notify:
         _logger = getattr(app.state, "logger", None)
         try:
-            new_count = small_sea._bump_signal(session_hex)
+            new_count = await without_blocking(small_sea._bump_berth_signal, ss_session, session_hex)
         except Exception as exc:
             new_count = None
             if _logger:
-                _logger.warning(f"_bump_signal failed: {exc}")
+                _logger.warning(f"_bump_berth_signal failed: {exc}")
         _retry_announcements(app)
         if new_count is not None:
-            _own_push_counted(app, small_sea._lookup_session(session_hex), new_count)
+            _own_push_counted(app, ss_session, new_count)
     return {"ok": True, "etag": etag, "message": msg}
 
 
@@ -1548,7 +1557,7 @@ async def upload_to_cloud(
 async def download_from_cloud(path: str, session_hex: str = Depends(_require_session)):
     small_sea = app.state.backend
     try:
-        ok, data, etag = small_sea.download_from_cloud(session_hex, path)
+        ok, data, etag = await without_blocking(small_sea.download_from_cloud, session_hex, path)
     except CloudStorageRequiredExn as exn:
         return _cloud_storage_required_response(exn)
     except PublicationExn as exn:
@@ -1573,8 +1582,8 @@ async def inspect_berth_source_candidate(
     """
     small_sea = app.state.backend
     try:
-        ok, data, etag = small_sea.inspect_berth_source_candidate(
-            session_hex, candidate_key, path
+        ok, data, etag = await without_blocking(
+            small_sea.inspect_berth_source_candidate, session_hex, candidate_key, path
         )
     except CloudStorageRequiredExn as exn:
         return _cloud_storage_required_response(exn)
@@ -1588,7 +1597,7 @@ async def inspect_berth_source_candidate(
 @app.post("/cloud/setup")
 async def cloud_setup(session_hex: str = Depends(_require_session)):
     try:
-        outcome = app.state.backend.materialize_for_session(session_hex)
+        outcome = await without_blocking(app.state.backend.materialize_for_session, session_hex)
     except CloudStorageRequiredExn as exn:
         return _cloud_storage_required_response(exn)
     return {
@@ -1618,6 +1627,49 @@ async def manager_drive_ids(
         raise HTTPException(status_code=400, detail=str(exn))
 
 
+class FinishSignInReq(pydantic.BaseModel):
+    protocol: str
+    client_id: str
+    code: str
+    code_verifier: str
+    redirect_uri: str
+
+
+@app.post("/manager/cloud_sign_in")
+async def manager_finish_sign_in(
+    req: FinishSignInReq, session_hex: str = Depends(_require_manager_session_hex)
+):
+    """Swap a sign-in code for the credentials that the Manager will store on this device."""
+    try:
+        return await _in_thread(
+            app.state.backend.finish_sign_in, session_hex, req.protocol, req.client_id,
+            req.code, req.code_verifier, req.redirect_uri,
+        )
+    except CloudStorageRequiredExn as exn:
+        return _cloud_storage_required_response(exn)
+    except SmallSeaBackendExn as exn:
+        raise HTTPException(status_code=400, detail=str(exn))
+
+
+@app.post("/manager/cloud_storage/{cloud_storage_id}/check")
+async def manager_check_cloud_storage(
+    cloud_storage_id: str, session_hex: str = Depends(_require_manager_session_hex)
+):
+    """Find out whether an account works for sharing, by writing and reading a small file."""
+    try:
+        bytes.fromhex(cloud_storage_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="cloud_storage_id must be hex")
+    try:
+        return await _in_thread(app.state.backend.check_cloud_storage, session_hex, cloud_storage_id)
+    except CloudStorageRequiredExn as exn:
+        return _cloud_storage_required_response(exn)
+    except SmallSeaNotFoundExn:
+        raise
+    except SmallSeaBackendExn as exn:
+        raise HTTPException(status_code=400, detail=str(exn))
+
+
 @app.post("/manager/berths/{berth_id}/cloud/setup")
 async def manager_berth_cloud_setup(
     berth_id: str, session_hex: str = Depends(_require_manager_session_hex)
@@ -1628,7 +1680,8 @@ async def manager_berth_cloud_setup(
     except ValueError:
         raise HTTPException(status_code=400, detail="berth_id must be hex")
     try:
-        outcome = app.state.backend.materialize_berth_for_manager(session_hex, berth_id)
+        outcome = await without_blocking(
+            app.state.backend.materialize_berth_for_manager, session_hex, berth_id)
     except CloudStorageRequiredExn as exn:
         return _cloud_storage_required_response(exn)
     except SmallSeaAppBootstrapRequiredExn as exc:

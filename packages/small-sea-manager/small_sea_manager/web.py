@@ -9,7 +9,7 @@ from typing import Any
 
 import anyio
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
@@ -20,6 +20,7 @@ from cod_sync.protocol import (
     PublicationRetryableError,
 )
 from small_sea_client.client import SmallSeaCloudStorageRequired
+from small_sea_manager import storage_sign_in
 import small_sea_manager.manager as manager_module
 from small_sea_manager.manager import (
     ROUTE_REASON_BY_CLOUD_REASON,
@@ -52,6 +53,8 @@ _ROUTE_HELP = {
         "Connect it under Cloud Storage below, then retry."
     ),
     "hub_session_unavailable": "Enter this team's PIN at the top of its page. To see the PIN again, or get one, use the button there.",
+    "sign_in_required": "Your storage provider no longer accepts this device's sign-in. Sign in again under Cloud storage.",
+    "sign_in_unavailable": "Your storage provider's sign-in service didn't answer. Try again in a few minutes.",
     "user_action_required": "Your storage provider needs your attention, then retry.",
     "materialization_failed": "Setting up your cloud storage failed. Retry.",
     "allocation_conflict": "Your cloud location changed underneath. Retry.",
@@ -83,6 +86,7 @@ _RECONCILABLE_ROUTE_REASONS = frozenset(
         "materialization_failed",
         "allocation_conflict",
         "route_preparation_error",
+        "sign_in_unavailable",
     }
 )
 
@@ -92,6 +96,20 @@ _CONNECT_TO_HUB_FIRST = "Connect to Hub above before pushing or refreshing NoteT
 
 
 _LOG = logging.getLogger(__name__)
+
+
+def _check_result(result: dict) -> str:
+    """What a storage check found, in words, or "ok"."""
+    if result["failed"] is None:
+        return "ok"
+    if "insufficient_space" in result["detail"]:
+        return "It's full. Free some space there, then check again."
+    what = {
+        "write": "Small Sea couldn't save a file there",
+        "read": "Small Sea saved a file there but couldn't read it back",
+        "teammate_read": "You can use it, but teammates couldn't read your files there",
+    }[result["failed"]]
+    return f"{what}. Check again in a few minutes. If it goes on, sign in again. ({result['detail']})"
 
 
 def _route_reason_guidance(route_reason, route_reason_cloud_storage_id, providers) -> str:
@@ -1005,15 +1023,58 @@ def create_app(
     # Cloud storage
     # ------------------------------------------------------------------ #
 
+    # What this Manager has found out since it started: account ID -> "now" while a
+    # check is wanted, "ok", or what went wrong.
+    storage_checks: dict[str, str] = {}
+    sign_in_problem: list[str] = []  # shown once, when the page comes back from the provider
+
     def _cloud_storage_fragment(request, error=None):
-        providers = _mgr(request).list_cloud_storage()
+        providers = [{**p, "check": storage_checks.get(p["id"])} for p in _mgr(request).list_cloud_storage()]
         return templates.TemplateResponse(
             "fragments/cloud_storage.html",
-            {"request": request, "providers": providers, "error": error},
+            {"request": request, "providers": providers, "error": error,
+             "dropbox_ready": bool(storage_sign_in.dropbox_app_key())},
         )
+
+    def _storage_problem(exc: Exception) -> str:
+        reason = ROUTE_REASON_BY_CLOUD_REASON.get(getattr(exc, "reason", None))
+        return _ROUTE_HELP.get(reason) or str(exc) or "The Hub couldn't be reached."
 
     @app.get("/cloud-storage", response_class=HTMLResponse)
     async def cloud_storage(request: Request):
+        return _cloud_storage_fragment(request, error=sign_in_problem.pop() if sign_in_problem else None)
+
+    @app.post("/cloud-storage/dropbox/sign-in", response_class=HTMLResponse)
+    async def sign_in_to_dropbox(request: Request, storage_id: str = Form("")):
+        try:
+            address = _mgr(request).begin_dropbox_sign_in(request.scope["server"][1], storage_id or None)
+        except ValueError as exc:
+            return _cloud_storage_fragment(request, error=str(exc))
+        return HTMLResponse(headers={"HX-Redirect": address})
+
+    @app.get(storage_sign_in.DROPBOX_RETURN_PATH)
+    async def back_from_dropbox(request: Request, state: str = "", code: str = "", error: str = ""):
+        sign_in_problem.clear()
+        if error or not code:
+            sign_in_problem.append("Dropbox didn't connect, because the sign-in wasn't finished. Nothing was changed.")
+        else:
+            try:
+                storage_checks[await _mgr(request).finish_dropbox_sign_in(state, code)] = "now"
+            except Exception as exc:
+                _LOG.warning("A Dropbox sign-in failed: %s", type(exc).__name__)
+                sign_in_problem.append(_storage_problem(exc))
+        # Also takes the used code out of the address bar.
+        return RedirectResponse("/#cloud-storage", status_code=303)
+
+    @app.post("/cloud-storage/{storage_id}/check", response_class=HTMLResponse)
+    async def check_cloud_storage(request: Request, storage_id: str):
+        storage_checks.pop(storage_id, None)
+        try:
+            result = await _mgr(request).check_cloud_storage(storage_id)
+        except Exception as exc:
+            storage_checks[storage_id] = f"Not checked. {_storage_problem(exc)}"
+        else:
+            storage_checks[storage_id] = _check_result(result)
         return _cloud_storage_fragment(request)
 
     @app.post("/cloud-storage", response_class=HTMLResponse)
@@ -1042,6 +1103,7 @@ def create_app(
         mgr = _mgr(request)
         try:
             mgr.remove_cloud_storage(storage_id)
+            storage_checks.pop(storage_id, None)
             error = None
         except Exception as e:
             error = str(e)
@@ -1073,6 +1135,7 @@ def create_app(
         mgr = _mgr(request)
         try:
             mgr.disconnect_cloud_storage_credentials(storage_id)
+            storage_checks.pop(storage_id, None)
             error = None
         except Exception as e:
             error = str(e)

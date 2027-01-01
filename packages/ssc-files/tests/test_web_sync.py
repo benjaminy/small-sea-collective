@@ -1,6 +1,7 @@
 from test_support import local_files_signer
 import functools
 import pathlib
+import sqlite3
 
 import anyio
 import small_sea_hub.backend as SmallSea
@@ -589,6 +590,17 @@ def test_web_login_pin_flow_team_appears_on_index(playground_dir, monkeypatch):
         assert "Enter the PIN from the notification" in resp.text
         assert 'id="team-ProjectX"' not in resp.text
         assert not list(files.iter_materialized_teams(files_root, alice_hex))
+
+        wrong = client.post("/teams/ProjectX/session/confirm", data={"pin": "nope"}).text
+        assert "the right PIN" in wrong and "HTTP" not in wrong and 'name="pin"' in wrong
+
+        # Once it expires, asking to see it again gets a new one.
+        with sqlite3.connect(backend.path_local_db) as conn:
+            conn.execute("UPDATE pending_session SET expires_at = '2020-01-01T00:00:00+00:00'")
+        late = client.post("/teams/ProjectX/session/confirm", data={"pin": captured.pop("pin")}).text
+        assert "That PIN has expired. Ask for a new one." in late and "Resend PIN" in late
+        again = client.post("/teams/ProjectX/session/resend-notification").text
+        assert "notice-err" not in again and 'name="pin"' in again
 
         confirm = client.post("/teams/ProjectX/session/confirm", data={"pin": captured["pin"]})
         assert confirm.status_code == 200

@@ -11,6 +11,7 @@ What counts is who signed a decision, not whose copy of Core it came in.
 
 import contextlib
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass, replace
 
@@ -76,7 +77,7 @@ def review(conn, origin, repo, heads, authority):
     for head in heads:
         try:
             stored[head] = _read(repo, head)
-            found[head] = _waiting(conn, origin, stored[head], authority)
+            found[head] = _waiting(conn, origin, stored[head], authority, repo)
         except Exception as exc:
             _LOG.warning("Ignored the Core in %s: %s", head[:12], exc)
             stored.pop(head, None)
@@ -85,14 +86,14 @@ def review(conn, origin, repo, heads, authority):
             for head in stored:
                 if head != first:
                     found[head] = _add_conflicts(
-                        found[head], after_first, origin, stored[head], authority)
+                        found[head], after_first, origin, stored[head], authority, repo)
     return found
 
 
-def _add_conflicts(alone, after_other, origin, stored, authority):
+def _add_conflicts(alone, after_other, origin, stored, authority, repo):
     """Add what waits only because another fetched Core says something different."""
     try:
-        later = _waiting(after_other, origin, stored, authority)
+        later = _waiting(after_other, origin, stored, authority, repo)
     except Exception as exc:
         _LOG.warning("Two fetched Cores don't fit together: %s", exc)
         return list(dict.fromkeys([*alone, Change("disagreement")]))
@@ -139,13 +140,34 @@ def _with_stored(conn, origin, stored):
         engine.dispose()
 
 
-def _waiting(conn, origin, stored, authority):
+def _unheard_role(repo, changes):
+    """An opposite role that the signer of the newest role may not have known of, or None.
+
+    changes is what mode_changes returned. Each signed role names the Core
+    commit that its signer was working from, so what that commit holds is what
+    they knew. If this device lacks the commit, it can't tell.
+    """
+    newest, *older = changes
+    opposite = [change for change in older if change.mode != newest.mode]
+    if not opposite:
+        return None
+    try:
+        # A teammate wrote this name, and Git must not take it for anything but a commit's.
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", newest.anchor_commit or ""):
+            raise ValueError("it names no commit")
+        with _database(repo, newest.anchor_commit) as source:
+            known = {key for key, in source.execute("SELECT record_id FROM integration_mode_change")}
+    except Exception as exc:
+        _LOG.info("Can't tell what the signer of a role knew: %s", exc)
+        known = set()
+    return next((change for change in opposite if change.record_id not in known), None)
+
+
+def _waiting(conn, origin, stored, authority, repo):
     events, spine = stored
-    their_modes = {bytes.fromhex(event.payload["record_id"]) for event in events.values()
-                   if event.event_type == "integration_mode_change"}
     held_events = set(conn.execute(text("SELECT event_id FROM constitution_event")).scalars())
     events = {key: event for key, event in events.items() if key not in held_events}
-    new_modes = {bytes.fromhex(event.payload["record_id"]) for event in events.values()
+    new_modes = {bytes.fromhex(event.payload["record_id"]): event.signer_public_key for event in events.values()
                  if event.event_type == "integration_mode_change"}
     held = bootstrap.objects(conn)
     new = {key: raw for key, _kind, raw in spine if key not in held}
@@ -185,15 +207,17 @@ def _waiting(conn, origin, stored, authority):
         elif event.event_type == "integration_mode_change":
             teammate, berth = _role_pair(event)
             mode = event.payload["mode"]
-            # The newest role set here that their Core doesn't hold, so its signer may not have known of it.
-            unheard = next((c for c in recorded[teammate, berth] if c.record_id not in their_modes), None)
-            if unheard is not None and unheard.mode != mode:
-                waiting.append(Change("disagreement", choices=(
-                    Change("role", by, teammate, berth, mode),
-                    Change("role", unheard.author_teammate_id, teammate, berth, unheard.mode))))
+            changes = recorded[teammate, berth]
+            unheard = _unheard_role(repo, changes)
+            if unheard is not None:
+                # What is fetched comes first, then what this device already had.
+                sides = sorted((changes[0], unheard), key=lambda c: c.record_id not in new_modes)
+                waiting.append(Change("disagreement", choices=tuple(
+                    Change("role", owners.get(new_modes[c.record_id]) if c.record_id in new_modes
+                           else c.author_teammate_id, teammate, berth, c.mode) for c in sides)))
             elif (teammate, berth) in roles or not decides(core):
                 # The newest by the clock is the one used, and their clock may be slow.
-                used = recorded[teammate, berth][0]
+                used = changes[0]
                 in_use = used.mode == mode or used.record_id in new_modes
                 waiting.append(Change("role", by, teammate, berth, mode, decides(berth) and in_use))
             roles.add((teammate, berth))

@@ -733,7 +733,7 @@ def test_a_drive_berth_set_up_with_generated_ids_round_trips_objects(test_env):
         assert ok and b"hello" not in published
 
 
-def test_drive_ids_report_a_failed_token_refresh_as_a_materialization_failure(test_env):
+def test_drive_ids_report_a_failed_token_refresh(test_env):
     import httpx
     import respx
 
@@ -755,8 +755,8 @@ def test_drive_ids_report_a_failed_token_refresh_as_a_materialization_failure(te
             headers={"Authorization": f"Bearer {session_hex}"},
         )
     assert resp.status_code == 409
-    assert resp.json() == {"error": "cloud_storage_required", "reason": "cloud_materialization_failed",
-                           "failed_operation": "RefreshToken", "provider_code": "ConnectError"}
+    assert resp.json() == {"error": "cloud_storage_required", "reason": "cloud_sign_in_unavailable",
+                           "provider_code": "ConnectError"}
 
 
 def test_drive_ids_are_only_for_drive_accounts(test_env):

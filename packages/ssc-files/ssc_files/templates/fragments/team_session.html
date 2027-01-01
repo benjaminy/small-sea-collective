@@ -27,7 +27,7 @@
   <form hx-post="/teams/{{ team_name }}/session/resend-notification"
         hx-target="closest .team-session"
         hx-swap="outerHTML">
-    <button class="btn btn-secondary" type="submit">Resend notification</button>
+    <button class="btn btn-secondary" type="submit">Resend PIN</button>
   </form>
   {% else %}
   <form hx-post="/teams/{{ team_name }}/session/request"

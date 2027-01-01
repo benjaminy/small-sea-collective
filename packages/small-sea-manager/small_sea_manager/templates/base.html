@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Small Sea Manager{% endblock %}</title>
   <script src="/static/htmx-2.0.4.min.js"></script>
+  <script src="/static/busy.js"></script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -277,6 +278,8 @@
       background: #fafaf9;
     }
     .admission-event-card + .admission-event-card { margin-top: 0.6rem; }
+    .busy-note { margin-left: 0.5rem; font-size: 0.88rem; color: #78716c; }
+    button:disabled { opacity: 0.55; cursor: default; }
   </style>
 </head>
 <body>

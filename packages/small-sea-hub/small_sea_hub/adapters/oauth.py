@@ -1,6 +1,15 @@
+import logging
 from datetime import datetime, timedelta, timezone
 
 import httpx
+
+from small_sea_hub.cloud_errors import CloudSignInRequiredExn, CloudSignInUnavailableExn
+from small_sea_hub.waiting import send
+
+_LOG = logging.getLogger(__name__)
+
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+DROPBOX_TOKEN_URL = "https://api.dropbox.com/oauth2/token"
 
 
 def is_token_expired(token_expiry: str | None) -> bool:
@@ -13,49 +22,67 @@ def is_token_expired(token_expiry: str | None) -> bool:
     return datetime.now(timezone.utc) >= expiry - timedelta(minutes=5)
 
 
-def refresh_google_token(
-    client_id: str, client_secret: str, refresh_token: str
-) -> tuple[str, str]:
-    """Refresh a Google OAuth2 access token.
+def _ask_for_tokens(url: str, form: dict) -> dict:
+    """Ask a provider's token service for tokens, and return what it sent plus "expiry", an ISO 8601 time.
 
-    Returns (access_token, expiry_iso) where expiry_iso is an ISO 8601 timestamp.
+    Raises CloudSignInRequiredExn if the provider refused, so that only the
+    person signing in again can help, and CloudSignInUnavailableExn if it
+    couldn't be asked and a later try may work. Neither carries a token.
     """
-    resp = httpx.post(
-        "https://oauth2.googleapis.com/token",
-        data={
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        },
-    )
-    resp.raise_for_status()
-    body = resp.json()
-    access_token = body["access_token"]
-    expires_in = body.get("expires_in", 3600)
-    expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-    return access_token, expiry.isoformat()
+    asked_at = datetime.now(timezone.utc)
+    try:
+        resp = send("POST", url, data=form, timeout=30)
+    except httpx.HTTPError as exn:
+        raise CloudSignInUnavailableExn(type(exn).__name__) from exn
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if resp.status_code in (400, 401, 403):
+        code = str(body.get("error")) if isinstance(body, dict) else f"HTTP {resp.status_code}"
+        _LOG.warning("%s refused to give tokens: %s", url, code)
+        raise CloudSignInRequiredExn(code)
+    if resp.status_code != 200:
+        raise CloudSignInUnavailableExn(f"HTTP {resp.status_code}")
+    try:
+        if not body["access_token"]:
+            raise ValueError
+        return {**body, "expiry": (asked_at + timedelta(seconds=int(body["expires_in"]))).isoformat()}
+    except (KeyError, TypeError, ValueError):
+        raise CloudSignInUnavailableExn("malformed reply") from None
 
 
-def refresh_dropbox_token(
-    client_id: str, client_secret: str, refresh_token: str
-) -> tuple[str, str]:
-    """Refresh a Dropbox OAuth2 access token.
+def _refresh(url, client_id, client_secret, refresh_token) -> tuple[str, str]:
+    form = {"client_id": client_id, "refresh_token": refresh_token, "grant_type": "refresh_token"}
+    if client_secret:
+        form["client_secret"] = client_secret
+    body = _ask_for_tokens(url, form)
+    return body["access_token"], body["expiry"]
 
-    Returns (access_token, expiry_iso) where expiry_iso is an ISO 8601 timestamp.
+
+def refresh_google_token(client_id: str, client_secret: str, refresh_token: str) -> tuple[str, str]:
+    """Get a new Google access token. Returns (access_token, expiry)."""
+    return _refresh(GOOGLE_TOKEN_URL, client_id, client_secret, refresh_token)
+
+
+def refresh_dropbox_token(client_id: str, client_secret: str | None, refresh_token: str) -> tuple[str, str]:
+    """Get a new Dropbox access token. Returns (access_token, expiry).
+
+    A sign-in made with PKCE, as the Manager's are, has no client secret.
+    One made with a secret can't be refreshed without it.
     """
-    resp = httpx.post(
-        "https://api.dropbox.com/oauth2/token",
-        data={
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        },
-    )
-    resp.raise_for_status()
-    body = resp.json()
-    access_token = body["access_token"]
-    expires_in = body.get("expires_in", 14400)
-    expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-    return access_token, expiry.isoformat()
+    return _refresh(DROPBOX_TOKEN_URL, client_id, client_secret, refresh_token)
+
+
+def finish_dropbox_sign_in(client_id: str, code: str, code_verifier: str, redirect_uri: str) -> dict:
+    """Swap the code that Dropbox gave a signed-in person's browser for this device's credentials (RFC 7636)."""
+    body = _ask_for_tokens(DROPBOX_TOKEN_URL, {
+        "grant_type": "authorization_code", "client_id": client_id, "code": code,
+        "code_verifier": code_verifier, "redirect_uri": redirect_uri,
+    })
+    if not (body.get("refresh_token") and body.get("account_id")):
+        raise CloudSignInUnavailableExn("malformed reply")
+    return {
+        "access_token": body["access_token"], "token_expiry": body["expiry"],
+        "refresh_token": body["refresh_token"], "account_id": body["account_id"],
+    }

@@ -95,6 +95,20 @@ def test_expired_pin_rejected(test_env):
         backend.confirm_session(pending_id_hex, pin)
 
 
+def test_the_api_tells_a_wrong_pin_from_one_that_is_no_use(test_env):
+    backend, client = test_env["backend"], test_env["client"]
+    pending_id, pin = backend.request_session(
+        "alice", "SmallSeaCollectiveCore", "NoteToSelf", "Smoke Tests", mode="passthrough")
+
+    def confirm(pin):
+        reply = client.post("/sessions/confirm", json={"pending_id": pending_id, "pin": pin})
+        return reply.status_code, reply.json()["error"] if reply.is_error else None
+
+    assert confirm(f"{(int(pin) + 1) % 1000:03}") == (400, "wrong_pin")
+    assert confirm(pin) == (200, None)  # the slip didn't use up the request
+    assert confirm(pin) == (404, "pin_expired")
+
+
 def test_pending_row_deleted_after_confirm(test_env):
     """The pending_session row is cleaned up after successful confirmation."""
     backend = test_env["backend"]

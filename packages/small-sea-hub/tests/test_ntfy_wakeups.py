@@ -185,7 +185,7 @@ def test_a_count_that_storage_refuses_is_raised_and_announced_later(team_session
         app = _app(own_counts={}, peer_signal_events={})
         app.state.backend = backend
         with pytest.raises(OSError):
-            backend._bump_signal(session_hex)
+            backend._bump_berth_signal(ss_session, session_hex)
         for storage_down in (True, False):
             down[0] = storage_down
             async with anyio.create_task_group() as tasks:

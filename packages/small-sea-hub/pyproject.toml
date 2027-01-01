@@ -16,7 +16,7 @@ dependencies = [
     "small-sea-live",
     "small-sea-manager",
     "small-sea-note-to-self",
-    "sqlalchemy>=2.0.44",
+    "sqlalchemy[asyncio]>=2.0.44",
     "wrasse-trust",
 ]
 

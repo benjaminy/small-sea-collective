@@ -222,19 +222,83 @@ We left out two of Unison's ideas:
 
 ## 3. Connect your storage
 
+**Dropbox sign-in works.** On January 1, 2027 a person on the project started `small-sea` in a new folder and connected a real Dropbox account.
+The check passed: writing, reading, and reading as a teammate. Renewing the sign-in without a secret worked too.
+The Manager sends the browser to Dropbox and stores the credentials; the Hub swaps the one-time code for them.
+See [the Manager's spec](../packages/small-sea-manager/spec.md#cloud-storage-accounts).
+
+**The app's settings** ([Dropbox App Console](https://www.dropbox.com/developers/apps)):
+
+- Scoped access, **App folder**, and a name that people will recognize, since Dropbox shows it to them.
+- Allow public clients (PKCE).
+- Redirect URIs, each exactly: `http://localhost:8001/cloud-storage/dropbox/done`, and the same with ports 8011 and 8021, which `small-sea` uses when the first are taken.
+- Permissions: `files.metadata.read`, `files.content.read`, `files.content.write`, `sharing.read` and `sharing.write`.
+  The check used all of them but `files.metadata.read`, which the Hub needs only to finish a file that it, or another device, stopped partway through making.
+
+The app key is `DROPBOX_APP_KEY` in `storage_sign_in.py`. To try another app, set `SMALL_SEA_DROPBOX_APP_KEY` in the environment.
+It is the same app as December's trials used.
+
+On January 1, 2027 we asked Dropbox's token service a few questions with December's test app.
+It answers a revoked or made-up sign-in with HTTP 400 and `invalid_grant`.
+December's own token can't be renewed without the app's secret, so everyone has to sign in again the new way.
+
+Still to do here: R2 on the same screen, and [#321](https://github.com/benjaminy/small-sea-collective/issues/321)'s messages in Files, which sees the Hub's reason but doesn't explain it.
+
+### What the Dropbox rehearsal found
+
+On January 1, 2027, Alice on real Dropbox and Bob on MinIO went through the whole demo on one computer, using only the screens:
+a team, an invitation, a shared folder, changes on both sides, a conflict, and Bob's settled version back to Alice.
+Both folders ended up the same. A person did Alice's Dropbox sign-in, and a script clicked the rest.
+
+Bob's steps on MinIO took from under a second to 3 seconds. Alice's on Dropbox took much longer:
+
+| Alice's step | Seconds |
+| --- | --- |
+| Connect the new team | 34 |
+| Create an invitation | 31 |
+| Complete Bob's acceptance | 21 |
+| Add a folder | 16 |
+| First push of a folder | 55 |
+| A later push | 21 |
+
+Each was timed once. Bob's reads from Alice's Dropbox took 5 to 6 seconds.
+
+- **The page looks dead while it works.** In five of Alice's six slow steps, nothing on the page had changed after 4 seconds.
+  A person would click again or reload.
+  **Fixed.** The button turns off and the page says "Working…", then after 5 seconds "Still working. Cloud storage can take a minute or more."
+  In a real browser over Dropbox, clicking twice made one invitation and one push.
+  A push finished after Alice reloaded the page, but the new page didn't say that it was still going.
+- **The Hub answers nobody while it waits for Dropbox.** During Alice's pushes it was silent for up to 13 seconds at a time.
+  Its request handlers wait for Dropbox without letting other requests run.
+  It also caused one real failure: the Manager's wait for team news timed out and logged an error.
+  **Fixed for Dropbox.** While a request waits for Dropbox, the Hub answers others.
+  Over real Dropbox, on January 1, 2027, we uploaded three small files and asked the Hub a small question every 0.1 seconds, twice with each version.
+  The old Hub took up to 8.6 seconds to answer, and the new one at most 0.07. The uploads took 6 to 9 seconds each either way.
+  We haven't repeated the whole demo. Drive, S3 and R2 can still hold up the Hub.
+- **A successful push shows a warning.** Until Bob had published something, Alice saw "Couldn't fetch the list of folders from Bob: latest-link.yaml: No peer found…".
+  Nothing was wrong: a teammate's storage for Files is unknown until they turn Files on and the news arrives.
+  **Fixed.** The page now says so calmly, by name, and keeps the red warning for real failures.
+- **A wrong or expired PIN shows "HTTP 500: Internal Server Error".** Anyone can mistype a PIN.
+  **Fixed.** The page says which it was. After a wrong PIN they can try again, and after an expired one, "Resend PIN" gets a new one.
+  In Files that button used to fail once the PIN had expired.
+- **A new file costs several requests.** The Hub makes an empty file, adds it to the index, reads it back and then fills it, one after another.
+  That order keeps two devices from overwriting each other, so look for savings with care.
+
+What we set out to build:
+
 In the Manager, a person chooses **Dropbox**, signs in with their browser, and comes back connected.
 **Google Drive** follows the same way if the friend needs it.
-The storage adapters exist, but the Manager can't sign anyone in to either ([#10](https://github.com/benjaminy/small-sea-collective/issues/10)).
+The storage adapters existed, but the Manager couldn't sign anyone in to either ([#10](https://github.com/benjaminy/small-sea-collective/issues/10)).
 We start with Dropbox because it needs no review to begin.
 
 - **One Small Sea app per provider,** which a person on the project registers.
   Nobody else should need a developer account. The app's public ID ships with the code.
 - **No shipped secret does any protecting.** Anyone could extract it.
-  Use PKCE, which is made for programs like ours. The Hub's token refresh now sends a client secret, so that has to change.
+  Use PKCE, which is made for programs like ours.
   Google still has a secret for desktop programs, and says it "is obviously not treated as a secret".
 - **Ask for the least.** On Dropbox, only our app's own folder. On Drive, only files that our app made (`drive.file`).
 - **Who does what?** The Manager decides which accounts are connected and stores the credentials.
-  The exchange with Dropbox is internet traffic, which should go through the Hub. Settle this before building, and put it in both specs.
+  The exchange with Dropbox is internet traffic, so it goes through the Hub.
 - **Check before saying "connected".** Write, read back, and read as a teammate would.
   If something fails, say what to do: sign in again, wait, or free some space ([#321](https://github.com/benjaminy/small-sea-collective/issues/321)).
 - **R2 goes in the same screen,** as an extra for people who have it.
@@ -306,8 +370,7 @@ We're done when they have shared a folder and we know the three things most wort
 
 ## What we need from a person
 
-- **Register the apps** with Dropbox, and Google if we need it, or check whether December's test apps will do.
-  Dropbox's app needs public clients allowed, and the address that the sign-in comes back to.
+- **Register an app with Google,** only if we need Drive.
 - **Choose a license.** The repository has none, and a developer may ask what they're allowed to do.
 - **Ask the friend** what computer they have, and which storage.
 - **Two laptops and two Dropbox accounts** for the rehearsal, and an hour or two.

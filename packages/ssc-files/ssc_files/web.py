@@ -298,11 +298,11 @@ def create_app(
     @app.post("/teams/{team_name}/shared", response_class=HTMLResponse)
     async def look_for_shared(request: Request, team_name: str):
         """List the folders teammates have shared that this device doesn't have yet."""
-        folders, problems = [], []
+        folders, problems, unheard = [], [], []
         status = _session_state(request, team_name)
         if status == "active":
             try:
-                folders, problems = await sync.look_for_shared_folders(
+                folders, problems, unheard = await sync.look_for_shared_folders(
                     _vr(request), _ph(request), team_name,
                     hub_port=_hub_port(request), _http_client=_http_client(request),
                 )
@@ -317,6 +317,7 @@ def create_app(
                 "session_error": None,
                 "folders": folders,
                 "problems": problems,
+                "unheard": unheard,
             },
         )
 
@@ -420,6 +421,8 @@ def create_app(
             if pending_id:
                 async with _hub(request) as http:
                     await hub_client.resend_notification(http, pending_id)
+        except hub_client.SmallSeaNotFound:  # it expired, so ask for a new PIN
+            return _session_fragment(request, team_name, error=await _start_login(request, team_name))
         except Exception as exc:
             return _session_fragment(request, team_name, error=str(exc))
         return _session_fragment(request, team_name)

@@ -277,8 +277,9 @@ Compare-and-swap uses Drive's v2 API, since v3 ignores `If-Match` without saying
 Drive's anonymous downloads carry no ETag, so a teammate's Hub uses a SHA-256 of the bytes.
 
 **Dropbox** (`protocol = "dropbox"`): OAuth2.
-Same token refresh pattern as Google Drive. The berth allocation `location`
-is the folder prefix.
+Requires shared `client_id` and local `refresh_token`.
+The Hub refreshes the access token as it does for Google Drive, but a sign-in made from the Manager has no `client_secret`, so the Hub sends none.
+The berth allocation `location` is the folder prefix.
 
 A teammate can read a Dropbox file anonymously only through that file's own shared link, so a Dropbox berth is an *indexed berth*.
 The owner's Hub keeps `link-index.yaml` in the berth's folder, mapping each path it has created to the file's ID and anonymous URL.
@@ -301,6 +302,17 @@ When the response has no ETag, the Hub uses a SHA-256 of the bytes as the etag.
 Cloud storage locator metadata is stored in shared NoteToSelf; credentials and
 refresh state are stored in device-local NoteToSelf.
 For OAuth-based providers (Google Drive, Dropbox), the Hub handles token refresh transparently.
+It stores a new access token only if the refresh token it used is still the one stored.
+So a refresh that finishes after the Manager has replaced or removed the credentials changes nothing.
+
+If the provider refuses the refresh, operations report `cloud_sign_in_required`, and only the person signing in again can help.
+If the provider's token service can't be reached or fails, they report `cloud_sign_in_unavailable`, and a later try may work.
+Neither changes the allocation or the stored credentials.
+An access token that the provider revokes before it expires (up to four hours on Dropbox) still shows up as an ordinary provider failure until then.
+
+**Signing in** is the Manager's decision, and the swap of codes for credentials is internet traffic, so they divide it:
+the Manager sends the person's browser to the provider, receives the one-time code and stores the credentials;
+the Hub swaps the code (`POST /manager/cloud_sign_in`) and returns the credentials without storing or logging them.
 
 Credential storage is likely to evolve — options include OS keyring integration, a local vault,
 or delegation to the encryption layer once that is implemented.
@@ -462,6 +474,13 @@ This section describes what is decided, not a protocol the Hub implements today.
 When provided, the upload is conditional: if the current ETag of the remote file does not match,
 the Hub returns `409 Conflict` with `detail: "CAS conflict: file was modified concurrently"`.
 This is used by Cod Sync to detect concurrent writes to the bundle-chain head.
+
+### Waiting for a Slow Service
+
+Dropbox can take many seconds over one upload, and the Hub answers other requests meanwhile (`small_sea_hub/waiting.py`).
+So two uploads to one berth can overlap in one Hub, as they always could from two devices, and the same compare-and-swap writes keep them from losing each other's files.
+If a session closes while its upload waits, the Hub still finishes the upload and counts it.
+Requests to S3, R2 and Google Drive don't do this yet: while one of them waits for an own-storage upload or download, the Hub answers nobody.
 
 ## Notifications
 
@@ -820,7 +839,7 @@ identity; ambiguity is preserved for Manager repair.
 
 Response: `"<session_token_hex>"` (bare string).
 
-Errors: `404` if pending ID not found; `400`-level if PIN is wrong or expired.
+Errors: `400` `wrong_pin`, after which the request still waits for the right one; `404` `pin_expired` if the request expired, was already confirmed, or never existed, so the app needs a new one.
 
 ---
 
@@ -957,7 +976,38 @@ Errors:
 - `400` if the account isn't on Google Drive
 - `404` if the session's participant has no such account
 - `409` with `{ "error": "cloud_storage_required", "reason": "cloud_credentials_missing" }`
-- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }` when Drive refuses or can't be reached, including a failed token refresh (`failed_operation` is `RefreshToken`)
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_sign_in_required" }` or `"cloud_sign_in_unavailable"` if the token refresh failed
+- `409` with `{ "error": "cloud_storage_required", "reason": "cloud_materialization_failed" }` when Drive refuses or can't be reached
+
+---
+
+**`POST /manager/cloud_sign_in`** — Manager sessions only.
+Swaps the code from a browser sign-in for credentials that the Manager will store (OAuth 2 with PKCE). Only Dropbox so far.
+
+```json
+{ "protocol": "dropbox", "client_id": "<our app>", "code": "<code>",
+  "code_verifier": "<verifier>", "redirect_uri": "<the address the browser came back to>" }
+```
+
+Response:
+```json
+{ "refresh_token": "<token>", "access_token": "<token>", "token_expiry": "<ISO 8601>", "account_id": "<the provider's ID>" }
+```
+
+Errors: `400` for another provider; `409` with `cloud_sign_in_required` if the provider refuses the code, or `cloud_sign_in_unavailable` if it can't be asked.
+
+---
+
+**`POST /manager/cloud_storage/{cloud_storage_id}/check`** — Manager sessions only.
+Finds out whether an account works for sharing: in a new folder, the Hub writes a file, reads it back, and reads it without credentials as a teammate would, then deletes the folder. Only Dropbox so far.
+
+```json
+{ "failed": null }
+```
+
+or `{ "failed": "write" | "read" | "teammate_read", "detail": "<what the provider said>" }`.
+
+Errors: `400` for another provider; `404` if the participant has no such account; `409` with `cloud_credentials_missing`, `cloud_sign_in_required` or `cloud_sign_in_unavailable`.
 
 ---
 

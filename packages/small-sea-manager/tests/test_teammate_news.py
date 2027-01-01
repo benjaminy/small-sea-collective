@@ -4,6 +4,7 @@ import html
 import pathlib
 import re
 import subprocess
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -12,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from small_sea_hub.server import _run_watcher_pass
 from small_sea_hub.server import app as hub_app
-from small_sea_manager import provisioning
+from small_sea_manager import provisioning, teammate_news
 from small_sea_manager.manager import CoreFetchRemoteError, TeamManager, core_peer_latest_ref
 from small_sea_manager.spine import encoding as spine
 from small_sea_manager.web import create_app
@@ -315,6 +316,47 @@ def test_a_role_set_by_someone_who_knew_of_the_last_one_can_be_accepted(trio):
     assert _roles(alice, carol.teammate) == {"read-write"}
 
 
+@pytest.mark.parametrize("bob_knew", [False, True])
+@pytest.mark.parametrize("alice_has_carols", [False, True])
+def test_holding_two_opposite_roles_doesnt_show_that_either_signer_knew_of_the_other(
+        trio, monkeypatch, bob_knew, alice_has_carols):
+    alice, bob, carol, _manager_for_three, _pushes = trio
+    dave = _joins(alice, "Dave", "steward")
+    for person in (bob, carol):
+        person.hear(alice)
+        _commit(person)
+    if bob_knew:
+        _set_role(carol, dave, "automatic")
+        bob.hear(carol)
+        _commit(bob)
+        _set_role(bob, dave, "proposal-only")
+    else:
+        # Bob's own role is the last by the clock, and his copy holds Carol's by the time Alice sees it.
+        _set_role(carol, dave, "automatic")
+        _set_role(bob, dave, "proposal-only")
+        bob.hear(carol)
+        _commit(bob)
+    if alice_has_carols:
+        alice.hear(carol)
+        _commit(alice)
+    # The others have nothing new to fetch.
+    quiet = [SimpleNamespace(teammate=person.teammate, sync=alice.sync) for person in (carol, dave)]
+    manager, _pushes = _manager(monkeypatch, alice, bob, *quiet)
+    _take_in(manager)
+    [item] = manager.teammate_news_waiting(TEAM)
+    assert item["can_accept"] == bob_knew
+    assert any(c["kind"] == "disagreement" for c in item["changes"]) != bob_knew
+
+
+@pytest.mark.parametrize("named", [None, "", "HEAD", "--output=x", "0" * 40])
+def test_a_role_whose_signer_names_no_commit_we_have_settles_nothing(pair, named):
+    alice, _bob, _manager, _pushes = pair
+    repo = TeamManager(*alice.me[:2])._signing_team_repo(TEAM)
+    newest, other = (SimpleNamespace(record_id=key, mode=mode, anchor_commit=named)
+                     for key, mode in ((b"1", "automatic"), (b"2", "proposal-only")))
+    assert teammate_news._unheard_role(repo, [newest, other]) is other
+
+
 @pytest.mark.parametrize("change, kinds", [
     ("retire_device", ["device_removal"]), ("conflict", ["disagreement"])])
 def test_constitution_decisions_that_wait(pair, change, kinds):
@@ -488,8 +530,12 @@ def test_the_only_pin_for_a_new_team_is_one_the_page_takes(playground_dir, monke
         with engine.begin() as conn:
             conn.exec_driver_sql("UPDATE pending_session SET expires_at = '2020-01-01T00:00:00+00:00'")
         engine.dispose()
+        late = page.post(f"/teams/{TEAM}/session/confirm", data={"pin": shown[-1]}).text
+        assert "That PIN has expired. Ask for a new one." in late and "Resend PIN" in late
         page.post(f"/teams/{TEAM}/session/resend-notification")
         assert len(shown) == 2
+        wrong = page.post(f"/teams/{TEAM}/session/confirm", data={"pin": f"{(int(shown[-1]) + 1) % 1000:03}"}).text
+        assert "the right PIN" in wrong and "HTTP" not in wrong and 'name="pin"' in wrong
         page.post(f"/teams/{TEAM}/session/confirm", data={"pin": shown[-1]})
         assert manager.session_state(TEAM) == "active"
 

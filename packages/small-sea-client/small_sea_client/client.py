@@ -27,6 +27,10 @@ class SmallSeaNotFound(SmallSeaError):
     """Requested file does not exist."""
 
 
+class SmallSeaPinRefused(SmallSeaError):
+    """The Hub refused a PIN. The message is for the person who typed it."""
+
+
 class SmallSeaConflict(SmallSeaError):
     """Conditional upload failed: file was modified concurrently (CAS conflict)."""
 
@@ -63,6 +67,12 @@ class SmallSeaAppBootstrapRequired(SmallSeaError):
         )
 
 
+_PIN_MESSAGES = {
+    "wrong_pin": "That isn't the right PIN. Check it and try again.",
+    "pin_expired": "That PIN has expired. Ask for a new one.",
+}
+
+
 def _check_response(resp: httpx.Response) -> None:
     if resp.status_code < 400:
         return
@@ -83,6 +93,9 @@ def _check_response(resp: httpx.Response) -> None:
             str(body.get("app", "This app")),
             body.get("team"),
         )
+    refused_pin = _PIN_MESSAGES.get(body.get("error")) if isinstance(body, dict) else None
+    if refused_pin:
+        raise SmallSeaPinRefused(refused_pin)
     if resp.status_code == 404:
         raise SmallSeaNotFound(detail)
     if (
@@ -193,7 +206,7 @@ async def open_session(
 async def confirm_session(http: httpx.AsyncClient, pending_id: str, pin: str) -> "SmallSeaSession":
     """Complete a PIN-mode session with the PIN the Hub showed the person.
 
-    Raises SmallSeaError if the PIN is wrong or has expired.
+    Raises SmallSeaPinRefused if the PIN is wrong or has expired.
     """
     token = await _hub_post(http, "/sessions/confirm", {"pending_id": pending_id, "pin": pin})
     return SmallSeaSession(http, token)
@@ -275,6 +288,24 @@ class SmallSeaSession:
         on that account.
         """
         return await self._post(f"/manager/cloud_storage/{cloud_storage_id_hex}/drive_ids", {})
+
+    async def finish_sign_in(self, protocol: str, client_id: str, code: str,
+                             code_verifier: str, redirect_uri: str) -> dict:
+        """Manager sessions only: swap a provider's sign-in code for credentials to store.
+
+        Returns {"refresh_token", "access_token", "token_expiry", "account_id"}.
+        """
+        return await self._post("/manager/cloud_sign_in", {
+            "protocol": protocol, "client_id": client_id, "code": code,
+            "code_verifier": code_verifier, "redirect_uri": redirect_uri,
+        })
+
+    async def check_cloud_storage(self, cloud_storage_id_hex: str) -> dict:
+        """Manager sessions only: try writing and reading on an account, in a folder that is then deleted.
+
+        Returns {"failed": None}, or the step that failed and a "detail".
+        """
+        return await self._post(f"/manager/cloud_storage/{cloud_storage_id_hex}/check", {})
 
     async def ensure_berth_cloud_ready(self, berth_id_hex: str) -> None:
         """Manager sessions only: set up storage for another berth of this team."""

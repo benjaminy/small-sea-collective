@@ -90,7 +90,7 @@ Stores this participant's personal Small Sea metadata. The Hub reads it to know 
 | `team` | Lightweight pointer to each team the participant belongs to; `self_in_team` is the teammate ID in that team's DB |
 | `app` | Apps registered for the NoteToSelf team |
 | `team_app_berth` | Berths for the NoteToSelf team (one per app; carries `team_id` since NoteToSelf DB may host multiple teams' personal berths) |
-| `cloud_storage` | Shared cloud account locator metadata (`protocol`, `url`, `client_id`); `path_metadata` is provider adapter cache, not a berth location |
+| `cloud_storage` | Shared cloud account locator metadata (`protocol`, `url`, `client_id`); `path_metadata` holds the provider's ID for the account, if a sign-in gave one |
 | `berth_cloud_allocation` | Local participant's selected storage location for a berth |
 | `notification_service` | Shared notification-service metadata (`protocol`, `url`) |
 | `team_device_key` | Shared public metadata for this identity's team-device keys |
@@ -630,7 +630,7 @@ report rather than a token:
 | `join` | `complete` once the local work has landed, else `absent` |
 | `admission` | `finalized` or `pending` |
 | `route` | `ready` or `pending` |
-| `route_reason` | when preparation was attempted but the route is not ready: `hub_session_unavailable`, `storage_not_configured`, `location_missing`, `credentials_missing`, `user_action_required`, `materialization_failed`, `allocation_conflict`, or `route_preparation_error` — all retryable; `null` when preparation was skipped because the acceptance artifact is missing or stale |
+| `route_reason` | when preparation was attempted but the route is not ready: `hub_session_unavailable`, `storage_not_configured`, `location_missing`, `credentials_missing`, `sign_in_required`, `sign_in_unavailable`, `user_action_required`, `materialization_failed`, `allocation_conflict`, or `route_preparation_error` — all retryable; `null` when preparation was skipped because the acceptance artifact is missing or stale |
 | `acceptance` | `exportable` or `withheld` |
 | `acceptance_reason` | when withheld: `route_pending`, `artifact_missing`, or `artifact_stale` |
 
@@ -1153,13 +1153,33 @@ that device's `cloud_storage_credential` row. They resolve an existing account
 by ID -- a malformed or unregistered ID is a `ValueError` raised before any
 write -- and never touch shared account metadata, berth allocations,
 announcements, or the NoteToSelf commit. Supplied credentials replace the row
-completely rather than merging into it. Manager exposes S3 credential entry;
-other providers report that Manager cannot set them up yet.
+completely rather than merging into it. Manager exposes S3 credential entry
+and Dropbox sign-in; other providers report that Manager cannot set them up yet.
 
 Saving credentials contacts no provider, so it is not evidence that the
 account is reachable. The Manager surface reports only whether credential
 material is stored on this device; the Hub remains the authority on whether
 the provider accepts it.
+
+**Signing in to Dropbox** (`storage_sign_in.py`) uses OAuth 2 with PKCE, which is made for programs that can't keep a secret.
+Our app's ID ships with the code; `SMALL_SEA_DROPBOX_APP_KEY` overrides it.
+
+1. The person clicks Connect Dropbox. The Manager needs its NoteToSelf session with the Hub first, and says so before the person leaves the page.
+2. The Manager remembers a random state and verifier, in memory, and sends the browser to Dropbox.
+3. Dropbox sends the browser back to `http://localhost:{port}/cloud-storage/dropbox/done` with a one-time code.
+   Dropbox accepts only addresses registered for the app, and the port counts.
+   The Manager accepts each state once, within 15 minutes.
+4. The Hub swaps the code and verifier for credentials, and the Manager stores them on this device.
+5. The page asks the Hub to check the account, and says "Connected" only if writing, reading and a teammate's reading all worked.
+   The result is kept until the Manager stops.
+
+Dropbox's ID for the account goes in the shared `path_metadata`, which no teammate sees.
+Signing in to a Dropbox that is already registered reconnects it, and doesn't add a second account.
+On a device that inherited the account, signing in to a different Dropbox is refused, because that device would keep the person's data somewhere else.
+For an account registered without Dropbox's ID, as early experiments did, the Manager can't tell which Dropbox is the right one.
+So it offers no sign-in for that account, and says to connect Dropbox as a new one.
+
+"Disconnect" forgets the credentials on this device, but doesn't tell Dropbox to cancel them.
 
 #### Berth cloud allocations
 
@@ -1408,9 +1428,12 @@ Anything a person should decide waits for them:
 - decisions that conflict, whether this device holds one of them or has just fetched both;
 - a kind of event that this version doesn't recognize.
 
-Two people who set opposite roles for the same teammate also conflict, if the newly fetched Core lacks the role that this device holds.
-Its signer may not have known of the other decision, so this device doesn't let the later clock time choose between them.
-If the fetched Core does hold this device's role, its signer chose to change that one, and the person here can accept the change.
+Two people who set opposite roles for the same teammate also conflict, unless the one who signed last knew of the other decision.
+Otherwise the later clock time would choose between them.
+Finding both decisions in one Core doesn't show that, since a copy can take in the second after the first was signed.
+Each signed role names the Core commit that its signer was working from, so this device looks for the other decision there.
+If it isn't there, or this device lacks that commit, the two conflict.
+If it is, the signer chose to change that role, and the person here can accept the change.
 
 Each device applies this rule to itself, using only what it fetched and what it holds.
 It goes by who signed a decision, not by whose Core it came in, since everyone passes on what others decided.

@@ -11,6 +11,7 @@ from small_sea_client.client import (
     SmallSeaError,
     SmallSeaHubUnavailable,
     SmallSeaNotFound,
+    SmallSeaPinRefused,
     SmallSeaSession,
     async_transport_for,
     confirm_session,
@@ -223,9 +224,11 @@ async def test_app_bootstrap_required_allows_no_team():
     )
 
 
-async def test_confirm_session_with_a_wrong_pin_raises():
-    http, _ = hub(lambda r: httpx.Response(400, json={"detail": "Invalid PIN"}))
-    with pytest.raises(SmallSeaError, match="Invalid PIN"):
+@pytest.mark.parametrize("status, error, said", [
+    (400, "wrong_pin", "isn't the right PIN"), (404, "pin_expired", "Ask for a new one")])
+async def test_a_refused_pin_says_what_to_do(status, error, said):
+    http, _ = hub(lambda r: httpx.Response(status, json={"error": error, "detail": "no"}))
+    with pytest.raises(SmallSeaPinRefused, match=said):
         await confirm_session(http, "pending123", "0000")
 
 

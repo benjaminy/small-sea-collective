@@ -106,6 +106,20 @@ def test_a_newcomer_finds_and_opens_a_folder(people, tmp_path):
     assert "No new folders" in bob.look()
 
 
+def test_a_teammate_whose_storage_is_unknown_is_named_but_is_no_error(people, monkeypatch):
+    class NoRoute:
+        async def get_latest_link(self):
+            raise sync.PeerStorageUnknownError("latest-link.yaml: No peer found for teammate cccc")
+
+    known = sync.make_peer_registry_remote
+    monkeypatch.setattr(sync, "make_peer_registry_remote",
+                        lambda who, s: NoRoute() if who == CAROL else known(who, s))
+    people[ALICE].shares("recipes", "soup")
+    shown = people[BOB].look()
+    assert "shared by Alice" in shown and "Nothing from Carol yet" in shown
+    assert "notice-err" not in shown and "No peer found" not in shown
+
+
 def test_people_who_each_started_with_their_own_folder_can_still_share(people, tmp_path):
     people[ALICE].shares("recipes", "soup")
     people[CAROL].shares("maps", "here")

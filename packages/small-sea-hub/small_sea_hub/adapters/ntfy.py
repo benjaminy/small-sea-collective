@@ -2,6 +2,8 @@ import json
 
 import httpx
 
+from small_sea_hub.waiting import send
+
 # ntfy sends a keepalive every 45 seconds by default, so a longer silence means
 # the connection is dead, as after a laptop sleeps.
 SILENCE_LIMIT = 100  # seconds
@@ -21,7 +23,7 @@ class SmallSeaNtfyAdapter:
         if title:
             headers["Title"] = title
         try:
-            resp = httpx.post(url, content=message, headers=headers)
+            resp = send("POST", url, content=message, headers=headers)
             resp.raise_for_status()
             data = resp.json()
             return (True, data.get("id"), None)

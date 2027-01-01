@@ -3,6 +3,23 @@
   <p class="notice notice-err" style="margin:0.75rem 1rem">{{ error }}</p>
   {% endif %}
 
+  <div style="padding:0.75rem 1rem">
+    {% if dropbox_ready %}
+    <form class="inline-form"
+          hx-post="/cloud-storage/dropbox/sign-in"
+          hx-target="#cloud-storage-section"
+          hx-swap="outerHTML">
+      <button class="btn btn-primary" type="submit">Connect Dropbox</button>
+    </form>
+    <p style="font-size:0.82rem; color:#78716c; margin:0.4rem 0 0">
+      You sign in on Dropbox's own page. Small Sea can use only its own folder there, and never sees your password.
+      Dropbox is slow for this: sending one change takes about 15 seconds.
+    </p>
+    {% else %}
+    <p style="font-size:0.82rem; color:#78716c; margin:0">This copy of Small Sea can't connect Dropbox yet.</p>
+    {% endif %}
+  </div>
+
   {% if providers %}
   <table>
     <thead>
@@ -21,7 +38,13 @@
         <td style="color:#a8a29e; font-size:0.82rem">
           {% if p.credentials_on_this_device %}
             {% if p.access_key %}<span class="mono">****{{ p.access_key[-4:] }}</span> — {% endif %}
-            Credentials saved on this device — access not verified
+            {% if p.check is none %}Credentials saved on this device — access not verified
+            {% elif p.check == "ok" %}Connected. Writing, reading and a teammate's reading all worked.
+            {% elif p.check == "now" %}
+            <span hx-post="/cloud-storage/{{ p.id }}/check" hx-trigger="load"
+                  hx-target="#cloud-storage-section" hx-swap="outerHTML">
+              Signed in. Checking that sharing works, which can take a minute…</span>
+            {% else %}<span style="color:#b91c1c">{{ p.check }}</span>{% endif %}
           {% else %}
             No credentials saved on this device
           {% endif %}
@@ -47,6 +70,24 @@
               {% if p.credentials_on_this_device %}Update credentials on this device{% else %}Connect on this device{% endif %}
             </button>
           </form>
+          {% elif p.protocol == 'dropbox' and not p.account_id %}
+          <p style="font-size:0.82rem; color:#78716c; margin:0">
+            Small Sea doesn't know which Dropbox this account was. Use Connect Dropbox to add it as a new one.
+          </p>
+          {% elif p.protocol == 'dropbox' %}
+          <form class="inline-form"
+                hx-post="/cloud-storage/dropbox/sign-in"
+                hx-target="#cloud-storage-section"
+                hx-swap="outerHTML">
+            <input type="hidden" name="storage_id" value="{{ p.id }}">
+            <button class="btn btn-secondary" type="submit">
+              {% if p.credentials_on_this_device %}Sign in again{% else %}Sign in on this device{% endif %}
+            </button>
+          </form>
+          {% if p.credentials_on_this_device %}
+          <button class="btn btn-secondary" hx-post="/cloud-storage/{{ p.id }}/check"
+                  hx-target="#cloud-storage-section" hx-swap="outerHTML">Check again</button>
+          {% endif %}
           {% else %}
           <p style="font-size:0.82rem; color:#78716c; margin:0">
             Credential setup for this provider is not available in Manager yet.

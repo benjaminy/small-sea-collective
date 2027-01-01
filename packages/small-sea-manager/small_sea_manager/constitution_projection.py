@@ -256,7 +256,7 @@ def _write_integration_mode_change(conn, event):
 def mode_changes(conn, teammate_id, berth_id):
     """Every recorded role change for one teammate and berth, newest first; the first is the role in use."""
     return conn.execute(text(
-        "SELECT record_id, author_teammate_id, mode FROM integration_mode_change "
+        "SELECT record_id, author_teammate_id, mode, anchor_commit FROM integration_mode_change "
         "WHERE teammate_id = :teammate_id AND berth_id = :berth_id "
         "ORDER BY created_at DESC, record_id DESC"
     ), {"teammate_id": teammate_id, "berth_id": berth_id}).fetchall()

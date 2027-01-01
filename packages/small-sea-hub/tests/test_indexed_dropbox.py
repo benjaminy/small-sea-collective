@@ -6,13 +6,13 @@ Experiments/real_providers/.
 """
 
 import itertools
-import json
 import threading
 
 import httpx
 import pytest
 import respx
 
+from fake_dropbox import FakeDropbox
 from small_sea_hub.adapters.dropbox import DROPBOX_API, DROPBOX_CONTENT, SmallSeaDropboxAdapter
 from small_sea_hub.adapters.indexed import (
     INDEX_PATH,
@@ -26,91 +26,6 @@ from small_sea_hub.backend import BerthCloudRecord, SmallSeaBackend
 from small_sea_hub.cloud_errors import CloudMaterializationFailedExn, CloudSetupIncompleteExn
 
 FOLDER = "berth-1"
-
-
-class FakeDropbox:
-    """Files by path, revisions, file IDs and shared links, as the adapter sees them."""
-
-    def __init__(self):
-        self.files = {}  # path -> {"id", "data", "rev"}
-        self.links = {}  # path -> url
-        self.ids = itertools.count(1)
-        self.revs = itertools.count(1)
-        self.lose_reply_for = set()  # paths whose next upload lands but whose reply is lost
-        self.anonymous_hosts = []
-        self.refuse_links = False
-
-    def install(self, router):
-        router.post(f"{DROPBOX_CONTENT}/files/upload").mock(side_effect=self.upload)
-        router.post(f"{DROPBOX_CONTENT}/files/download").mock(side_effect=self.download)
-        router.post(f"{DROPBOX_API}/files/get_metadata").mock(side_effect=self.get_metadata)
-        router.post(f"{DROPBOX_API}/sharing/list_shared_links").mock(side_effect=self.list_links)
-        router.post(f"{DROPBOX_API}/sharing/create_shared_link_with_settings").mock(
-            side_effect=self.create_link
-        )
-        router.get(host="www.dropbox.com").mock(side_effect=self.anonymous)
-        router.get(host="dl.dropboxusercontent.com").mock(side_effect=self.anonymous)
-
-    @staticmethod
-    def conflict(summary):
-        return httpx.Response(409, json={"error_summary": summary, "error": {".tag": "path"}})
-
-    def upload(self, request):
-        arg = json.loads(request.headers["Dropbox-API-Arg"])
-        path, mode = arg["path"], arg["mode"]
-        existing = self.files.get(path)
-        if mode[".tag"] == "add" and existing is not None:
-            return self.conflict("path/conflict/file/..")
-        if mode[".tag"] == "update" and (existing is None or existing["rev"] != mode["update"]):
-            return self.conflict("path/conflict/file/..")
-        file_id = existing["id"] if existing else f"id:{next(self.ids)}"
-        self.files[path] = {"id": file_id, "data": request.content, "rev": f"rev{next(self.revs)}"}
-        if path in self.lose_reply_for:
-            self.lose_reply_for.discard(path)
-            raise httpx.ReadTimeout("simulated: the write landed but the reply was lost")
-        return httpx.Response(200, json={"id": file_id, "rev": self.files[path]["rev"]})
-
-    def download(self, request):
-        path = json.loads(request.headers["Dropbox-API-Arg"])["path"]
-        f = self.files.get(path)
-        if f is None:
-            return httpx.Response(409, json={"error_summary": "path/not_found/",
-                                             "error": {".tag": "path", "path": {".tag": "not_found"}}})
-        return httpx.Response(200, content=f["data"],
-                              headers={"Dropbox-API-Result": json.dumps({"rev": f["rev"]})})
-
-    def get_metadata(self, request):
-        return httpx.Response(200, json={"id": self.files[json.loads(request.content)["path"]]["id"]})
-
-    def list_links(self, request):
-        path = json.loads(request.content)["path"]
-        links = [{"url": self.links[path]}] if path in self.links else []
-        return httpx.Response(200, json={"links": links})
-
-    def create_link(self, request):
-        path = json.loads(request.content)["path"]
-        if self.refuse_links:
-            return httpx.Response(403, json={"error_summary": "no_permission/.."})
-        if path in self.links:
-            return httpx.Response(409, json={"error_summary": "shared_link_already_exists/.."})
-        file_id = self.files[path]["id"].removeprefix("id:")
-        self.links[path] = f"https://www.dropbox.com/scl/fi/{file_id}/x?dl=0"
-        return httpx.Response(200, json={"url": self.links[path]})
-
-    def anonymous(self, request):
-        self.anonymous_hosts.append(request.url.host)
-        file_id = request.url.path.split("/")[3] if request.url.host == "www.dropbox.com" else \
-            request.url.path.strip("/")
-        if request.url.host == "www.dropbox.com":
-            return httpx.Response(302, headers={"location": f"https://dl.dropboxusercontent.com/{file_id}"})
-        for f in self.files.values():
-            if f["id"] == f"id:{file_id}":
-                return httpx.Response(200, content=f["data"],
-                                      headers={"content-type": "application/octet-stream"})
-        return httpx.Response(200, content=b"<html>gone</html>", headers={"content-type": "text/html"})
-
-    def index(self):
-        return decode_index(self.files[f"/{FOLDER}/{INDEX_PATH}"]["data"])
 
 
 @pytest.fixture
@@ -136,7 +51,7 @@ def set_up(dropbox):
 def test_setup_creates_the_index_and_a_second_setup_finds_the_same_one(dropbox):
     url = set_up(dropbox)
     assert url.endswith("dl=1")
-    assert dropbox.index() == {}
+    assert dropbox.index(FOLDER) == {}
     assert owner().enable_public_reads() == url
     assert len(dropbox.files) == 1
 
@@ -157,7 +72,7 @@ def test_a_create_writes_the_bytes_last_and_indexes_the_path(dropbox):
     ok, etag, _ = adapter.upload_fresh("L-1.yaml", b"link")
     assert ok
     assert adapter.download("L-1.yaml") == (True, b"link", etag)
-    entry = dropbox.index()["L-1.yaml"]
+    entry = dropbox.index(FOLDER)["L-1.yaml"]
     assert entry["file"] == dropbox.files[f"/{FOLDER}/L-1.yaml"]["id"]
     assert entry["url"].endswith("dl=1")
 
@@ -183,7 +98,7 @@ def test_a_create_that_stopped_partway_reads_as_absent_and_the_next_create_finis
     assert not ok and failure.absent
     assert owner().upload_fresh("signals.yaml", b"version: 1\n")[0]
     assert owner().download("signals.yaml")[1] == b"version: 1\n"
-    assert dropbox.index()["signals.yaml"]["file"] == entry["file"]
+    assert dropbox.index(FOLDER)["signals.yaml"]["file"] == entry["file"]
 
 
 def test_a_compare_and_swap_needs_the_current_revision(dropbox):
@@ -200,30 +115,30 @@ def test_an_overwrite_creates_a_new_path_and_replaces_an_existing_one(dropbox):
     set_up(dropbox)
     path = "runtime/redistribution/a/b.json"
     assert owner().upload_overwrite(path, b"{}")[0]
-    first_entry = dropbox.index()[path]
+    first_entry = dropbox.index(FOLDER)[path]
     assert owner().upload_overwrite(path, b'{"n": 2}')[0]
     assert owner().download(path)[1] == b'{"n": 2}'
-    assert dropbox.index()[path] == first_entry
+    assert dropbox.index(FOLDER)[path] == first_entry
 
 
 def test_an_index_write_whose_reply_was_lost_is_found_on_retry(dropbox):
     set_up(dropbox)
     dropbox.lose_reply_for.add(f"/{FOLDER}/{INDEX_PATH}")
     assert owner().upload_fresh("B-1.bundle", b"bundle")[0]
-    assert "B-1.bundle" in dropbox.index()
+    assert "B-1.bundle" in dropbox.index(FOLDER)
 
 
 @pytest.mark.parametrize("path", [INDEX_PATH, "Link-Index.YAML", "/link-index.yaml", "a/../link-index.yaml"])
 def test_writes_to_the_index_path_are_refused_and_leave_the_index_intact(dropbox, path):
     url = set_up(dropbox)
     owner().upload_fresh("latest-link.yaml", b"head")
-    before = dropbox.index()
+    before = dropbox.index(FOLDER)
     _, rev = owner().raw.read(INDEX_PATH)
     for result in (owner().upload_fresh(path, b"junk"), owner().upload_overwrite(path, b"junk"),
                    owner().upload_if_match(path, b"junk", rev)):
         ok, _, failure = result
         assert not ok and failure.never_applied
-    assert dropbox.index() == before
+    assert dropbox.index(FOLDER) == before
     assert reader(url).download("latest-link.yaml")[1] == b"head"
 
 

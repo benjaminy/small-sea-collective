@@ -7681,11 +7681,16 @@ def add_cloud_storage(
     refresh_token=None,
     access_token=None,
     token_expiry=None,
+    account_id=None,
 ):
     """Register a cloud storage account in a participant's NoteToSelf DB.
 
     Rejects an unsupported protocol before touching either database, so a bad
     protocol leaves no shared account row and no device-local credential row.
+
+    account_id is the provider's own ID for the account, if a sign-in gave one.
+    It goes in the otherwise unused path_metadata, which only this participant's
+    devices see. Teammates can see url.
     """
     if protocol not in SUPPORTED_CLOUD_PROTOCOLS:
         raise UnknownCloudProtocolError(protocol)
@@ -7697,7 +7702,7 @@ def add_cloud_storage(
             INSERT INTO cloud_storage (id, protocol, url, client_id, path_metadata)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (storage_id, protocol, url, client_id, None),
+            (storage_id, protocol, url, client_id, account_id),
         )
         conn.execute(
             """
@@ -7744,7 +7749,7 @@ def list_cloud_storage(root_dir, participant_hex):
     with attached_note_to_self_connection(root_dir, participant_hex) as conn:
         rows = conn.execute(
             f"""
-            SELECT cs.id, cs.protocol, cs.url, csc.access_key, cs.client_id,
+            SELECT cs.id, cs.protocol, cs.url, csc.access_key, cs.client_id, cs.path_metadata,
                    {material}
             FROM cloud_storage cs
             LEFT JOIN local.cloud_storage_credential csc
@@ -7761,7 +7766,8 @@ def list_cloud_storage(root_dir, participant_hex):
             "url": row[2],
             "access_key": row[3],
             "client_id": row[4],
-            "credentials_on_this_device": any(row[5:]),
+            "account_id": row[5],
+            "credentials_on_this_device": any(row[6:]),
         })
     return result
 
@@ -7788,8 +7794,8 @@ def connect_cloud_storage_credentials(
 
     The supplied credentials replace the row completely. Omitted fields are
     cleared rather than retained, so a replacement cannot silently leave stale
-    secrets or tokens behind. (OAuth token refresh needs a narrower in-place
-    mutation; issue #10 owns that contract.)
+    secrets or tokens behind. The Hub's token refresh is narrower: it changes
+    only the access token, and only while the refresh token it used is still here.
     """
     root_dir = pathlib.Path(root_dir)
     storage_id = bytes.fromhex(storage_id_hex)

@@ -55,6 +55,7 @@ from small_sea_manager import invitation_snapshot
 from small_sea_manager import note_to_self_sync
 from small_sea_manager import own_devices
 from small_sea_manager import provisioning
+from small_sea_manager import storage_sign_in
 from small_sea_manager import teammate_news
 from small_sea_manager import upload_key_delivery
 from small_sea_note_to_self.db import attached_note_to_self_connection
@@ -78,6 +79,7 @@ NOTE_TO_SELF_SESSION_MODE = "encrypted"
 #: provider behind it does.
 _HUB_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
 _LOG = logging.getLogger(__name__)
+_DROPBOX_URL = "https://api.dropboxapi.com"
 
 #: Hub `cloud_storage_required` reasons, mapped to the route reasons the
 #: Manager speaks. Every one of them is retryable, but they do not share a
@@ -89,6 +91,8 @@ ROUTE_REASON_BY_CLOUD_REASON = {
     "cloud_location_missing": "location_missing",
     "cloud_credentials_missing": "credentials_missing",
     "cloud_user_action_required": "user_action_required",
+    "cloud_sign_in_required": "sign_in_required",
+    "cloud_sign_in_unavailable": "sign_in_unavailable",
     "cloud_materialization_failed": "materialization_failed",
     "cloud_allocation_conflict": "allocation_conflict",
     # Neither is retryable. Both say the berth's placement is an open question
@@ -355,6 +359,7 @@ class TeamManager:
         self.session_confirmed = anyio.Event()
         # Pending PIN requests awaiting confirmation, keyed by (team, mode).
         self._pending: dict[tuple[str, str], str] = {}
+        self._sign_ins = storage_sign_in.SignIns()
         # How many session requests have started for (team, mode). A Hub
         # response changes the cached state only if no newer request started
         # while it was awaited.
@@ -788,6 +793,72 @@ class TeamManager:
             client_secret=client_secret, refresh_token=refresh_token,
             access_token=access_token, token_expiry=token_expiry,
         )
+
+    def begin_dropbox_sign_in(self, port: int, storage_id_hex: str | None = None) -> str:
+        """The address where the person's browser signs in to Dropbox, before coming back to this port.
+
+        storage_id_hex names an account that is already registered, such as
+        one from another of this person's devices. Without it, the sign-in
+        registers an account, unless that Dropbox is registered already.
+        """
+        # Finishing needs the Hub, so find out now, not after the person has signed in.
+        if self.note_to_self_token_if_active() is None:
+            raise ValueError("Connect to the Hub first, with the button at the top left.")
+        client_id = storage_sign_in.dropbox_app_key()
+        if storage_id_hex is not None:
+            account = self._dropbox_account(storage_id_hex)
+            if account["account_id"] is None:
+                raise ValueError(
+                    "Small Sea doesn't know which Dropbox this account was. "
+                    "Use Connect Dropbox to add it as a new one.")
+            client_id = account["client_id"] or client_id
+        if not client_id:
+            raise ValueError("This copy of Small Sea has no Dropbox app to sign in with.")
+        return self._sign_ins.begin(storage_sign_in.SignIn(
+            client_id, f"http://localhost:{port}{storage_sign_in.DROPBOX_RETURN_PATH}", storage_id_hex))
+
+    async def finish_dropbox_sign_in(self, state: str, code: str) -> str:
+        """Store the credentials for a sign-in that the browser has come back from. Returns the account's ID.
+
+        Raises ValueError, and stores nothing, if this Manager didn't begin it
+        or if the person signed in to a different Dropbox than the account's.
+        """
+        sign_in = self._sign_ins.take(state)
+        async with self._hub_http() as http:
+            session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
+            got = await session.finish_sign_in(
+                "dropbox", sign_in.client_id, code, sign_in.verifier, sign_in.redirect_uri)
+        account_id = got.pop("account_id")
+        if sign_in.storage_id is not None:
+            account = self._dropbox_account(sign_in.storage_id)
+            if account["account_id"] != account_id:
+                raise ValueError(
+                    "You signed in to a different Dropbox account than the one that holds your files. "
+                    "Nothing was changed. Sign out at dropbox.com, then try again.")
+        else:
+            account = next((a for a in self.list_cloud_storage() if a["account_id"] == account_id
+                            and a["protocol"] == "dropbox" and a["client_id"] == sign_in.client_id), None)
+        if account is not None:
+            self.connect_cloud_storage_credentials(account["id"], **got)
+            return account["id"]
+        return provisioning.add_cloud_storage(
+            self.root_dir, self.participant_hex, protocol="dropbox", url=_DROPBOX_URL,
+            client_id=sign_in.client_id, account_id=account_id, **got)
+
+    def _dropbox_account(self, storage_id_hex: str) -> dict:
+        for account in self.list_cloud_storage():
+            if account["id"] == storage_id_hex and account["protocol"] == "dropbox":
+                return account
+        raise ValueError("That Dropbox account isn't registered any more.")
+
+    async def check_cloud_storage(self, storage_id_hex: str) -> dict:
+        """Have the Hub try writing and reading on an account, as its owner and as a teammate.
+
+        Returns {"failed": None}, or the step that failed and a "detail".
+        """
+        async with self._hub_http() as http:
+            session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
+            return await session.check_cloud_storage(storage_id_hex)
 
     def disconnect_cloud_storage_credentials(self, storage_id_hex):
         """Delete this device's credentials for a registered account.

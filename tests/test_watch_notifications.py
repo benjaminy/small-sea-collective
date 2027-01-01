@@ -58,7 +58,7 @@ class _StubBackend:
     def upload_to_cloud(self, session_hex, path, data, expected_etag=None):
         return True, "fake-etag", "ok"
 
-    def _bump_signal(self, session_hex):
+    def _bump_berth_signal(self, _ss_session, _session_hex):
         self.uploads += 1
         return self.uploads
 

@@ -13,6 +13,8 @@ import threading
 
 import httpx
 import pytest
+import small_sea_manager
+import ssc_files
 
 from small_sea_start import cli
 
@@ -167,3 +169,11 @@ def test_ports_that_are_taken_are_skipped(monkeypatch):
 
 def _get(url):
     return httpx.Client(transport=httpx.HTTPTransport(retries=8)).get(url, timeout=20)
+
+
+def test_both_pages_show_that_a_click_is_being_carried_out():
+    """They share one script, as two copies, because neither package depends on the other."""
+    packages = [pathlib.Path(small_sea_manager.__file__).parent, pathlib.Path(ssc_files.__file__).parent]
+    assert len({(package / "static/busy.js").read_text() for package in packages}) == 1
+    for package in packages:
+        assert '<script src="/static/busy.js">' in (package / "templates/base.html").read_text()
