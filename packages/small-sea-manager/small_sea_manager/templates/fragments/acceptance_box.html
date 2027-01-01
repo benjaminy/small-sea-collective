@@ -1,0 +1,48 @@
+<div class="unfinished-acceptance">
+<div style="border:1px solid #d6d3d1; border-radius:4px; padding:0.75rem; background:#fafaf9">
+  {% if acceptance_token %}
+  <p class="token-instruction"><strong>Accepted.</strong> Send this token back to the inviter:</p>
+  <div class="token-box">{{ acceptance_token }}</div>
+  <p class="token-instruction" style="color:#78716c">
+    The inviter pastes this into the "Complete acceptance" form in their team's Invitations section.
+    It carries your storage route, which passed setup before it was attached.
+    Once they complete it, you will both be synced up.
+  </p>
+  {% else %}
+  <p class="token-instruction">
+    <strong>You have joined {{ team_name }} locally.</strong>
+    Your acceptance token is not ready to send yet.
+  </p>
+  {% if report.route_reason %}
+  <p class="token-instruction" style="color:#78716c">
+    Storage route pending ({{ report.route_reason }}).
+    {{ route_reason_guidance }}
+  </p>
+  {% else %}
+  <p class="token-instruction" style="color:#78716c">
+    {% if report.acceptance_reason == "route_pending" %}
+    Your storage isn't set up for this team yet. Enter the team's PIN at the top of its page, and the token appears.
+    {% else %}
+    Acceptance withheld ({{ report.acceptance_reason }}).
+    {% endif %}
+  </p>
+  {% endif %}
+  <button hx-post="/teams/{{ team_name }}/prepare-route"
+          hx-target="closest .unfinished-acceptance"
+          hx-swap="outerHTML">Retry</button>
+  {% endif %}
+</div>
+
+<div style="border:1px solid #d6d3d1; border-radius:4px; padding:0.75rem; background:#fafaf9; margin-top:0.5rem">
+  <p class="token-instruction">
+    Once the inviter finalizes your admission, they send you a package token. Paste it here to see your own admission:
+  </p>
+  <div class="import-package-result"></div>
+  <form hx-post="/teams/{{ team_name }}/import-admission-package"
+        hx-target="previous .import-package-result"
+        hx-swap="innerHTML">
+    <textarea name="package_token" placeholder="Paste admission package token here…" required></textarea>
+    <button class="btn btn-primary" type="submit">Import admission package</button>
+  </form>
+</div>
+</div>

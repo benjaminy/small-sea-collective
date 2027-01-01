@@ -74,6 +74,16 @@ class MergeConflictError(RuntimeError):
         super().__init__("Merge conflict during pull")
 
 
+class UnresolvedConflictError(Exception):
+    """Raised by publish, before it stages anything, when a file still holds both sides of a conflict."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        super().__init__(
+            f"Both versions are still in: {', '.join(paths)}. Open each file and keep what you want, "
+            "removing the lines that start with <<<<<<<, ======= and >>>>>>>. Then publish.")
+
+
 class MergeWouldConflictError(RuntimeError):
     """Raised, before anything changes, when a merge told to refuse conflicts might have one.
 
@@ -1345,13 +1355,36 @@ def niche_residency(files_root, participant_hex, context, niche):
     return NicheResidency.CHECKED_OUT
 
 
+def _paths_with_conflict_markers(git_dir, checkout):
+    """The files that the present merge left in conflict and that still hold Git's markers.
+
+    Looks only at those, so a file may otherwise contain such lines.
+    """
+    marked = []
+    for path in _conflict_paths(git_dir, checkout):
+        file = checkout / path
+        if file.is_symlink() or not file.is_file():
+            continue
+        lines = file.read_bytes().splitlines()
+        if any(line.startswith(b"<<<<<<< ") for line in lines) and any(
+                line.startswith(b">>>>>>> ") for line in lines):
+            marked.append(path)
+    return marked
+
+
 def publish(files_root, participant_hex, context, niche, checkout_path,
             files=None, message=None, *, signer, new_files=None):
-    """Stage changes in a checkout and commit. Returns commit hash."""
+    """Stage changes in a checkout and commit. Returns commit hash.
+
+    Raises UnresolvedConflictError if a file still has the markers of a conflict.
+    """
     context = _validate_context(participant_hex, context)
     _validate_signer(context, signer)
     git_dir = _niche_git_dir(files_root, context, niche)
     checkout = pathlib.Path(checkout_path).resolve()
+    marked = _paths_with_conflict_markers(git_dir, checkout)
+    if marked:
+        raise UnresolvedConflictError(marked)
     git_prefix = [*personal_ignores(), "--git-dir", str(git_dir), "--work-tree", str(checkout)]
 
     if new_files is not None:

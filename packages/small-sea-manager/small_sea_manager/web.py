@@ -51,7 +51,7 @@ _ROUTE_HELP = {
         "The selected cloud account has no credentials saved on this device. "
         "Connect it under Cloud Storage below, then retry."
     ),
-    "hub_session_unavailable": "Open a session for this team, then retry.",
+    "hub_session_unavailable": "Enter this team's PIN at the top of its page. To see the PIN again, or get one, use the button there.",
     "user_action_required": "Your storage provider needs your attention, then retry.",
     "materialization_failed": "Setting up your cloud storage failed. Retry.",
     "allocation_conflict": "Your cloud location changed underneath. Retry.",
@@ -212,7 +212,7 @@ _ROUTE_DELIVERY_NOTICE = {
 
 
 async def _exchange_with_own_devices(manager: TeamManager, retry: float):
-    """Keep each connected team's Core in step with this participant's other devices.
+    """Keep each connected team's Core in step with this participant's other devices and with teammates.
 
     Uses only sessions the person has already opened, so it never asks for a PIN.
     """
@@ -246,11 +246,13 @@ async def _exchange_on_news(manager: TeamManager, name: str, retry: float, follo
             # From before the exchange, so that what changes during it is news.
             seen = news
             try:
-                outcome, failed = await manager.exchange_core_with_own_devices(name), False
+                outcome = await manager.exchange_core_with_own_devices(name)
+                outcome = f"{outcome}; from teammates: {await manager.take_in_teammates_core(name)}"
+                failed = False
             except Exception as exc:
                 outcome, failed = f"failed: {type(exc).__name__}: {exc}", True
         if outcome != last_outcome:
-            _LOG.info("Core exchange with our other devices, team %s: %s", name, outcome)
+            _LOG.info("Core exchange, team %s: %s", name, outcome)
         last_outcome = outcome
         if news is None:
             await anyio.sleep(retry)
@@ -258,7 +260,8 @@ async def _exchange_on_news(manager: TeamManager, name: str, retry: float, follo
 
 
 def create_app(
-    root_dir: str, participant_hex: str, hub_port: int = 11437, *, exchange_retry: int = 15
+    root_dir: str, participant_hex: str, hub_port: int = 11437, *, exchange_retry: int = 15,
+    new_team_apps: tuple[str, ...] = (),
 ) -> FastAPI:
     """Create a configured FastAPI application."""
     @contextlib.asynccontextmanager
@@ -270,7 +273,8 @@ def create_app(
 
     app = FastAPI(title="Small Sea Manager", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=_static_dir))
-    app.state.manager = TeamManager(root_dir, participant_hex, hub_port)
+    app.state.manager = TeamManager(
+        root_dir, participant_hex, hub_port, new_team_apps=new_team_apps)
 
     _NTS_TEAM = "NoteToSelf"
     _ENCRYPTED = "encrypted"
@@ -278,8 +282,33 @@ def create_app(
     # gets a UI that opens the same NoteToSelf session as the Manager.
     _NTS_MODE = manager_module.NOTE_TO_SELF_SESSION_MODE
 
+    async def _set_up_connected(mgr: TeamManager, team_name: str = None):
+        """Set up missing storage in one connected team, or all of them, without asking for a PIN.
+
+        A team that isn't connected is set up when its session is confirmed.
+        For an invitation that isn't finished, this readies the acceptance token.
+        """
+        for name in mgr.connected_teams():
+            if team_name in (None, name):
+                try:
+                    if mgr.unfinished_acceptance(name):
+                        await mgr.prepare_team_route(name)
+                    else:
+                        await mgr.set_up_team_storage(name)
+                except Exception:
+                    _LOG.exception("Setting up storage for team %s failed", name)
+
+    async def _tell_hub(mgr: TeamManager, team_name: str):
+        """If the team is connected, have the Hub act on a new teammate now: they are waiting for our keys."""
+        if team_name in mgr.connected_teams():
+            await mgr.tell_hub_team_changed(team_name)
+
     def _mode_badge(mode: str) -> str | None:
         return "[unsafe]" if mode == "passthrough" else None
+
+    def _pin_wanted(mgr: TeamManager, team_name: str) -> bool:
+        """Whether the Hub has shown a PIN for the team that nobody has typed in yet."""
+        return bool(team_name) and mgr.session_state(team_name, _ENCRYPTED) == "pending"
 
     def _mgr(request: Request) -> TeamManager:
         return request.app.state.manager
@@ -308,7 +337,7 @@ def create_app(
             },
         )
 
-    def _team_session_ctx(request: Request, team_name: str, error: str = None):
+    def _team_session_ctx(request: Request, team_name: str, error: str = None, reload_team: bool = False):
         mgr = _mgr(request)
         return templates.TemplateResponse(
             "fragments/team_session.html",
@@ -318,6 +347,7 @@ def create_app(
                 "team_session_status": mgr.session_state(team_name, _ENCRYPTED),
                 "session_error": error,
                 "team_session_mode_badge": _mode_badge(_ENCRYPTED),
+                "reload_team": reload_team,
             },
         )
 
@@ -357,12 +387,16 @@ def create_app(
                 "team_notice": notice,
                 "team_error": error,
                 "admission_package_token": admission_package_token,
+                "teammate_news": [],
                 "known_apps": [],
                 "known_apps_need_hub": False,
             }
+        report = mgr.unfinished_acceptance(team_name)
         return {
             "team_name": team_name,
             "joined_locally": True,
+            **_acceptance_context(mgr, report),
+            "teammate_news": mgr.teammate_news_waiting(team_name),
             "teammates": _mark_teammate_fields(team),
             "invitations": team["invitations"],
             "admission_events": team["admission_events"],
@@ -676,6 +710,7 @@ def create_app(
             mgr.register_app_for_participant(app_name)
         except Exception as e:
             return _render_app_sightings(request, error=str(e))
+        await _set_up_connected(mgr)
         return await _refresh_app_sightings_after_action(
             request,
             f"Registered {app_name} for this participant.",
@@ -692,6 +727,7 @@ def create_app(
             mgr.activate_app_for_team(team_name, app_name)
         except Exception as e:
             return _render_app_sightings(request, error=str(e))
+        await _set_up_connected(mgr, team_name)
         return await _refresh_app_sightings_after_action(
             request,
             f"Activated {app_name} for {team_name}.",
@@ -744,12 +780,13 @@ def create_app(
             # Setup, then the first announcement. A route left pending shows
             # on the team page, where it can be retried.
             try:
-                await mgr.reconcile_team_route(team_name)
+                await mgr.set_up_team_storage(team_name)
             except Exception:
                 _LOG.exception("Preparing the new team's storage route failed")
         return templates.TemplateResponse(
             "fragments/sidebar_teams.html",
-            {"request": request, "teams": _teams_with_status(mgr), "error": error},
+            {"request": request, "teams": _teams_with_status(mgr), "error": error,
+             "team_name": team_name, "pin_wanted": _pin_wanted(mgr, team_name)},
         )
 
     # ------------------------------------------------------------------ #
@@ -771,7 +808,8 @@ def create_app(
             await mgr.request_session(team_name, _ENCRYPTED, "ManagerUI")
         except Exception as e:
             return _team_session_ctx(request, team_name, error=str(e))
-        return _team_session_ctx(request, team_name)
+        await _set_up_connected(mgr, team_name)
+        return _team_session_ctx(request, team_name, reload_team=mgr.session_state(team_name) == "active")
 
     @app.post("/teams/{team_name}/session/confirm", response_class=HTMLResponse)
     async def team_session_confirm(
@@ -782,7 +820,8 @@ def create_app(
             await mgr.confirm_session(team_name, pin.strip(), mode=_ENCRYPTED)
         except Exception as e:
             return _team_session_ctx(request, team_name, error=str(e))
-        return _team_session_ctx(request, team_name)
+        await _set_up_connected(mgr, team_name)
+        return _team_session_ctx(request, team_name, reload_team=mgr.session_state(team_name) == "active")
 
     @app.post("/teams/{team_name}/session/resend-notification", response_class=HTMLResponse)
     async def team_session_resend(request: Request, team_name: str):
@@ -871,6 +910,7 @@ def create_app(
                 "notice": notice,
                 "error": error,
                 "offer_reconcile": storage_reason in _RECONCILABLE_ROUTE_REASONS,
+                "pin_wanted": _pin_wanted(mgr, team_name),
             },
         )
 
@@ -909,6 +949,7 @@ def create_app(
                 "token": token,
                 "error": error,
                 "team": _mgr(request).get_team(team_name),
+                "pin_wanted": _pin_wanted(mgr, team_name),
             },
         )
 
@@ -952,6 +993,8 @@ def create_app(
         except Exception as e:
             notice = None
             error = str(e)
+        else:
+            await _tell_hub(mgr, team_name)
         return await _render_team_detail(request, team_name, notice=notice, error=error)
 
     # ------------------------------------------------------------------ #
@@ -1035,7 +1078,8 @@ def create_app(
     # Accept invitation (invitee side)
     # ------------------------------------------------------------------ #
 
-    def _acceptance_fragment(request, mgr, team_name, report, error=None):
+    def _acceptance_context(mgr, report):
+        """What acceptance_box.html shows of an acceptance report."""
         route_reason_guidance = None
         if report and report.get("route_reason"):
             route_reason_guidance = _route_reason_guidance(
@@ -1043,17 +1087,27 @@ def create_app(
                 report.get("route_reason_cloud_storage_id"),
                 mgr.list_cloud_storage(),
             )
+        return {
+            "report": report,
+            "acceptance_token": (report or {}).get("acceptance_token"),
+            "route_reason_guidance": route_reason_guidance,
+        }
+
+    def _acceptance_fragment(request, mgr, team_name, report, error=None):
+        if report is None and team_name:
+            # Whatever went wrong, an acceptance that is already on this
+            # device must stay reachable.
+            report = mgr.unfinished_acceptance(team_name)
         # Pass updated teams list so acceptance_token.html can OOB-update #sidebar-teams
         return templates.TemplateResponse(
             "fragments/acceptance_token.html",
             {
                 "request": request,
                 "team_name": team_name,
-                "report": report,
-                "acceptance_token": (report or {}).get("acceptance_token"),
-                "route_reason_guidance": route_reason_guidance,
+                **_acceptance_context(mgr, report),
                 "error": error,
                 "teams": _teams_with_status(mgr) if report else [],
+                "pin_wanted": _pin_wanted(mgr, team_name),
             },
         )
 
@@ -1063,7 +1117,11 @@ def create_app(
         team_name = None
         try:
             token = invitation_token.strip()
-            team_name = json.loads(base64.b64decode(token))["team_name"]
+            invitation = json.loads(base64.b64decode(token))
+            team_name = invitation["team_name"]
+            accepted = mgr.unfinished_acceptance(team_name)
+            if accepted and accepted["proposal_id"] == invitation["proposal_id"]:
+                return _acceptance_fragment(request, mgr, team_name, accepted)
             report = await mgr.accept_invitation(token)
             if report["acceptance"] == "exportable":
                 report = mgr.export_admission_acceptance(team_name)
@@ -1110,6 +1168,7 @@ def create_app(
                     report is not None
                     and report.get("route_reason") in _RECONCILABLE_ROUTE_REASONS
                 ),
+                "pin_wanted": _pin_wanted(mgr, team_name),
             },
         )
 
@@ -1154,10 +1213,21 @@ def create_app(
         except Exception as e:
             notice = None
             error = str(e)
+        else:
+            await _tell_hub(mgr, team_name)
         return await _render_team_detail(
             request, team_name, notice=notice, error=error,
             admission_package_token=admission_package_token,
         )
+
+    @app.post("/teams/{team_name}/teammate-news/accept", response_class=HTMLResponse)
+    async def accept_teammate_news(request: Request, team_name: str, head_sha: str = Form(...)):
+        try:
+            await _mgr(request).accept_teammate_news(team_name, head_sha)
+            notice, error = "Accepted. Push to cloud to pass it on.", None
+        except Exception as e:
+            notice, error = None, str(e)
+        return await _render_team_detail(request, team_name, notice=notice, error=error)
 
     @app.post("/teams/{team_name}/import-admission-package", response_class=HTMLResponse)
     async def import_admission_package(
@@ -1166,6 +1236,7 @@ def create_app(
         mgr = _mgr(request)
         try:
             mgr.import_admission_package(team_name, package_token.strip())
+            await _set_up_connected(mgr, team_name)
             notice = "Admission package imported."
             error = None
         except (AdmissionPackageRejectedError, AdmissionPackageTokenError) as e:

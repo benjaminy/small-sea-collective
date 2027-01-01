@@ -1,4 +1,8 @@
-<div class="team-session">
+<div class="team-session" id="team-session"{% if oob %} hx-swap-oob="true"{% endif %}>
+{% if reload_team %}
+{# Connecting can set up storage or ready an acceptance token, which other parts of the page show. #}
+<div hx-get="/teams/{{ team_name }}" hx-trigger="load" hx-target="#team-detail" hx-swap="innerHTML"></div>
+{% endif %}
 {% if session_error %}
 <p class="notice notice-err" style="margin-bottom:0.4rem; font-size:0.8rem;">{{ session_error }}</p>
 {% endif %}
@@ -45,8 +49,8 @@
 {% endif %}
 </div>
 
-{# OOB: keep the sidebar dot in sync whenever session state changes #}
-<div id="sidebar-team-{{ team_name }}" hx-swap-oob="true" class="sidebar-item">
+{# OOB: keep the sidebar dot in sync whenever session state changes. A team name can have spaces, which #id can't match. #}
+<div id="sidebar-team-{{ team_name }}" hx-swap-oob="outerHTML:[id='sidebar-team-{{ team_name }}']" class="sidebar-item">
   <button class="team-link"
           hx-get="/teams/{{ team_name }}"
           hx-target="#team-detail"

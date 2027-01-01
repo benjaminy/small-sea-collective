@@ -199,6 +199,7 @@ def run(folder: pathlib.Path, open_browser: bool) -> None:
             "manager", ports["manager"], "-m", "small_sea_manager.cli",
             "--root-dir", str(folder / "core"), "--participant-hex", participant,
             "--hub-port", str(ports["hub"]), "serve", "--port", str(ports["manager"]), "--no-open",
+            "--new-team-app", "SmallSeaCollectiveFiles",
         )
         initialized = subprocess.run(
             [sys.executable, "-m", "ssc_files.cli", "init", str(folder / "files"), participant,

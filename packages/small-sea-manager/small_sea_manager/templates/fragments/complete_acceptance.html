@@ -1,0 +1,15 @@
+<div style="margin-top:0.75rem; border-top:1px solid #f5f5f4; padding-top:0.6rem">
+  <h4 style="font-size:0.78rem; font-weight:600; text-transform:uppercase; letter-spacing:0.05em; color:#a8a29e; margin-bottom:0.5rem">
+    Step 3 of invitation — Complete acceptance
+  </h4>
+  <p style="font-size:0.85rem; color:#44403c; margin-bottom:0.5rem">
+    Paste the acceptance token sent back by the invitee.
+  </p>
+  <form hx-post="/teams/{{ team_name }}/complete-acceptance"
+        hx-sync="#team-detail:replace"
+        hx-target="#team-detail"
+        hx-swap="innerHTML">
+    <textarea name="acceptance_token" placeholder="Paste acceptance token here…" required></textarea>
+    <button class="btn btn-primary" type="submit">Complete acceptance</button>
+  </form>
+</div>

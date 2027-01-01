@@ -519,6 +519,15 @@ def test_unfetched_hint_appears_after_peer_push_and_clears_after_fetch(
     assert panel_resp.status_code == 200
     assert "Has changes since your last fetch" not in panel_resp.text
 
+    # Having merged everything he fetched doesn't hide the next push from him.
+    bob_checkout = root / "bob-checkout"
+    files.add_checkout(bob_files_root, env["bob_hex"], files.materialization_context_from_session_info(bob_login.session_info), niche, str(bob_checkout))
+    bob_client.post(f"/teams/ProjectX/niches/{niche}/merge", data={"from_teammate_id": env["alice_teammate_id_hex"]})
+    assert (bob_checkout / "notes.txt").read_text() == "v1\n"
+    assert "is already merged" in bob_client.get(f"/teams/ProjectX/niches/{niche}/peer_panel").text
+    hub_app.state.peer_counts[(bob_berth_id_hex, env["alice_teammate_id_hex"])] = 4
+    assert "Has changes since your last fetch" in bob_client.get(f"/teams/ProjectX/niches/{niche}/peer_panel").text
+
 
 def _fresh_web_client(playground_dir, monkeypatch, *, auto_approve):
     root = pathlib.Path(playground_dir)

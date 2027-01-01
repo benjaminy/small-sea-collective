@@ -67,8 +67,10 @@ def _make_manager(ctx) -> TeamManager:
 @click.option("--port", default=8001, show_default=True)
 @click.option("--open/--no-open", "open_browser", default=True,
               help="Open browser on start")
+@click.option("--new-team-app", "new_team_apps", multiple=True,
+              help="Turn this app on in every team made here (repeatable)")
 @click.pass_context
-def serve_cmd(ctx, host, port, open_browser):
+def serve_cmd(ctx, host, port, open_browser, new_team_apps):
     """Start the Manager web UI."""
     import threading
     import webbrowser
@@ -89,7 +91,7 @@ def serve_cmd(ctx, host, port, open_browser):
         )
         sys.exit(1)
 
-    app = create_app(root_dir, participant_hex, hub_port)
+    app = create_app(root_dir, participant_hex, hub_port, new_team_apps=new_team_apps)
     url = f"http://{host}:{port}"
 
     if open_browser:

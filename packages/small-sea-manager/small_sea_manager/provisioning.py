@@ -123,6 +123,7 @@ from small_sea_manager import berth_authority, berth_source_decision, invitation
 from small_sea_manager.spine import bootstrap as spine_bootstrap
 from small_sea_manager.spine import encoding as spine_encoding
 from small_sea_manager import note_to_self_sync
+from small_sea_manager import teammate_news
 from small_sea_manager.git_signing import core_signed_repo, nts_signed_repo
 from small_sea_manager.constitution_projection import (
     record_integration_mode_change,
@@ -6726,7 +6727,59 @@ def self_teammate_with_other_devices(root_dir, participant_hex, team_name) -> st
     return self_in_team.hex() if devices > 1 else None
 
 
-def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dict:
+def apps_in_use(root_dir, participant_hex, team_name) -> list[str]:
+    """Name the apps, other than Core, that are turned on for the team and registered for this participant."""
+    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
+    try:
+        with engine.begin() as conn:
+            in_team = set(conn.execute(text(
+                "SELECT name FROM app JOIN team_app_berth ON team_app_berth.app_id = app.id"
+            )).scalars())
+    finally:
+        engine.dispose()
+    with attached_note_to_self_connection(root_dir, participant_hex) as conn:
+        registered = {name for (name,) in conn.execute(
+            "SELECT name FROM app GROUP BY name HAVING COUNT(*) = 1")}
+    return sorted((in_team & registered) - {"SmallSeaCollectiveCore"})
+
+
+def berth_app_names(root_dir, participant_hex, team_name) -> dict[bytes, str]:
+    """The app that each of the team's berths is for."""
+    engine = _sqlite_engine(_team_db_path(root_dir, participant_hex, team_name))
+    try:
+        with engine.begin() as conn:
+            return dict(conn.execute(text(
+                "SELECT b.id, app.name FROM team_app_berth b JOIN app ON app.id = b.app_id")).all())
+    finally:
+        engine.dispose()
+
+
+def core_changes_waiting_for_person(root_dir, participant_hex, team_name, heads) -> dict:
+    """What each of these parked Core commits would change that a person should decide; see teammate_news.review."""
+    team_id, _self_in_team = _team_row(root_dir, participant_hex, team_name)
+    sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
+
+    def authority(conn):
+        try:
+            anchor = _adopted_anchor_or_pause(root_dir, participant_hex, team_id)
+        except berth_authority.MissingAuthorityAnchor:
+            return None, None, {}
+        _anchor_teammate, ever, _digests = berth_authority._anchored_trust(
+            _load_team_certificates(conn, team_id), team_id, anchor)
+        owners = {key: teammate for teammate, keys in ever.items() for key in keys}
+        return _anchored_view(conn, root_dir, participant_hex, team_id), _core_berth_id(conn), owners
+
+    engine = _sqlite_engine(sync_dir / "core.db")
+    try:
+        with engine.begin() as conn:
+            return teammate_news.review(
+                conn, _team_spine_origin(root_dir, participant_hex, team_id),
+                _Repo(sync_dir / ".git", sync_dir), heads, authority)
+    finally:
+        engine.dispose()
+
+
+def integrate_core_events(root_dir, participant_hex, team_name, head_sha, *, accepted_roles=()) -> dict:
     """Union the signed Constitution events, spine objects and berth storage
     announcements stored in one parked Core commit, and take newer device
     prekey bundles.
@@ -6742,6 +6795,10 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
     Prekey bundles are one row per device, so they are checked here instead:
     a bundle is stored only if a trusted key of its device signed it and it is
     newer than the local bundle, if that one verifies.
+
+    This device's list of roles keeps what it says about anyone already on it,
+    except for accepted_roles, the (teammate ID, berth ID) pairs whose new role
+    the person agreed to.
     """
     root_dir = pathlib.Path(root_dir)
     team_sync_dir = _team_sync_dir(root_dir, participant_hex, team_name)
@@ -6830,6 +6887,7 @@ def integrate_core_events(root_dir, participant_hex, team_name, head_sha) -> dic
                 # source's events, so a device admitted in this source counts.
                 view = _anchored_view(conn, root_dir, participant_hex, team_id)
                 roles_added = view is not None and _fill_missing_berth_roles(conn, view)
+                _reproject_berth_roles(conn, accepted_roles)
                 trusted_keys_by_id = {
                     key_id_from_public(public_key): public_key
                     for public_keys in (view.trusted_keys.values() if view else ())

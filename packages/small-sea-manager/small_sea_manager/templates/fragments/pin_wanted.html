@@ -1,0 +1,6 @@
+{# After an action that made the Hub show a PIN: put the box for it at the top of the open team page. #}
+{% if pin_wanted %}
+{% with oob=True, team_session_status="pending", session_error=None, reload_team=False %}
+{% include "fragments/team_session.html" %}
+{% endwith %}
+{% endif %}

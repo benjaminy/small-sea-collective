@@ -19,6 +19,8 @@ class _Hub:
         self.down = False
         monkeypatch.setattr(manager, "wait_for_team_news", self.wait)
         monkeypatch.setattr(manager, "exchange_core_with_own_devices", self.exchange)
+        monkeypatch.setattr(manager, "take_in_teammates_core", self.take_in)
+        self.took_in = []
 
     def news(self):
         self.marker += 1
@@ -33,6 +35,10 @@ class _Hub:
             while self.marker == since:
                 await self.changed.wait()
         return self.marker
+
+    async def take_in(self, team):
+        self.took_in.append((team, self.marker))
+        return "took in 0, 0 waiting for the person"
 
     async def exchange(self, team):
         self.exchanged.append((team, self.marker))

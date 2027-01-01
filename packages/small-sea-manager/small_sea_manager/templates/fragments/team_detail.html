@@ -58,6 +58,15 @@
   {% include "fragments/team_session.html" %}
 </div>
 
+{% if report %}
+<div class="detail-section">
+  <h3>Your invitation isn't finished</h3>
+  {% include "fragments/acceptance_box.html" %}
+</div>
+{% endif %}
+
+{% include "fragments/teammate_news.html" %}
+
 <div class="detail-section" style="padding-top:0.4rem; padding-bottom:0.4rem">
   <div id="sync-result"></div>
 </div>
@@ -87,6 +96,7 @@
   <h3>Invitations</h3>
   {% include "fragments/invitations.html" %}
   <div id="invitation-token-area" style="margin-top:0.5rem"></div>
+  {% include "fragments/complete_acceptance.html" %}
 </div>
 {% else %}
 <div class="detail-section">

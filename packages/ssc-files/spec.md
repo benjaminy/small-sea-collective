@@ -257,7 +257,7 @@ The Manager uploads all of Core again in that case, but Files doesn't upload fol
 
 | Operation | Description |
 |-----------|-------------|
-| `publish` | Stage changes in a checkout and commit to the niche repo. |
+| `publish` | Stage changes in a checkout and commit to the niche repo. If a file that a merge left in conflict still has Git's conflict markers, it raises `UnresolvedConflictError` and stages nothing. |
 | `status` | List uncommitted changes in a checkout. |
 | `log` | Show recent commits for a niche. |
 

@@ -880,6 +880,19 @@ def test_merge_conflict_paths_in_user_checkout(playground_dir):
     conflict_files = niche_conflict_paths(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id)
     assert "shared.txt" in conflict_files
 
+    # Publishing now would send Bob's teammates the conflict markers.
+    from ssc_files.files import UnresolvedConflictError
+    save = functools.partial(
+        publish, str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id, str(bob_co),
+        signer=local_files_signer(_team_for(PARTICIPANT_B)))
+    with pytest.raises(UnresolvedConflictError, match="Both versions are still in: shared.txt"):
+        save()
+    assert niche_conflict_paths(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id) == conflict_files
+    (bob_co / "shared.txt").write_text("both edits\n")
+    (bob_co / "git-notes.txt").write_text("<<<<<<< HEAD\nhow a conflict looks\n>>>>>>> theirs\n")
+    save()
+    assert not niche_conflict_paths(str(bob_root), PARTICIPANT_B, _team_for(PARTICIPANT_B), conflict_id)
+
 
 def test_stale_bundle_guard(playground_dir):
     """pull_niche raises RuntimeError when the remote has no content, leaving the checkout unchanged."""

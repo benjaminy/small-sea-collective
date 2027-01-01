@@ -574,16 +574,19 @@ def status_cmd(files_root, participant_hex, team_name, niche, checkout_path):
 def publish_cmd(files_root, participant_hex, team_name, niche, checkout_path, message, files):
     """Publish changes from a checkout (stage + commit)."""
     context = _team_context(files_root, participant_hex, team_name)
-    commit_hash = files_core.publish(
-        files_root,
-        participant_hex,
-        context,
-        _niche_id(files_root, context, niche),
-        checkout_path,
-        files=list(files) if files else None,
-        message=message,
-        signer=_run(sync.commit_signer, team_name, _resolve_sync()[2]),
-    )
+    try:
+        commit_hash = files_core.publish(
+            files_root,
+            participant_hex,
+            context,
+            _niche_id(files_root, context, niche),
+            checkout_path,
+            files=list(files) if files else None,
+            message=message,
+            signer=_run(sync.commit_signer, team_name, _resolve_sync()[2]),
+        )
+    except files_core.UnresolvedConflictError as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(f"Published: {commit_hash[:8]}")
 
 

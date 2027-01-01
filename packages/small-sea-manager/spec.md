@@ -156,6 +156,7 @@ The admission and integration extensions, rather than the Constitution core, def
 
 > The intended Hub policy is to monitor and integrate ordinary changes only from teammates in automatic mode in its local Manager projection.
 > The current watcher still discovers signals from every teammate.
+> The Manager fetches every teammate's Core too, and decides [by who signed each thing](#taking-in-teammates-core-automatic) what it takes in by itself.
 > Strict mode-aware replication depends on separating ordinary publication discovery from the merge-request discovery path explored in issue #162.
 
 Different participants may make different local integration choices.
@@ -445,7 +446,8 @@ If no `cloud_storage` row exists, no allocation is created.
 The team remains locally valid but storage-missing until cloud is configured;
 Hub storage operations against the Core berth surface `cloud_location_missing`
 in that state.
-App berths are never pre-allocated by team creation.
+`provisioning.create_team` never allocates app berths.
+The web Manager then sets up storage for the apps that the team starts with; see [Setting up storage](#setting-up-storage).
 
 #### List teams
 
@@ -691,6 +693,10 @@ acceptance-preparation failure and is never reported as route-pending or
 exportable.
 
 ##### The export gate
+
+Until this device is admitted, the team page shows the unfinished invitation: the acceptance token or what it is waiting for, and the box for the inviter's admission package.
+`TeamManager.unfinished_acceptance(team_name)` reads all of that from disk, so reloading the page or restarting the Manager loses nothing.
+Pasting the same invitation again leads to the same place.
 
 `TeamManager.export_admission_acceptance(team_name)` returns the courier token,
 and withholds it whenever the route is not ready — no exception. Every pending
@@ -1029,6 +1035,12 @@ role where possible, then commits the team DB.
 
 The Manager does not know about "blessed" bundled app names. Small Sea Collective Files
 uses `SmallSeaCollectiveFiles` through the same generic operations as any other app.
+Whoever starts the Manager can name apps to turn on in every team made there (`serve --new-team-app NAME`).
+The `small-sea` command names Files.
+
+Turning an app on before inviting anyone matters.
+A teammate gets signed permission for each app only when they join, and nothing yet gives it to them for an app turned on later.
+Their Core doesn't learn of the app either, so their changes to it are refused.
 
 #### Hub sightings
 
@@ -1162,7 +1174,7 @@ for sessions. NoteToSelf cannot enforce a foreign key to that team DB row, so
 the allocation treats `berth_id` as an opaque stable ID.
 
 Provisioning is lazy for app berths and eager for Core.
-App activation does not pre-allocate cloud locations, and an app berth can be
+`activate_app_for_team` does not allocate cloud locations, so an app berth can be
 locally valid but not yet syncable.
 The Core berth is auto-allocated at team creation and at invitation acceptance
 when a `cloud_storage` row exists, so a freshly-created or freshly-joined team
@@ -1363,6 +1375,50 @@ Preparing `core.db` is purely local, so a publication with nothing new to send i
 A Hub `cloud_storage_required` refusal is reported as the same route reason the Core storage section speaks, with the matching repair, rather than as the Hub's response body.
 A valid session never implies a current published storage route: the Manager presents session authorization and current Core-route state as separate signals, and the per-team session indicator speaks only for the session.
 Pending current-route state does not claim that peers have lost an earlier valid announcement.
+
+#### Setting up storage
+
+`TeamManager.set_up_team_storage(team_name)` gives Core, and each app that is both turned on for the team and registered for this participant, a storage allocation if it has none, and announces it.
+It changes nothing that is already set up.
+The web Manager calls it when the person makes a team, confirms a team's session, registers or turns on an app, or imports an admission package.
+It needs the team's session. When the person creates a team, or accepts an invitation, the Hub shows a PIN for it, and the team's page opens with the box to type it in.
+Any other team that isn't connected is set up when it next is, without asking for a PIN.
+It then publishes Core, so that teammates learn where the storage is, unless this device already had something waiting for the person to push.
+
+#### Taking in teammates' Core (automatic)
+
+While a team is connected, the web Manager fetches every teammate's Core at first and whenever the Hub reports news of the team, on the same schedule as the exchange below.
+It takes in ordinary news by itself:
+
+- what teammates say about themselves, whatever their mode: where they keep an app's data, a linked device, a newer prekey, or a signing key;
+- a new teammate with their first roles, if whoever signed that is in automatic mode on Core.
+
+If nothing of the person's own was waiting to be pushed, it publishes the result, so that whoever is invited next gets all of it from anyone.
+It publishes this device's new signing keys in the same way.
+An app gets its key when it first signs something, and until teammates know the key they refuse what the app sends.
+
+Anything a person should decide waits for them:
+
+- the removal of a teammate or a device;
+- a change to a role that someone already has;
+- a new teammate or a role, signed by someone who is proposal-only on Core;
+- decisions that conflict, whether this device holds one of them or has just fetched both;
+- a kind of event that this version doesn't recognize.
+
+Each device applies this rule to itself, using only what it fetched and what it holds.
+It goes by who signed a decision, not by whose Core it came in, since everyone passes on what others decided.
+It compares everything it has fetched before taking any of it in, so which of two conflicting decisions arrives first doesn't matter.
+A device whose owner altered its software could still take in anything; this rule protects only the device that applies it.
+
+The team page says who signed the change, whom or which computer it affects, and what it does.
+It offers one button, Accept, when accepting would do what the page says.
+For a removal that this device can't act on, such as the founder's, the page says that accepting only keeps a record.
+There is no button for decisions that conflict, for a role change that this device can't act on, or for a kind it doesn't recognize.
+Accepting both sides of a conflict would stop this person from linking a device and anyone from accepting a new invitation, and the Manager has no way yet to settle it.
+So the page shows the newest decision on each side and asks people to talk.
+Meanwhile everything new in that teammate's Core waits, including any ordinary news beside it.
+So if Bob removes Carol and then moves his files, Alice doesn't learn the new place until she accepts the removal.
+There is no button to refuse; a person who disagrees leaves it and talks to the others.
 
 **Exchange between our own devices (automatic):** All of a participant's devices publish one Core chain.
 While the web Manager is open and the team is connected, it checks that chain whenever the Hub reports [news of the team](../small-sea-hub/spec.md), if the participant has more than one device in the team.

@@ -1,0 +1,47 @@
+{# What a teammate's copy of the team holds that waits for this person; see TeamManager.teammate_news_waiting. #}
+{% macro computer(change) %}{% if change.by == change.about %}one of their own computers{% else %}one of {{ change.about or "someone" }}'s computers{% endif %}{% if change.detail %}, “{{ change.detail }}”{% endif %}{% endmacro %}
+
+{% macro sentence(change) %}
+{% set who = change.by or "Someone this computer doesn't know" %}
+{% if change.kind == "removal" %}{{ who }} removed {{ change.about }} from the team.
+{% elif change.kind == "admission" %}{{ who }} added {{ change.about or "someone" }} to the team, but can only propose changes to it.
+{% elif change.kind == "role" %}{{ who }} set {{ change.about }}'s role for {{ "the team itself" if change.app == "SmallSeaCollectiveCore" else change.app }}: {% if change.detail == "automatic" %}their changes are taken in automatically{% else %}they can only propose changes{% endif %}.
+{% elif change.kind == "device_removal" %}{{ who }} removed {{ computer(change) }}.
+{% elif change.kind == "add_device" %}{{ who }} added {{ computer(change) }}.
+{% elif change.kind == "replace_encryption_key" %}{{ who }} replaced the key of one of their own computers.
+{% elif change.kind == "disagreement" %}Two decisions conflict.{% if change.choices %} The newest on each side:{% endif %}
+{% else %}{{ who }} made a kind of change that this version doesn't recognize.{% endif %}
+{% if not change.takes_effect %}This computer can't act on that{% if change.kind == "removal" %}, so accepting only keeps a record of it{% endif %}.{% endif %}
+{% endmacro %}
+
+{% for item in teammate_news %}
+<div class="detail-section">
+  <h3>{{ item.from }}'s copy of the team has something that waits for you</h3>
+  <ul>
+    {% for change in item.changes %}
+    <li>
+      {{ sentence(change) }}
+      {% if change.choices %}
+      <ul>{% for choice in change.choices %}<li>{{ sentence(choice) }}</li>{% endfor %}</ul>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if item.can_accept %}
+  <p class="token-instruction">
+    Until you accept, everything new in {{ item.from }}'s copy waits here. If this surprises you, talk to them first.
+  </p>
+  <form hx-post="/teams/{{ team_name }}/teammate-news/accept"
+        hx-target="#team-detail"
+        hx-swap="innerHTML">
+    <input type="hidden" name="head_sha" value="{{ item.head_sha }}">
+    <button class="btn btn-secondary" type="submit">Accept</button>
+  </form>
+  {% else %}
+  <p class="token-instruction">
+    Small Sea can't settle this yet, so there is nothing to accept. Talk to the people involved.
+    Until it's settled, everything new in {{ item.from }}'s copy waits here.
+  </p>
+  {% endif %}
+</div>
+{% endfor %}

@@ -33,6 +33,86 @@ What we want to learn:
 Drive waits until we know that the friend needs it.
 December's trials already showed Drive and Dropbox working together.
 
+## What the first rehearsal found
+
+On December 31 Claude went through setup, an invitation and two shared folders as Alice and Bob, each with their own Small Sea, MinIO and browser.
+**Two people can't share a folder yet using only the screens.**
+Claude got past the first two problems below by running steps by hand that no screen offers.
+With those, both folders opened, changes went both ways, and a conflict was settled.
+
+### What stops everyone
+
+1. **Files never gets any storage.**
+   Nothing in the Manager gives an app a storage location or tells teammates where it is.
+   Every test that shared a folder did this in test code. ([#139](https://github.com/benjaminy/small-sea-collective/issues/139))
+   Push then does nothing visible, or says "push again", which never helps.
+2. **Nobody takes in a teammate's team changes.**
+   The Manager can do it, but it only does so for a person's own computers.
+   So Alice never learns where Bob keeps his files, and can't get his changes.
+3. **Files must be turned on before anyone is invited.**
+   A person gets signed permission for each app only when they join.
+   When Alice turned on Files after Bob joined, his Manager never heard of it.
+   Even with the IDs copied across by hand, his changes were refused: "signing key has no delegation in this view".
+4. **Bob can lose his place in the invitation.**
+   If he reloads the page, his acceptance code and the box for Alice's reply are gone, and pasting the invitation again says that the team "already exists".
+   The Manager still has everything. Asking it for the code again by hand brought both back.
+
+### What would mislead someone
+
+- **Publish sends conflict markers.**
+  Alice clicked Publish with `<<<<<<<` still in a file, and Bob got the file like that. Nobody was warned.
+- **The page never says that a teammate has something new.**
+  Bob's Hub knew within about 24 seconds. The page hides the hint from anyone who has already merged the last change they fetched, which is the usual state.
+- **Alice's first screen in Files shows a red error about Bob,** whose only fault is that he hasn't set up Files yet.
+- **After a folder is attached, there is a Push button and no Publish.** Publish appears only after clicking Detail again.
+- **Creating an invitation fails at first,** and the error names a terminal command. The way through is Request session, a PIN, then "Reconcile route".
+- **PINs appear with nowhere to type them.**
+  When the Manager needs a team session that it doesn't have, it asks the Hub for one and gives up. In one setup, three PINs for one team came up and only the last worked.
+- Step 3 of the invitation is above step 1.
+- The Manager still says "Connect to Hub above" after connecting, until the page is reloaded.
+- `Meeting Notes` isn't allowed as a folder name, and `Recipes` becomes `recipes`.
+- A few messages name a teammate by ID, and Bob's own row in the team list has no name.
+- If a Files request fails inside, the page shows nothing at all.
+
+### What went well
+
+- Going from the first command to a named person with storage took a few clicks and one PIN.
+- Bob saw both folders with Alice's name on them, and opened each with one click. A team name with a space caused no trouble.
+- After a restart, Alice's Files picked up where it left off without a PIN.
+- When Alice settled a conflict and published it, Bob received the result without having to settle it again.
+
+Each person needed three PINs that they could use: the Manager, the team and Files.
+
+### What we did about it
+
+We fixed the four that stop everyone and the first two misleading ones, then rehearsed again from empty folders the same day.
+**Alice and Bob now get from nothing to a shared folder, and pass changes both ways, using only the screens.**
+Nothing was done by hand, and neither of them clicked "Reconcile route", "Retry" or "Push to cloud".
+
+- **Storage.** The Manager gives each app its storage and announces it, when a team is made or connected and when an app is turned on.
+  Files is on in every team that the `small-sea` command makes.
+- **Teammates' team changes.** The Manager takes in ordinary news by itself.
+  A removal, a change of someone's role, or a conflicting decision waits on the team page for the person to accept.
+- **The invitation** stays on the team page until it is finished, and the acceptance code appears as soon as Bob connects the team.
+- **Publish** refuses a file that still has conflict markers, and names it.
+- **"Has changes since your last fetch"** showed on Alice's open page 11 seconds after Bob pushed.
+
+The second rehearsal also found that a new app's signing key reached teammates only when its owner clicked "Push to cloud", so their first changes were refused.
+The Manager now sends such keys by itself.
+
+Still open:
+
+- **Turning on an app after someone has joined** still leaves them without permission to use it.
+  This matters as soon as a team wants a second app.
+- After Alice completes Bob's invitation, her Manager says "needs push". Two people don't need that push, but a third wouldn't hear of Bob until she clicks it.
+- The rest of the misleading list above, except the steps that are gone, the fourth PIN, and the order of the invitation steps.
+- **Conflicting decisions can't be settled yet.** The Manager shows them and asks people to talk.
+  Until then, other news in those teammates' copies waits too.
+- **Demoting the founder** leaves a computer unable to tell who has a say, because everyone's comes from the founder's. The page shows such a change but offers no button.
+
+A review then found that conflicting decisions fetched together were both taken in silently, and that anyone's signature could add a teammate, even a proposal-only teammate's.
+Both are fixed: see "Taking in teammates' Core" in the Manager's spec.
+
 ## 1. One command
 
 **Built, and tried on a Mac and on Linux** (December 31, in a container with no desktop, from a clean copy).

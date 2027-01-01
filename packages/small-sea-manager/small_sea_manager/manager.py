@@ -55,6 +55,7 @@ from small_sea_manager import invitation_snapshot
 from small_sea_manager import note_to_self_sync
 from small_sea_manager import own_devices
 from small_sea_manager import provisioning
+from small_sea_manager import teammate_news
 from small_sea_manager import upload_key_delivery
 from small_sea_note_to_self.db import attached_note_to_self_connection
 
@@ -327,7 +328,9 @@ class TeamManager:
     Hub sessions are used only for cloud sync operations.
     """
 
-    def __init__(self, root_dir, participant_hex, hub_port=11437, _http_client=None):
+    def __init__(self, root_dir, participant_hex, hub_port=11437, _http_client=None, new_team_apps=()):
+        """new_team_apps names the apps that a team made here starts out with."""
+        self.new_team_apps = tuple(new_team_apps)
         self.root_dir = pathlib.Path(root_dir)
         self.participant_hex = participant_hex
         provisioning.assert_identity_bootstrap_trusted(self.root_dir, self.participant_hex)
@@ -452,11 +455,14 @@ class TeamManager:
             self.set_session(team, session.token, mode=mode)
 
     async def resend_notification(self, team: str, mode: str = "encrypted") -> None:
-        """Ask the Hub to show the PIN for (team, mode) again, if one is pending."""
+        """Ask the Hub to show the PIN for (team, mode) again, if one is pending, or a new PIN if it expired."""
         pending_id = self.get_pending_id(team, mode)
         if pending_id:
-            async with self._hub_http() as http:
-                await _hub_client.resend_notification(http, pending_id)
+            try:
+                async with self._hub_http() as http:
+                    await _hub_client.resend_notification(http, pending_id)
+            except _hub_client.SmallSeaNotFound:
+                await self.request_session(team, mode, "ManagerUI")
 
     async def other_hub_sessions(self) -> list[dict] | None:
         """List this participant's confirmed Hub sessions other than this Manager's.
@@ -511,14 +517,25 @@ class TeamManager:
         """A session for (team, mode) on http.
 
         Uses the confirmed session if there is one, such as from the PIN flow.
-        Otherwise opens a new one, which requires the Hub to auto-approve.
+        Otherwise asks the Hub for one. If the Hub wants a PIN, the request
+        stays pending, so that the page can take the PIN, and this raises
+        SmallSeaError. While a PIN is awaited, it asks for no other.
         """
-        cached = self._sessions.get((team, mode))
+        key = (team, mode)
+        cached = self._sessions.get(key)
         if cached is not None:
             return _hub_client.SmallSeaSession(http, cached)
-        return await _hub_client.open_session(
-            http, self.participant_hex, _CORE_APP, team, "TeamManager", mode=mode
-        )
+        if key not in self._pending:
+            started = self._session_requests.get(key, 0) + 1
+            self._session_requests[key] = started
+            session, pending_id = await _hub_client.start_session(
+                http, self.participant_hex, _CORE_APP, team, "TeamManager", mode=mode
+            )
+            if session is not None:
+                return session
+            if self._session_requests[key] == started:
+                self.set_pending(team, pending_id, mode=mode)
+        raise SmallSeaError(f"Connecting to {team} needs the PIN that the Hub showed")
 
     def get_nickname(self):
         """Return the participant's first nickname, or a short hex fallback."""
@@ -785,8 +802,16 @@ class TeamManager:
     # --- Team CRUD ---
 
     def create_team(self, team_name):
-        """Create a new team."""
-        return provisioning.create_team(self.root_dir, self.participant_hex, team_name)
+        """Create a new team, with this Manager's new_team_apps turned on.
+
+        Turning an app on now, before anyone is invited, matters: a teammate
+        gets signed permission for each app only when they join.
+        """
+        result = provisioning.create_team(self.root_dir, self.participant_hex, team_name)
+        for app_name in self.new_team_apps:
+            self.register_app_for_participant(app_name)
+            self.activate_app_for_team(team_name, app_name)
+        return result
 
     def list_teams(self):
         """List all teams the current participant belongs to."""
@@ -1586,6 +1611,50 @@ class TeamManager:
             ),
         )
 
+    async def set_up_team_storage(self, team_name) -> dict:
+        """Give the team, and each app this participant uses in it, any storage they lack, and announce it.
+
+        Changes nothing that is already set up, so call it whenever something
+        may be missing. It needs a session for the team. Then publishes Core,
+        so that teammates learn where the storage is, unless this device
+        already had something the person hadn't pushed.
+
+        Returns {app name: route report}, ending at the first app if the Hub
+        can't be reached or this device hasn't been admitted yet.
+        """
+        async with self._team_lock(team_name):
+            nothing_waiting = self._nothing_waits_for_push(team_name)
+            reports = {}
+            for app_name in (_CORE_APP, *provisioning.apps_in_use(
+                    self.root_dir, self.participant_hex, team_name)):
+                report = await self._reconcile_team_route_locked(team_name, None, False, app_name)
+                reports[app_name] = report
+                if report["route_reason"] in ("hub_session_unavailable", "current_device_untrusted"):
+                    return reports
+            if nothing_waiting and reports[_CORE_APP]["route"] == "ready":
+                await self._publish_what_needs_nobody(team_name)
+        return reports
+
+    def _nothing_waits_for_push(self, team_name) -> bool:
+        """Whether nothing unpublished here is the person's to push.
+
+        A linked device, a prekey or a signing key isn't: see own_devices.
+        """
+        published = self._last_published_head(team_name)
+        if published is None:
+            return True
+        self._signing_team_repo(team_name).commit_paths(["core.db"], "Update team Core")
+        repo = self._team_repo(team_name)
+        anything, only_device_facts = own_devices.unpublished(repo, repo.head(), published)
+        return not anything or only_device_facts
+
+    async def _publish_what_needs_nobody(self, team_name):
+        """Publish Core. A failure is only logged: the team page then shows that there is something to push."""
+        try:
+            await self._push_team_locked(team_name)
+        except Exception as exc:
+            _LOG.warning("Could not publish %s automatically: %s: %s", team_name, type(exc).__name__, exc)
+
     def core_storage_allocation(self, team_name) -> dict:
         """Report this device's current Core storage decision for one team.
 
@@ -1858,6 +1927,21 @@ class TeamManager:
             }
         return {"resolved": True, "status": self.berth_source_status(team_name)}
 
+    def unfinished_acceptance(self, team_name) -> dict | None:
+        """The acceptance report of a team that this device joined but hasn't been admitted to.
+
+        Contacts nobody. None if there is no such join.
+        """
+        state = provisioning.derive_team_join_state(self.root_dir, self.participant_hex, team_name)
+        if state["join"] != "complete" or state["admission"] == "finalized":
+            return None
+        artifact, _reason = provisioning.eligible_acceptance_artifact(
+            self.root_dir, self.participant_hex, state)
+        return {
+            **self.export_admission_acceptance(team_name),
+            "proposal_id": artifact and artifact["proposal_id"].hex(),
+        }
+
     def export_admission_acceptance(self, team_name) -> dict:
         """Return the courier token for a prepared join, or say why it is withheld.
 
@@ -2027,10 +2111,10 @@ class TeamManager:
         # another Manager action moved main during session setup. Every other
         # disposition raised before this point and left the marker alone.
         self._push_status_file(team_name).write_text(result.attempted_head)
-        await self._tell_hub_team_changed(team_name)  # apps may be waiting for this device's keys to be stored
+        await self.tell_hub_team_changed(team_name)  # apps may be waiting for this device's keys to be stored
         return result.disposition
 
-    async def _tell_hub_team_changed(self, team_name):
+    async def tell_hub_team_changed(self, team_name):
         """Let the Hub, and apps waiting on it, use new team facts at once instead of at its next check."""
         try:
             async with self._hub_http() as http:
@@ -2079,7 +2163,7 @@ class TeamManager:
                     self._team_repo_dir(team_name) / "core.db", repo, repo.head(), stored
                 ):
                     signing.commit_paths(["core.db"], "Took invitations and names from our other device")
-                await self._tell_hub_team_changed(team_name)
+                await self.tell_hub_team_changed(team_name)
                 lost = own_devices.lost_by_combining(repo, repo.head(), stored)
                 if lost:
                     _LOG.warning("Core from our other device has rows this device can't combine for %s: %s",
@@ -2094,7 +2178,7 @@ class TeamManager:
                 # The store already holds everything in this head.
                 if self._last_published_head(team_name) != head:
                     self._push_status_file(team_name).write_text(head)
-                    await self._tell_hub_team_changed(team_name)
+                    await self.tell_hub_team_changed(team_name)
                 return "up_to_date"
             if not only_device_facts:
                 return "waiting_for_push"
@@ -2342,6 +2426,119 @@ class TeamManager:
                 "teammate_id": head.teammate_id,
             })
         return results
+
+    def _teammate_core_heads(self, team_name) -> list[tuple[CoreSourceHead, list]]:
+        """Each newest Core fetched from a current teammate, with what in it waits for a person."""
+        current = {t["id"] for t in provisioning.list_teammates(
+            self.root_dir, self.participant_hex, team_name)}
+        _team_id, own = provisioning._team_row(self.root_dir, self.participant_hex, team_name)
+        heads = {
+            head.head_sha: head for head in self.list_core_source_heads(team_name)
+            if head.source_kind == "teammate" and head.is_maximal and not head.contained_in_main
+            and head.teammate_id in current - {own.hex()}
+        }
+        found = provisioning.core_changes_waiting_for_person(
+            self.root_dir, self.participant_hex, team_name, list(heads))
+        return [(heads[sha], waiting) for sha, waiting in found.items()]
+
+    def teammate_news_waiting(self, team_name) -> list[dict]:
+        """What teammates decided that this device won't take in until its person agrees.
+
+        Worked out afresh from what was fetched, so it survives a restart.
+        "from" is whose copy it came in. Each change says who signed it.
+        """
+        names = {t["id"]: t["display_name"] for t in provisioning.list_teammates(
+            self.root_dir, self.participant_hex, team_name, include_removed=True)}
+        apps = provisioning.berth_app_names(self.root_dir, self.participant_hex, team_name)
+
+        def name(teammate):
+            return teammate and (names.get(teammate.hex()) or "a teammate")
+
+        def show(change):
+            return {
+                "kind": change.kind, "by": name(change.by), "about": name(change.about),
+                "app": change.berth and apps.get(change.berth, "an app"), "detail": change.detail,
+                "takes_effect": change.takes_effect, "choices": [show(choice) for choice in change.choices],
+            }
+
+        return [
+            {
+                "from": names.get(head.teammate_id) or "a teammate",
+                "head_sha": head.head_sha,
+                "can_accept": teammate_news.can_accept(waiting),
+                "changes": [show(change) for change in waiting],
+            }
+            for head, waiting in self._teammate_core_heads(team_name) if waiting
+        ]
+
+    async def accept_teammate_news(self, team_name, head_sha):
+        """Take in one fetched Core because the person agreed to what it changes.
+
+        head_sha names exactly what they were shown. Raises ValueError if
+        nothing with that name is waiting any more, if it fails a check, or if
+        it holds something that accepting can't settle.
+        """
+        async with self._team_lock(team_name):
+            [waiting] = [w for head, w in self._teammate_core_heads(team_name)
+                         if head.head_sha == head_sha and w] or [None]
+            if waiting is None:
+                raise ValueError("That change is no longer waiting. Look at the list again.")
+            if not teammate_news.can_accept(waiting):
+                raise ValueError("Accepting can't settle this. Look at the list again.")
+            result = provisioning.integrate_core_events(
+                self.root_dir, self.participant_hex, team_name, head_sha,
+                accepted_roles=[(c.about, c.berth) for c in waiting if c.kind == "role" and c.takes_effect])
+            if result["outcome"] == "refused":
+                raise ValueError(f"That change failed a check ({result['code']}), so nothing was taken in.")
+            await self.tell_hub_team_changed(team_name)
+
+    async def take_in_teammates_core(self, team_name) -> str:
+        """Fetch each teammate's Core, and take in what needs nobody's decision.
+
+        A Core with anything a person should decide waits whole; see
+        teammate_news. Uses the team's open session. If this device had nothing
+        else to push, publishes the result, so that the next person invited by
+        anyone here gets all of it. That includes this device's new signing
+        keys, without which teammates refuse what its apps send.
+
+        Returns a line for the log. Raises CoreFetchRemoteError, after trying
+        everyone, if someone's storage or the Hub couldn't be reached.
+        """
+        _team_id, own = provisioning._team_row(self.root_dir, self.participant_hex, team_name)
+        teammates = [t["id"] for t in provisioning.list_teammates(
+            self.root_dir, self.participant_hex, team_name) if t["id"] != own.hex()]
+        unreachable = None
+        async with self._team_lock(team_name):
+            for teammate in teammates:
+                try:
+                    await self.fetch_teammate_core(team_name, teammate)
+                except (CorePublicationMissingError, PeerStorageUnknownError):
+                    pass  # they haven't pushed yet, or we have yet to hear where
+                except CoreFetchRemoteError as exc:
+                    unreachable = exc
+                except (CorePublicationPendingError, InvalidCoreChainError, CoreRefPersistenceError) as exc:
+                    _LOG.warning("Could not take in the Core of %s: %s", teammate[:8], exc)
+            nothing_waiting = self._nothing_waits_for_push(team_name)
+            taken, held = 0, 0
+            for head, waiting in self._teammate_core_heads(team_name):
+                # Taking in the others may have changed what this one would do.
+                if waiting or provisioning.core_changes_waiting_for_person(
+                        self.root_dir, self.participant_hex, team_name, [head.head_sha]).get(head.head_sha, True):
+                    held += 1
+                    continue
+                result = provisioning.integrate_core_events(
+                    self.root_dir, self.participant_hex, team_name, head.head_sha)
+                if result["code"] is not None:
+                    _LOG.warning("The Core of %s was not taken in cleanly: %s", head.teammate_id[:8], result["code"])
+                taken += result["outcome"] == "integrated"
+            # Besides news, this may be the key that an app here has just started signing with.
+            if nothing_waiting and self.get_team_sync_status(team_name) == "needs_push":
+                await self._publish_what_needs_nobody(team_name)
+            if taken:
+                await self.tell_hub_team_changed(team_name)
+        if unreachable is not None:
+            raise unreachable
+        return f"took in {taken}, {held} waiting for the person"
 
     def complete_invitation_acceptance(self, team_name, acceptance_b64) -> dict:
         """Record invitee acceptance and finalize when quorum is met.

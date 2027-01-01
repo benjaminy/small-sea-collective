@@ -1,3 +1,7 @@
 <div id="sidebar-teams">
 {% include "fragments/sidebar_teams_body.html" %}
+{% if pin_wanted %}
+{# The Hub has just shown a PIN, so open the team's page, which has the box for it. #}
+<div hx-get="/teams/{{ team_name }}" hx-trigger="load" hx-target="#team-detail" hx-swap="innerHTML"></div>
+{% endif %}
 </div>

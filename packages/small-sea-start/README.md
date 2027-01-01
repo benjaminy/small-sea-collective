@@ -6,6 +6,7 @@ From the repository's root:
 
 This starts the Hub, the Manager and Files, and opens the Manager in your browser.
 The first time, it asks your name and sets you up.
+Every team you make starts with Files turned on.
 Ctrl-C stops all three.
 If one of them stops by itself, the command shows the end of its log and stops the others.
 
