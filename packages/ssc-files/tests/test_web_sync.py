@@ -664,7 +664,14 @@ def test_a_newcomer_opens_a_teammates_folder_through_the_hub(playground_dir, min
     folder = root / "alice-checkout"
     alice = pages["alice"]
     assert "docs" in alice.post("/teams/ProjectX/niches", data={"niche_name": "docs"}).text
-    alice.post("/teams/ProjectX/niches/docs/checkouts", data={"dest_path": str(folder)})
+    attach = "/teams/ProjectX/niches/docs/checkouts"
+    assert "Type the whole path" in alice.post(attach, data={"dest_path": "alice-checkout"}).text
+    with monkeypatch.context() as at_home:
+        at_home.setenv("HOME", str(root))
+        refused = alice.post(attach, data={"dest_path": "~"}).text
+        assert "already has something in it" in refused and "Attach it anyway" in refused
+        assert "No checkout attached" in refused
+        alice.post(attach, data={"dest_path": "~/alice-checkout"})
     (folder / "notes.txt").write_text("hello\n")
     alice.post("/teams/ProjectX/niches/docs/publish", data={"checkout_path": str(folder)})
     assert "Pushed niche" in alice.post("/teams/ProjectX/niches/docs/push").text

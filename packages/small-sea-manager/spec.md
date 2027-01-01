@@ -1036,6 +1036,7 @@ role where possible, then commits the team DB.
 The Manager does not know about "blessed" bundled app names. Small Sea Collective Files
 uses `SmallSeaCollectiveFiles` through the same generic operations as any other app.
 Whoever starts the Manager can name apps to turn on in every team made there (`serve --new-team-app NAME`).
+The same option registers those apps for the person when they accept an invitation, so they can open the apps at once.
 The `small-sea` command names Files.
 
 Turning an app on before inviting anyone matters.

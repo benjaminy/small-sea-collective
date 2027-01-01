@@ -155,6 +155,19 @@ class LocalFilesInTheWayError(RuntimeError):
         )
 
 
+class FolderNotEmptyError(RuntimeError):
+    """Raised, before anything changes, when a new checkout's folder holds things that publishing would share."""
+
+    def __init__(self, folder, names):
+        self.folder = folder
+        self.names = names
+        first = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        super().__init__(
+            f"{folder} already has something in it: {first}. "
+            "If you attach it and then publish, all of that goes to your team."
+        )
+
+
 class PreviewOutdatedError(RuntimeError):
     """Raised, before anything changes, when a merge isn't the one that the person was shown."""
 
@@ -964,6 +977,15 @@ def _require_nothing_replaced(git_dir, dest):
         raise LocalFilesInTheWayError(in_the_way)
 
 
+def _not_yet_shared(git_dir, dest):
+    """Names in dest that publishing would add. A folder counts as one name, and ends in /."""
+    if not dest.exists():
+        return []
+    status = gitCmdBinary([*personal_ignores(), "--git-dir", str(git_dir), "--work-tree", str(dest),
+                           "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"])
+    return [entry[3:] for entry in _nul_fields(status) if entry.startswith("?? ")]
+
+
 def _require_at_most_one_head(heads, scope):
     """Raise MergeWouldConflictError if several parked heads need merging.
 
@@ -1286,7 +1308,7 @@ def niches_shared_by(files_root, participant_hex, context, teammate_ids):
     return dict(sorted(shared.items(), key=lambda item: (item[1]["name"], item[0]))), unusable
 
 
-def add_checkout(files_root, participant_hex, context, niche, dest_path):
+def add_checkout(files_root, participant_hex, context, niche, dest_path, *, share_existing=False):
     """Register a local directory as the checkout of a niche.
 
     Each niche may have at most one checkout on a device. Raises
@@ -1296,6 +1318,10 @@ def add_checkout(files_root, participant_hex, context, niche, dest_path):
     If the niche already has commits, dest_path is populated immediately. Raises
     LocalFilesInTheWayError, and changes nothing, if that would replace a file
     there whose contents differ.
+
+    Raises FolderNotEmptyError, and changes nothing, if dest_path holds
+    anything that publishing would add to the niche. share_existing=True says
+    that the person wants that.
     """
     context = _validate_context(participant_hex, context)
     git_dir = _niche_git_dir(files_root, context, niche)
@@ -1308,6 +1334,8 @@ def add_checkout(files_root, participant_hex, context, niche, dest_path):
 
     dest_path = pathlib.Path(dest_path).absolute()
     _require_nothing_replaced(git_dir, dest_path)
+    if not share_existing and (names := _not_yet_shared(git_dir, dest_path)):
+        raise FolderNotEmptyError(dest_path, names)
     _make_work_tree(git_dir, dest_path)
 
     conn = _connect_checkouts(files_root, participant_hex)

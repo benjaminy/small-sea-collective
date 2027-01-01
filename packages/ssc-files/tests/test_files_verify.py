@@ -167,6 +167,11 @@ def test_refusal_offers_a_decision_only_when_every_commit_needs_one(playground_d
     asked = sync.UnauthorizedHistoryError(files.UnauthorizedHistoryError(git_dir, sha, [late]))
     assert [(w["commit"], w["teammate_id"], w["paths"]) for w in asked.waiting] == [(sha, "ab", ["source.txt"])]
     refused = sync.UnauthorizedHistoryError(files.UnauthorizedHistoryError(git_dir, sha, [late, bad]))
+    unknown = {**bad, "result": "missing_authority"}
+    assert "Wait a minute" in str(sync.UnauthorizedHistoryError(
+        files.UnauthorizedHistoryError(git_dir, sha, [unknown, unknown])))
+    assert "Wait a minute" not in str(sync.UnauthorizedHistoryError(
+        files.UnauthorizedHistoryError(git_dir, sha, [unknown, bad])))
     assert refused.waiting == []
 
 

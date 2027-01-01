@@ -279,9 +279,28 @@ def test_attaching_a_folder_again_keeps_what_changed_meanwhile(people, tmp_path)
     assert refused.value.paths == ["notes.txt"] and (folder / "notes.txt").read_text() == "stew"
     assert files.get_checkout(*where) is None
     (folder / "notes.txt").write_text("soup")
+    files.add_checkout(*where, folder)  # only what the team has already
+    files.remove_checkout(*where, folder)
     (folder / "extra.txt").write_text("mine")
-    files.add_checkout(*where, folder)
+    with pytest.raises(files.FolderNotEmptyError) as refused:
+        files.add_checkout(*where, folder)
+    assert refused.value.names == ["extra.txt"] and files.get_checkout(*where) is None
+    files.add_checkout(*where, folder, share_existing=True)
     assert (folder / "extra.txt").read_text() == "mine"
+
+
+def test_a_folder_that_holds_something_is_attached_only_after_a_yes(people, tmp_path):
+    alice, folder = people[ALICE], tmp_path / "recipes"
+    (folder / "private").mkdir(parents=True)
+    (folder / "private" / "diary.txt").write_text("dear diary")
+    (folder / "old soup.txt").write_text("leeks")
+    niche = files.create_niche(alice.root, ALICE, alice.context, "recipes", signer=alice.signer)
+    page = f"/teams/{TEAM}/niches/{niche}/checkouts"
+    asked = alice.web.post(page, data={"dest_path": str(folder)}).text
+    assert "old soup.txt" in asked and "private/" in asked and "Attach it anyway" in asked
+    assert files.get_checkout(alice.root, ALICE, alice.context, niche) is None
+    alice.web.post(page, data={"dest_path": str(folder), "share_existing": "true"})
+    assert files.get_checkout(alice.root, ALICE, alice.context, niche) == str(folder)
 
 
 def test_a_teammate_may_change_the_case_of_a_file_name(people, tmp_path):

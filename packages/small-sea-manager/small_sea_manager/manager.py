@@ -333,7 +333,7 @@ class TeamManager:
     """
 
     def __init__(self, root_dir, participant_hex, hub_port=11437, _http_client=None, new_team_apps=()):
-        """new_team_apps names the apps that a team made here starts out with."""
+        """new_team_apps names the apps to turn on in a team made here, and to register when joining one."""
         self.new_team_apps = tuple(new_team_apps)
         self.root_dir = pathlib.Path(root_dir)
         self.participant_hex = participant_hex
@@ -1317,6 +1317,8 @@ class TeamManager:
                 self.root_dir, self.participant_hex, token_b64,
                 inviter_store=invitation_snapshot.SnapshotStore(snapshot["head"], bundle),
             )
+        for app_name in self.new_team_apps:
+            self.register_app_for_participant(app_name)
         return await self.prepare_team_route(token["team_name"])
 
     # ------------------------------------------------------------------ #

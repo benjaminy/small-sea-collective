@@ -441,13 +441,17 @@ def create_app(
         team_name: str,
         niche_id: str = Depends(_niche_id),
         dest_path: str = Form(...),
+        share_existing: bool = Form(False),
     ):
         vr, ph = _vr(request), _ph(request)
         context = _team_context(request, team_name)
+        error = not_empty = None
         try:
-            files.add_checkout(vr, ph, context, niche_id, dest_path)
-            error = None
-        except (ValueError, files.LocalFilesInTheWayError) as e:
+            files.add_checkout(vr, ph, context, niche_id, sync.whole_path(dest_path),
+                               share_existing=share_existing)
+        except files.FolderNotEmptyError as e:
+            not_empty = e
+        except (ValueError, sync.FilesSyncError, files.LocalFilesInTheWayError) as e:
             error = str(e)
         checkout = files.get_checkout(vr, ph, context, niche_id)
         return templates.TemplateResponse(
@@ -459,6 +463,7 @@ def create_app(
                 "niche_name": _label(request, team_name, niche_id),
                 "checkout": checkout,
                 "error": error,
+                "not_empty": not_empty,
             },
         )
 

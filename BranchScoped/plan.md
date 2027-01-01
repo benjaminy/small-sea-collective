@@ -323,7 +323,16 @@ Speeding it up is separate work, unless it spoils the demo.
 
 ## 4. The guide
 
-Write it as we build, in the README or one link away from it.
+**Written on January 1, 2027**, as [`Documentation/first-demo.md`](../Documentation/first-demo.md), one link from the README.
+A script followed its steps with two new people on local storage, using the words on the screens.
+Nobody has followed it by hand, or on two computers, or with Dropbox on both sides.
+
+Three things got in the way, and are fixed:
+
+- The invited person's first try at Files failed, and sent them to the Manager to register it.
+- Typing `~/recipes` as the folder's place made a folder named `~`, inside this repository.
+- Files refused the other person's first changes with "missing_authority" when they came before the news of their signing key.
+  It now says to wait a minute and try again.
 
 1. Install, and run the command.
 2. Say who you are, and connect storage.

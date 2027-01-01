@@ -26,6 +26,7 @@ Clone this repository, then run this inside it:
     uv run small-sea
 
 It asks your name, then starts everything on your computer ([more](packages/small-sea-start/README.md)).
+Then [share a folder with a friend](Documentation/first-demo.md).
 
 ## How it differs
 

@@ -492,8 +492,16 @@ async def _refresh_own_count(app: FastAPI, session_hex: str, already_read: set):
         return  # nobody can have uploaded yet
     if signals is None:
         return
-    count = int(signals.get(key[1], 0))
-    if count > app.state.own_counts.get(key, 0):  # a lower one is an old copy of the file
+    _raise_own_count(app, key, int(signals.get(key[1], 0)))
+
+
+def _raise_own_count(app: FastAPI, key, count: int):
+    """Take in a count of this participant's uploads, and wake whoever waits on the berth if it is news.
+
+    A lower count than the one we have comes from an old copy of the file, or
+    from an upload whose reply arrived after a later upload's.
+    """
+    if count > app.state.own_counts.get(key, 0):
         app.state.own_counts[key] = count
         _pulse_berth_event(app, key[1])
 
@@ -696,8 +704,7 @@ async def _push_retry_loop(app: FastAPI):
 def _own_push_counted(app: FastAPI, ss_session, count: int):
     """Tell this Hub's other sessions on the berth, such as a second browser tab, of an upload from here."""
     if hasattr(app.state, "own_counts"):
-        app.state.own_counts[_own_count_key(ss_session)] = count
-        _pulse_berth_event(app, ss_session.berth_id.hex())
+        _raise_own_count(app, _own_count_key(ss_session), count)
 
 
 def _is_push(event: dict) -> bool:
@@ -939,7 +946,7 @@ def _register_session_peers(session_hex: str):
                 signals, _etag = app.state.backend.get_local_signal(session_hex)
             except CloudStorageRequiredExn:
                 signals = None  # storage isn't set up yet; later passes look again
-            app.state.own_counts[_own_count_key(ss_session)] = int((signals or {}).get(berth_id_hex, 0))
+            _raise_own_count(app, _own_count_key(ss_session), int((signals or {}).get(berth_id_hex, 0)))
             watched_sessions[session_hex] = {
                 "berth_id_hex": berth_id_hex,
                 "team_db_path": None,

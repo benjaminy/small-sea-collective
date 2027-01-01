@@ -104,9 +104,7 @@ def _two_people_use_the_pages(root, http, minio_server_gen):
     assert "invitation isn't finished" not in bob_page.get(f"/teams/{TEAM}").text
 
     bob_id = provisioning._team_row(root, bob.participant_hex, TEAM)[1]
-    assert _route(bob, bob_id, FILES) == []  # he hasn't said that he uses Files
-    bob_post("/app-sightings/register", app_name=FILES)
-    [where] = _route(bob, bob_id, FILES)
+    [where] = _route(bob, bob_id, FILES)  # his Manager got him ready to use Files
 
     assert _route(alice, bob_id, FILES) == []
     # Bob's Manager tells the Hub to check at once, which sends Alice his keys. The

@@ -68,7 +68,7 @@ def _make_manager(ctx) -> TeamManager:
 @click.option("--open/--no-open", "open_browser", default=True,
               help="Open browser on start")
 @click.option("--new-team-app", "new_team_apps", multiple=True,
-              help="Turn this app on in every team made here (repeatable)")
+              help="Turn this app on in every team made here, and be ready to use it in any team joined (repeatable)")
 @click.pass_context
 def serve_cmd(ctx, host, port, open_browser, new_team_apps):
     """Start the Manager web UI."""

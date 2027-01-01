@@ -203,6 +203,39 @@ def test_an_upload_here_wakes_this_persons_other_sessions(hub):
     _run(scenario)
 
 
+def test_an_upload_counted_late_does_not_lower_the_count(hub, monkeypatch):
+    """The first upload is counted in storage before the second, but hears back after it."""
+    second_is_done = asyncio.Event()
+
+    async def count(raise_count, *args):
+        mine = raise_count(*args)
+        if mine == 1:
+            await second_is_done.wait()
+        return mine
+
+    async def without_blocking(call, *args, **kwargs):
+        return await count(call, *args) if call == hub.backend._bump_berth_signal else call(*args, **kwargs)
+
+    monkeypatch.setattr("small_sea_hub.server.without_blocking", without_blocking)
+
+    async def scenario(http):
+        def upload():
+            return http.post(
+                "/cloud_file", json={"path": "latest-link.yaml", "data": "dGVzdA==", "notify": True},
+                headers={"Authorization": f"Bearer {SESSION_1}"})
+
+        first = asyncio.create_task(upload())
+        while hub.backend.uploads < 1:
+            await asyncio.sleep(0.01)
+        assert (await upload()).status_code == 200
+        assert (await _watch(http))["own_count"] == 2
+        second_is_done.set()
+        assert (await first).status_code == 200
+        assert (await _watch(http))["own_count"] == 2
+
+    _run(scenario)
+
+
 def test_other_berths_other_people_and_empty_pulses_do_not_end_a_wait(hub):
     hub.backend.register(SESSION_2, BERTH_B)
     hub.backend.register(SESSION_3, BERTH_A, CAROL)

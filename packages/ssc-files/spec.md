@@ -76,6 +76,12 @@ So just before a merge writes anything, Files works out which paths it would add
 If something else is already at one of them, it raises `LocalFilesInTheWayError`, which names the files, and changes nothing.
 Two names that differ only in case count as one file only if the disk says so.
 Attaching a checkout makes the same check against files that differ from the saved version.
+
+**Attaching a folder that already holds other files needs a yes.**
+Publishing sends everything in the folder to the team, so `add_checkout` raises `FolderNotEmptyError` if publishing would add something that is there already.
+It names the first few, and changes nothing.
+The page then offers **Attach it anyway**, and the command takes `--share-existing`.
+
 A file that appears in the moment between the check and Git's write is not protected.
 
 ### Seeing what a merge would do

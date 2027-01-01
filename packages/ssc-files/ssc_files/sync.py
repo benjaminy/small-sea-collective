@@ -199,6 +199,15 @@ class UnauthorizedHistoryError(FilesSyncError):
                 "Check for updates or merge on the Files web page to see and accept them."
             )
             return
+        if {r["result"] for r in self.refusals} == {"missing_authority"}:
+            # A key that nobody vouches for gets the same verdict, so this can't promise that waiting helps.
+            super().__init__(
+                "This computer doesn't know yet who signed these changes, so it left them out. "
+                "That is normal for a few minutes after someone first pushes. "
+                "Both of you need the Manager running and connected to the team. Wait a minute, then try again. "
+                "If that doesn't help, the cause is something else (missing_authority)."
+            )
+            return
         first = self.refusals[0]
         super().__init__(
             f"Fetched history refused for {len(self.refusals)} commit(s): "
@@ -1044,11 +1053,17 @@ async def look_for_shared_folders(
             for id_, row in shared.items()], problems, unheard
 
 
-def new_folder_path(text: str) -> pathlib.Path:
-    """Where the user asked Files to put a folder. It must be new or empty."""
+def whole_path(text: str) -> pathlib.Path:
+    """The path that a person typed on a page, where nothing says which folder a relative one would start from."""
     path = pathlib.Path(text.strip()).expanduser()
     if not path.is_absolute():
         raise FilesSyncError(f"Type the whole path, starting with / or ~, not {text!r}.")
+    return path
+
+
+def new_folder_path(text: str) -> pathlib.Path:
+    """Where the user asked Files to put a folder. It must be new or empty."""
+    path = whole_path(text)
     if path.exists() and not (path.is_dir() and not any(path.iterdir())):
         raise FilesSyncError(f"{path} already has something in it. Choose a new or empty folder.")
     return path

@@ -510,7 +510,9 @@ def create_cmd(files_root, participant_hex, team_name, niche_name):
 @click.argument("team_name")
 @click.argument("niche")
 @click.argument("dest_path")
-def checkout_cmd(files_root, participant_hex, team_name, niche, dest_path):
+@click.option("--share-existing", is_flag=True,
+              help="Attach the folder even if it already holds files, which the next publish shares.")
+def checkout_cmd(files_root, participant_hex, team_name, niche, dest_path, share_existing):
     """Attach a checkout of a niche at a filesystem path.
 
     Each niche may have at most one checkout. Remove the existing checkout
@@ -519,7 +521,10 @@ def checkout_cmd(files_root, participant_hex, team_name, niche, dest_path):
     context = _team_context(files_root, participant_hex, team_name)
     try:
         files_core.add_checkout(
-            files_root, participant_hex, context, _niche_id(files_root, context, niche), dest_path)
+            files_root, participant_hex, context, _niche_id(files_root, context, niche), dest_path,
+            share_existing=share_existing)
+    except files_core.FolderNotEmptyError as exc:
+        _die(f"{exc} Choose an empty folder, or add --share-existing if you want that.")
     except (ValueError, files_core.LocalFilesInTheWayError) as exc:
         _die(str(exc))
     click.echo(f"Checkout attached at {dest_path}")

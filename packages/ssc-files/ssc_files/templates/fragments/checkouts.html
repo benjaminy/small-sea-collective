@@ -3,6 +3,20 @@
   <p class="notice notice-err">{{ error }}</p>
   {% endif %}
 
+  {% if not_empty %}
+  <div class="notice notice-err">
+    <p>{{ not_empty }}</p>
+    <form hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/checkouts"
+          hx-target="#checkouts-{{ niche_id }}"
+          hx-swap="outerHTML">
+      <input type="hidden" name="dest_path" value="{{ not_empty.folder }}">
+      <input type="hidden" name="share_existing" value="true">
+      <button class="btn btn-danger" type="submit">Attach it anyway</button>
+    </form>
+    <p>Or type a new or empty folder below.</p>
+  </div>
+  {% endif %}
+
   {% if checkout %}
   <div style="display:flex; align-items:center; gap:0.75rem; padding:0.3rem 0; border-bottom:1px solid #f5f5f4; margin-bottom:0.75rem">
     <span class="checkout-path">{{ checkout }}</span>
@@ -20,7 +34,7 @@
         hx-post="/teams/{{ team_name }}/niches/{{ niche_id }}/checkouts"
         hx-target="#checkouts-{{ niche_id }}"
         hx-swap="outerHTML">
-    <input type="text" name="dest_path" placeholder="Absolute path for checkout" required>
+    <input type="text" name="dest_path" placeholder="Folder, such as ~/shared-recipes" required>
     <button class="btn btn-secondary" type="submit">Attach checkout</button>
   </form>
   {% endif %}
