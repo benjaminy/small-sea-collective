@@ -5,7 +5,7 @@ On January 1, 2027 we tried this with real Hubs and local storage (MinIO). After
 
 - Her laptop listed Bob as a teammate again.
 - She shared a new folder, and Bob's Hub could open it.
-  We gave his computer the folder's ID, so we don't know whether he would have found it himself.
+  Files offers it to him in the ordinary list.
 - She couldn't upload to her existing folder or to the team's Core.
   The newest uploads there need a key that she made when she removed Bob, and the backup doesn't have it.
 - Carol had heard about the removal, but Alice couldn't read Carol's news either.
@@ -23,14 +23,14 @@ Without a removal, her laptop still couldn't publish Core, and we found no way o
 - Two running copies of one laptop might find each other's uploads.
   We may not be able to tell that from a restore.
 - The signature can be checked without the key that opens the upload, so this should work even when Alice is locked out.
-  That comes from reading the code (`uploads.check_signature`). We haven't tried it.
+  We tried that by hand on January 1, and it does.
 
 **How does a laptop know what it has forgotten?** We have two candidates, and the work may turn up a better one:
 
 - **A key it doesn't hold.**
   The Hub makes a new key before its first upload after a removal, and each upload names its key.
   So if the laptop signed an upload with a key that it doesn't have, it has forgotten something, and perhaps a removal.
-  This needs no new record. It misses a restore that lost no key, such as the one above without a removal.
+  This needs no new record, and we saw it after a full restore. It misses a restore that lost no key, such as the one above without a removal.
 - **A record of its own uploads**, or of just enough to notice a gap.
   This catches more, but it's more to store, and a crash at the wrong moment could look like a restore.
 
@@ -42,7 +42,9 @@ We should say so plainly, and never tell her that she is up to date because the 
 
 ## Steps
 
-### 1. Write down what we can promise
+### 1. Write down what we can promise (done)
+
+See [the account](../Documentation/crypto/returning-computers.md).
 
 Cover four kinds of computer (offline for a long time, restored, partly restored, and copied) with storage that is current, out of date or unreachable.
 For each, say what the computer knows, what it can find out, and what it should do.
@@ -50,7 +52,9 @@ Most of this we can reason out. Mark what we tested and what we only argued.
 
 This belongs in `Documentation/crypto/`, as the first entry in an account of what we have established about security, what we have only reasoned about, and what we haven't examined.
 
-### 2. Keep the failure as a micro test
+### 2. Keep the failure as a micro test (done)
+
+See `tests/test_restored_computer.py`. It also covers getting back only the keys, or only the team's records.
 
 Turn the January 1 probe into a micro test that fails today.
 Let Bob look for the new folder through the ordinary list of folders, to settle whether he finds it.
@@ -110,7 +114,7 @@ Decide while building:
   Look at this before choosing the check: what it compares may live in different files from the decision about Bob.
   One case may show itself without storage: each key lists the removals known when it was made.
   If the keys are newer than Core, the key in use lists a removal that Core hasn't heard of.
-  From reading the code, the Hub would then make another key and send it to Bob.
+  We saw this, and the new micro test shows that Bob can then open a new folder.
 - Two copies of one laptop: find out when they notice each other, and how much gets out first.
   We promise nothing here, since both could look before either uploads.
 - A crash before, during and after an upload, and a reply that never arrives: no false alarm.

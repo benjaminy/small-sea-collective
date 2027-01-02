@@ -186,6 +186,11 @@ The [history-sharing comparison](sharing-history.md) asks whether Bob needs the 
 It includes two experiments with Git ancestry and the first fetch after a snapshot.
 [How to encrypt work that people keep](keys-for-kept-work.md) says what replaced Sender Keys, and what is still missing.
 
+## What we have established
+
+We have started to write down which security claims we have tested, which we have only argued, and what we haven't examined.
+The first account is [What can a returning computer safely do?](returning-computers.md)
+
 ## How to explain a protocol choice
 
 Start with the reference protocol, the exact step we borrowed, and the assumptions it makes.
