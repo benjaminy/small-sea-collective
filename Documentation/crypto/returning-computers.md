@@ -33,6 +33,7 @@ The last two are marked as expected failures until we fix them.
 ## What the computer could notice
 
 We tried two signs on January 1, 2027. The Hub uses neither yet.
+A teammate's computer may offer [a third](#can-carols-computer-remind-alice-about-bob).
 
 **Its own storage holds an upload that it signed with a key it doesn't have.**
 A Hub makes a new key before its first upload after a removal, and every upload names its key and its signer.
@@ -105,10 +106,66 @@ On January 1 we also saw that the restored laptop was stuck:
 
 - It couldn't upload to an existing folder or to the team's records, because it couldn't open the newest uploads there.
 - It couldn't open Carol's news, though Carol had heard about Bob.
+  When Alice removed Bob, her laptop also published a new public key for others to send it messages.
+  Carol sent her keys to that one, and the backup doesn't have its private half.
 - With no removal at all, it could open its own storage and still couldn't publish the team's records.
   The two had gone separate ways, and we found no way to settle that.
 
 So a check that only stops the sharing would leave her safer and still stuck.
+
+## Getting Alice going again
+
+**Nearly everything she needs already exists. What she lacks is her own lost key.**
+On January 1 we restored everything, as above, and then put that one key back by hand.
+Nobody else did anything until the last step:
+
+1. Her laptop opened the newest team records in her own storage.
+2. It took them in with the code that combines the records of one person's several computers.
+   We had to make the Manager believe that she had another computer.
+3. **Her own signed removal of Bob came back.**
+   He could no longer open what she shared next, and Carol could.
+4. She could publish the team's records again.
+5. Her laptop published a new key for receiving messages, and Carol's computer heard of it and sent its keys again.
+   Then Alice could open Carol's news.
+
+Step 5 has to follow step 2.
+The laptop numbers these keys, and after a restore it would reuse a number that Carol has already seen.
+Carol's computer would then ignore the new one. (Argued, from the code.)
+
+**If Alice does new work before recovering, one case still gets stuck.**
+We had her invite someone on the restored laptop, when the lost history held another invitation.
+Bob was shut out all the same, but the Manager couldn't combine the two invitations.
+Two working computers [have the same problem](https://github.com/benjaminy/small-sea-collective/issues/319).
+Stopping early makes it less likely.
+
+### Where could the lost key come from?
+
+| Source | For | Against |
+| --- | --- | --- |
+| **Alice's own storage.** The Hub leaves each new key there, locked with the key that protects her private notes, which the backup has. | Needs nobody else, and no new kind of encryption. | Anyone with an old backup of hers could open her later keys too. The key for private notes never changes today. |
+| **Carol.** Her computer holds Alice's key, since it opens Alice's uploads. | Works if Alice's storage has lost things too. | Carol must be reachable, must be sure that it's Alice asking, and needs a safe way to send it. |
+
+**We suggest Alice's own storage first, and Carol later if we need her.**
+Before building it, read how others keep encrypted copies of keys with a service, starting with Matrix's key backup.
+Once a person can drop one stolen computer, the key that locks these copies has to change too.
+
+None of this helps if her computer is gone and she has no backup.
+
+### Can Carol's computer remind Alice about Bob?
+
+**It already leaves a hint, and nobody reads it.**
+Carol's message to Alice's laptop is in Carol's storage, and it names the key that it was sealed to.
+The restored laptop refuses it, because it "uses a prekey that this computer no longer holds".
+This doesn't depend on Alice's storage, so it could help even when that shows an old copy.
+
+It's only a hint:
+
+- A computer that was off for a long time may also have thrown away an old key that Carol still uses.
+- Carol could name a key that never existed. That would make Alice's laptop stop for nothing.
+- It says nothing about Bob.
+  For that, Alice needs Carol's copy of the records, where the removal carries Alice's own signature.
+
+So it's a reason to ask Alice, and maybe to suggest that she call Carol.
 
 ## What we haven't looked at
 

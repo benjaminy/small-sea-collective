@@ -59,7 +59,10 @@ See `tests/test_restored_computer.py`. It also covers getting back only the keys
 Turn the January 1 probe into a micro test that fails today.
 Let Bob look for the new folder through the ordinary list of folders, to settle whether he finds it.
 
-### 3. Sketch how Alice gets going again
+### 3. Sketch how Alice gets going again (done)
+
+See [the sketch](../Documentation/crypto/returning-computers.md#getting-alice-going-again).
+With her own lost key put back by hand, the code we have restored the removal and let her publish again.
 
 Do this before choosing the check, because what she needs to recover may be what we should record.
 Write a short sketch and try the cheap parts. Don't build recovery yet.
@@ -68,7 +71,7 @@ If it drags on, go ahead with the check, since that is what stops the sharing.
 **The main question: can Carol's computer remind Alice about Bob?**
 We're betting that a few people who cooperate can settle what would otherwise take a trusted server, and this tests that.
 Today Alice's laptop can't open Carol's news.
-We think that's because Carol's Hub has already sent her key and won't send it again. Check that first.
+We checked why: Carol sent her keys to a public key that Alice's laptop published when it removed Bob, and the backup lacks its private half.
 Carol's news is a reason to ask Alice, and doesn't decide for her.
 
 Alice also has to look over whom she trusts, and publish again over uploads that she can't open:
@@ -119,6 +122,17 @@ Decide while building:
   We promise nothing here, since both could look before either uploads.
 - A crash before, during and after an upload, and a reply that never arrives: no false alarm.
 - Storage that shows an old copy: the check finds nothing, as we said it would.
+
+### 6. Give Alice her way back
+
+The sketch makes this small enough to try here, after the check works:
+
+- The Hub leaves each of her new keys in her own storage, locked with the key for her private notes.
+  Read Matrix's key backup first, and say what someone with an old backup could open.
+- When the check stops her, the Manager fetches the lost key, takes in her lost records as if another of her computers had made them, and then publishes a new key for messages.
+- It tells her what came back, such as "You removed Bob on March 3", before she shares again.
+
+Recovering with Carol's help, and settling two different invitations (#319), wait.
 
 ## Not on this branch
 
