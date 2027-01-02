@@ -76,7 +76,9 @@ Each answer assumes that Alice did remove Bob.
 | Is one of two running copies | The same sign, once the other copy has made a new key and shared something | The same, the next time it looks | Tested |
 
 Until two copies differ, there is nothing to notice.
-After that, a copy may share with Bob for up to five minutes before it looks again.
+After that, the other copy goes on sharing with Bob until its next look.
+Its Hub trusts a look for five minutes, and then looks again before it starts to share anything else.
+Five minutes isn't a limit on what Bob can get: an upload or a live connection that has already started may finish later.
 
 ### If storage shows an old copy
 
@@ -172,6 +174,7 @@ It holds her laptop's signing keys and the sign-in for her storage, so a thief c
 Stored keys would add a quieter way in: reading Alice's own later work without posing as anyone.
 
 **The bigger gap is that a team can't yet stop trusting one stolen computer.**
+[An experiment](https://github.com/benjaminy/small-sea-collective/issues/329) will try a design for that, and will also cover a laptop restored from a backup.
 Design that first, or together with this, because the key that locks the stored copies would have to change at the same time.
 Before choosing, read how others keep encrypted copies of keys with a service, starting with Matrix's key backup.
 

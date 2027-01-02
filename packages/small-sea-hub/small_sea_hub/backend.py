@@ -2152,12 +2152,15 @@ class SmallSeaBackend:
         nothing of its own that could show what was forgotten.
         """
         team = (self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
-        for _ in range(self._SIGNAL_MAX_RETRIES):
+        for attempt in range(self._SIGNAL_MAX_RETRIES + 1):
+            # Again after each look at storage, because the Manager may have recorded a removal meanwhile.
             key = current_key(*team)
             # Nothing waits between here and the caller's use of the key.
             label, looked_at = self._keys_noted.get(team[1:], (None, 0))
             if label == key.label and 0 <= time.time() - looked_at < self._REMEMBERED_SECONDS:
                 return key, None
+            if attempt == self._SIGNAL_MAX_RETRIES:
+                break
             _private_key, public_key = get_current_team_device_key(*team)
             core_view = self._core_berth_view(ss_session)
             adapter = self._make_materialized_storage_adapter(

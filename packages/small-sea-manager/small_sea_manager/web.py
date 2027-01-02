@@ -906,7 +906,7 @@ def create_app(
                 "remains unpublished. "
             )
             if has_forgotten_a_removal(*team):
-                error = f"Nothing was pushed. {HistoryForgotten.MEANING}"
+                error = f"The push was stopped. {HistoryForgotten.MEANING}"
             elif self_teammate_with_other_devices(*team) is None:
                 error += (
                     "This computer knows of no other computer of yours that could have "
@@ -933,7 +933,7 @@ def create_app(
                 "cloud head. Push again."
             )
             if exc.store_reason == "history_forgotten":
-                error = f"Nothing was pushed. {HistoryForgotten.MEANING}"
+                error = f"The push was stopped. {HistoryForgotten.MEANING}"
         except Exception as e:
             notice = None
             error = str(e)

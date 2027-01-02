@@ -44,7 +44,8 @@ class HistoryForgotten(Exception):
     MEANING = (
         "This computer has forgotten something it once knew about the team. "
         "That happens when a computer is restored from a backup, or when a copy of it is running somewhere. "
-        "It may have forgotten that someone was removed, so it won't share anything with the team."
+        "It may have forgotten that someone was removed, so it won't upload anything more to the team. "
+        "Some changes may already have been shared."
     )
 
     def __init__(self, sign: str):

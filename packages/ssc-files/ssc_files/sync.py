@@ -128,13 +128,14 @@ class PushOutcomeUnresolvedError(PublicationError):
 
 
 class HistoryForgottenError(FilesSyncError):
-    """The Hub shares nothing, because this computer has forgotten something about the team."""
+    """The Hub stopped a push, because this computer has forgotten something about the team."""
 
     def __init__(self):
         super().__init__(
-            "Nothing was shared. This computer has forgotten something it once knew about the team. "
+            "The push was stopped. This computer has forgotten something it once knew about the team. "
             "Was it restored from a backup, or is a copy of it running somewhere? "
-            "It may have forgotten that someone was removed, so the Hub won't share anything with this team for now. "
+            "It may have forgotten that someone was removed, so the Hub won't upload anything more to this team for now. "
+            "Some changes may already have been shared. "
             "Your files are still here."
         )
 

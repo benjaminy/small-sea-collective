@@ -197,6 +197,38 @@ def test_a_lost_reply_is_not_forgetting(alice):
     assert len(_notes(alice.storage)) == 1
 
 
+def _conflicts_before_the_last_try(storage, meanwhile=lambda: None):
+    """Let another writer win every try but the last. Do something while that one is under way."""
+    write, tries = storage.upload_if_match, []
+
+    def upload_if_match(path, data, etag):
+        if "/in-use/" not in path:
+            return write(path, data, etag)
+        tries.append(path)
+        if len(tries) < SmallSeaBackend._SIGNAL_MAX_RETRIES:
+            return False, None, cas_conflict(path)
+        storage.upload_if_match = write
+        meanwhile()
+        return write(path, data, etag)
+
+    storage.upload_if_match = upload_if_match
+    return tries
+
+
+def test_success_on_the_last_try_counts(alice):
+    tries = _conflicts_before_the_last_try(alice.storage)
+    assert alice.computer.share()[0]
+    assert len(tries) == SmallSeaBackend._SIGNAL_MAX_RETRIES
+
+
+def test_a_removal_during_the_last_try_is_heard(alice):
+    _conflicts_before_the_last_try(alice.storage, meanwhile=alice.computer.remove_bob)
+    ok, _etag, failure = alice.computer.share()
+    assert not ok and failure.never_applied
+    assert "folder" not in alice.storage.files  # it would have used a key that Bob has
+    assert alice.computer.share()[0]
+
+
 def test_a_long_rest_is_not_forgetting(alice):
     alice.computer.share()
     alice.clock.now += 200 * 24 * 3600
