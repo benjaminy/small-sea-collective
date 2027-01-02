@@ -102,7 +102,7 @@ def _check_result(result: dict) -> str:
     """What a storage check found, in words, or "ok"."""
     if result["failed"] is None:
         return "ok"
-    if "insufficient_space" in result["detail"]:
+    if "insufficient_space" in result["detail"] or "storageQuotaExceeded" in result["detail"]:
         return "It's full. Free some space there, then check again."
     what = {
         "write": "Small Sea couldn't save a file there",
@@ -1033,7 +1033,8 @@ def create_app(
         return templates.TemplateResponse(
             "fragments/cloud_storage.html",
             {"request": request, "providers": providers, "error": error,
-             "dropbox_ready": bool(storage_sign_in.dropbox_app_key())},
+             "sign_ins": storage_sign_in.PROVIDERS,
+             "ready": [p for p in storage_sign_in.PROVIDERS.values() if p.app()]},
         )
 
     def _storage_problem(exc: Exception) -> str:
@@ -1044,24 +1045,30 @@ def create_app(
     async def cloud_storage(request: Request):
         return _cloud_storage_fragment(request, error=sign_in_problem.pop() if sign_in_problem else None)
 
-    @app.post("/cloud-storage/dropbox/sign-in", response_class=HTMLResponse)
-    async def sign_in_to_dropbox(request: Request, storage_id: str = Form("")):
+    @app.post("/cloud-storage/{protocol}/sign-in", response_class=HTMLResponse)
+    async def sign_in_to_storage(request: Request, protocol: str, storage_id: str = Form("")):
+        if protocol not in storage_sign_in.PROVIDERS:
+            return HTMLResponse(status_code=404)
         try:
-            address = _mgr(request).begin_dropbox_sign_in(request.scope["server"][1], storage_id or None)
+            address = _mgr(request).begin_sign_in(protocol, request.scope["server"][1], storage_id or None)
         except ValueError as exc:
             return _cloud_storage_fragment(request, error=str(exc))
         return HTMLResponse(headers={"HX-Redirect": address})
 
-    @app.get(storage_sign_in.DROPBOX_RETURN_PATH)
-    async def back_from_dropbox(request: Request, state: str = "", code: str = "", error: str = ""):
+    @app.get("/cloud-storage/{protocol}/done")  # Provider.return_path
+    async def back_from_storage(request: Request, protocol: str, state: str = "", code: str = "", error: str = ""):
+        provider = storage_sign_in.PROVIDERS.get(protocol)
+        if provider is None:
+            return HTMLResponse(status_code=404)
         sign_in_problem.clear()
         if error or not code:
-            sign_in_problem.append("Dropbox didn't connect, because the sign-in wasn't finished. Nothing was changed.")
+            sign_in_problem.append(
+                f"{provider.name} didn't connect, because the sign-in wasn't finished. Nothing was changed.")
         else:
             try:
-                storage_checks[await _mgr(request).finish_dropbox_sign_in(state, code)] = "now"
+                storage_checks[await _mgr(request).finish_sign_in(protocol, state, code)] = "now"
             except Exception as exc:
-                _LOG.warning("A Dropbox sign-in failed: %s", type(exc).__name__)
+                _LOG.warning("A %s sign-in failed: %s", provider.name, type(exc).__name__)
                 sign_in_problem.append(_storage_problem(exc))
         # Also takes the used code out of the address bar.
         return RedirectResponse("/#cloud-storage", status_code=303)

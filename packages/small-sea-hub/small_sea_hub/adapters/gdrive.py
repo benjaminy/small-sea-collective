@@ -19,10 +19,16 @@ provider failure. Only the index lookup in IndexedStorageAdapter says absent.
 """
 
 import json
+import logging
 
 import httpx
 
-from small_sea_hub.cloud_errors import CloudMaterializationFailedExn, MaterializationOutcome
+from small_sea_hub.cloud_errors import (
+    CloudMaterializationFailedExn,
+    CloudSignInUnavailableExn,
+    MaterializationOutcome,
+)
+from small_sea_hub.waiting import send
 
 from .base import SmallSeaStorageAdapter
 from .indexed import (
@@ -33,6 +39,8 @@ from .indexed import (
     decode_index,
     encode_index,
 )
+
+_LOG = logging.getLogger(__name__)
 
 DRIVE_API = "https://www.googleapis.com/drive/v3"
 DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
@@ -49,8 +57,8 @@ def drive_download_url(file_id: str) -> str:
 def generate_ids(access_token: str) -> tuple[str, str]:
     """Two file IDs that a later create may use: (folder, index)."""
     try:
-        resp = httpx.get(
-            f"{DRIVE_API}/files/generateIds",
+        resp = send(
+            "GET", f"{DRIVE_API}/files/generateIds",
             headers={"Authorization": f"Bearer {access_token}"},
             params={"count": 2, "space": "drive"},
             timeout=60,
@@ -63,6 +71,22 @@ def generate_ids(access_token: str) -> tuple[str, str]:
     if len(ids) != 2 or not all(isinstance(i, str) and i for i in ids):
         raise CloudMaterializationFailedExn("GenerateIds", "malformed reply")
     return ids[0], ids[1]
+
+
+def account_id(access_token: str) -> str:
+    """Google's ID for the person whose Drive this is. Unlike an email address, it says nothing about them."""
+    try:
+        resp = send("GET", f"{DRIVE_API}/about", headers={"Authorization": f"Bearer {access_token}"},
+                    params={"fields": "user(permissionId)"}, timeout=30)
+    except httpx.HTTPError as exn:
+        raise CloudSignInUnavailableExn(type(exn).__name__) from exn
+    if resp.status_code != 200:
+        _LOG.warning("Google Drive didn't say whose account this is: %s", _brief(resp))
+        raise CloudSignInUnavailableExn(f"HTTP {resp.status_code}")
+    found = (resp.json().get("user") or {}).get("permissionId")
+    if not found:
+        raise CloudSignInUnavailableExn("malformed reply")
+    return found
 
 
 class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
@@ -85,8 +109,8 @@ class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
 
     # ---- Setup ----
 
-    def set_up_index(self) -> str:
-        """Create the folder, share it, and create the index; return the index's URL.
+    def try_writing(self) -> None:
+        """Create the folder and the index, shared with nobody.
 
         Idempotent across devices: the IDs are fixed, so a create that finds
         its ID taken checks that the existing file is the one setup expects.
@@ -114,6 +138,9 @@ class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
         elif resp.status_code != 200:
             raise IndexProviderError(f"creating {INDEX_PATH}: {_brief(resp)}")
 
+    def set_up_index(self) -> str:
+        """Create the folder and the index, and share the folder; return the index's URL."""
+        self.try_writing()
         # Shared last, so a folder that fails either check is never made public.
         # Files in the folder inherit this, so every object's URL works for
         # anyone holding it.
@@ -122,6 +149,12 @@ class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
         if resp.status_code != 200:
             raise IndexProviderError(f"sharing the berth's folder: {_brief(resp)}")
         return drive_download_url(self.index_file_id)
+
+    def delete_folder(self) -> None:
+        """Delete this adapter's folder and everything in it, such as the one a connection check made."""
+        resp = self._send("DELETE", f"{DRIVE_API}/files/{self.folder_id}", "deleting the folder")
+        if resp.status_code not in (204, 404):
+            raise IndexProviderError(f"deleting the folder: {_brief(resp)}")
 
     def _folder_name(self) -> str:
         return f"small-sea-{self.folder_id}"
@@ -188,7 +221,7 @@ class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
 
     def _send(self, method: str, url: str, what: str, headers: dict | None = None, **kwargs) -> httpx.Response:
         try:
-            return httpx.request(method, url, headers=self._headers(headers), timeout=60, **kwargs)
+            return send(method, url, headers=self._headers(headers), timeout=60, **kwargs)
         except httpx.HTTPError as exn:
             raise IndexTransportError(f"{what}: {type(exn).__name__}") from exn
 
@@ -234,4 +267,9 @@ class SmallSeaGDriveAdapter(SmallSeaStorageAdapter):
 
 
 def _brief(resp: httpx.Response) -> str:
-    return f"HTTP {resp.status_code} {resp.text[:200]}"
+    try:
+        error = resp.json()["error"]
+        said = f"{error['errors'][0]['reason']}: {error['message']}"
+    except (ValueError, KeyError, IndexError, TypeError):
+        said = resp.text
+    return f"HTTP {resp.status_code} {said[:200]}"

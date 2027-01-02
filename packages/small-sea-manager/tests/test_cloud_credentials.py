@@ -388,14 +388,14 @@ def test_web_separates_device_connection_from_participant_wide_configuration(pla
 def test_web_offers_no_s3_form_for_a_provider_manager_cannot_set_up(playground_dir):
     root = pathlib.Path(playground_dir)
     alice_hex = _alice(root)
-    gdrive = _register(
-        root, alice_hex, protocol="gdrive", url="https://www.googleapis.com",
+    webdav = _register(
+        root, alice_hex, protocol="webdav", url="https://dav.example.com",
         client_id="app-client-id",
     )
     body = _web(root, alice_hex).get("/cloud-storage").text
 
     assert "Credential setup for this provider is not available in Manager yet" in body
-    assert f"/cloud-storage/{gdrive}/connect" not in body
+    assert f"/cloud-storage/{webdav}/connect" not in body
     # The shared app identifier must not read as a connected device.
     assert "No credentials saved on this device" in body
 

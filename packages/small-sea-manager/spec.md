@@ -1155,32 +1155,36 @@ by ID -- a malformed or unregistered ID is a `ValueError` raised before any
 write -- and never touch shared account metadata, berth allocations,
 announcements, or the NoteToSelf commit. Supplied credentials replace the row
 completely rather than merging into it. Manager exposes S3 credential entry
-and Dropbox sign-in; other providers report that Manager cannot set them up yet.
+and sign-in to Dropbox and Google Drive; other providers report that Manager cannot set them up yet.
 
 Saving credentials contacts no provider, so it is not evidence that the
 account is reachable. The Manager surface reports only whether credential
 material is stored on this device; the Hub remains the authority on whether
 the provider accepts it.
 
-**Signing in to Dropbox** (`storage_sign_in.py`) uses OAuth 2 with PKCE, which is made for programs that can't keep a secret.
-Our app's ID ships with the code; `SMALL_SEA_DROPBOX_APP_KEY` overrides it.
+**Signing in to Dropbox or Google Drive** (`storage_sign_in.py`) uses OAuth 2 with PKCE, which is made for programs that can't keep a secret.
+Our Dropbox app's ID ships with the code; `SMALL_SEA_DROPBOX_APP_KEY` overrides it.
+Google also wants a client secret, though it says that a desktop program can't keep one.
+For now ours isn't in the repository: the Manager reads `client_id` and `client_secret` from the `[gdrive]` section of `~/.config/small-sea/providers.toml`, and offers Google Drive only if they are there.
+On Google Drive it asks only for the files that Small Sea makes (`drive.file`).
 
-1. The person clicks Connect Dropbox. The Manager needs its NoteToSelf session with the Hub first, and says so before the person leaves the page.
-2. The Manager remembers a random state and verifier, in memory, and sends the browser to Dropbox.
-3. Dropbox sends the browser back to `http://localhost:{port}/cloud-storage/dropbox/done` with a one-time code.
-   Dropbox accepts only addresses registered for the app, and the port counts.
+1. The person clicks Connect Dropbox or Connect Google Drive. The Manager needs its NoteToSelf session with the Hub first, and says so before the person leaves the page.
+2. The Manager remembers a random state and verifier, in memory, and sends the browser to the provider.
+3. The provider sends the browser back to `http://localhost:{port}/cloud-storage/{protocol}/done` with a one-time code.
+   Dropbox accepts only addresses registered for the app, and the port counts. Google accepts any on this computer.
    The Manager accepts each state once, within 15 minutes.
 4. The Hub swaps the code and verifier for credentials, and the Manager stores them on this device.
 5. The page asks the Hub to check the account, and says "Connected" only if writing, reading and a teammate's reading all worked.
    The result is kept until the Manager stops.
 
-Dropbox's ID for the account goes in the shared `path_metadata`, which no teammate sees.
-Signing in to a Dropbox that is already registered reconnects it, and doesn't add a second account.
-On a device that inherited the account, signing in to a different Dropbox is refused, because that device would keep the person's data somewhere else.
-For an account registered without Dropbox's ID, as early experiments did, the Manager can't tell which Dropbox is the right one.
-So it offers no sign-in for that account, and says to connect Dropbox as a new one.
+The provider's ID for the account goes in the shared `path_metadata`, which no teammate sees.
+Signing in to an account that is already registered reconnects it, and doesn't add a second account.
+On a device that inherited the account, signing in to a different account is refused, because that device would keep the person's data somewhere else.
+For an account registered without the provider's ID, as early experiments did, the Manager can't tell which one is right.
+So it offers no sign-in for that account, and says to connect it as a new one.
+It also refuses to sign in to a Google account that was registered through a different app, because it lacks that app's secret.
 
-"Disconnect" forgets the credentials on this device, but doesn't tell Dropbox to cancel them.
+"Disconnect" forgets the credentials on this device, but doesn't tell the provider to cancel them.
 
 #### Berth cloud allocations
 

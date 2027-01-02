@@ -224,6 +224,10 @@ class SmallSeaDropboxAdapter(SmallSeaStorageAdapter):
         links = resp.json().get("links", [])
         return links[0]["url"] if links else None
 
+    def try_writing(self) -> None:
+        """Save a small file, for a connection check."""
+        self.overwrite("first.txt", b"Small Sea connection check")
+
     def delete_folder(self) -> None:
         """Delete this adapter's whole folder, such as the one a connection check made."""
         if not self.folder_prefix:

@@ -4,20 +4,18 @@
   {% endif %}
 
   <div style="padding:0.75rem 1rem">
-    {% if dropbox_ready %}
+    {% for provider in ready %}
     <form class="inline-form"
-          hx-post="/cloud-storage/dropbox/sign-in"
+          hx-post="/cloud-storage/{{ provider.protocol }}/sign-in"
           hx-target="#cloud-storage-section"
           hx-swap="outerHTML">
-      <button class="btn btn-primary" type="submit">Connect Dropbox</button>
+      <button class="btn btn-primary" type="submit">Connect {{ provider.name }}</button>
     </form>
-    <p style="font-size:0.82rem; color:#78716c; margin:0.4rem 0 0">
-      You sign in on Dropbox's own page. Small Sea can use only its own folder there, and never sees your password.
-      Dropbox is slow for this: sending one change takes about 15 seconds.
+    <p style="font-size:0.82rem; color:#78716c; margin:0.4rem 0 0.8rem">
+      You sign in on {{ provider.name }}'s own page, and Small Sea never sees your password.
+      {{ provider.about }}
     </p>
-    {% else %}
-    <p style="font-size:0.82rem; color:#78716c; margin:0">This copy of Small Sea can't connect Dropbox yet.</p>
-    {% endif %}
+    {% endfor %}
   </div>
 
   {% if providers %}
@@ -70,13 +68,14 @@
               {% if p.credentials_on_this_device %}Update credentials on this device{% else %}Connect on this device{% endif %}
             </button>
           </form>
-          {% elif p.protocol == 'dropbox' and not p.account_id %}
+          {% elif p.protocol in sign_ins and not p.account_id %}
           <p style="font-size:0.82rem; color:#78716c; margin:0">
-            Small Sea doesn't know which Dropbox this account was. Use Connect Dropbox to add it as a new one.
+            Small Sea doesn't know which {{ sign_ins[p.protocol].name }} this account was.
+            Use Connect {{ sign_ins[p.protocol].name }} to add it as a new one.
           </p>
-          {% elif p.protocol == 'dropbox' %}
+          {% elif p.protocol in sign_ins %}
           <form class="inline-form"
-                hx-post="/cloud-storage/dropbox/sign-in"
+                hx-post="/cloud-storage/{{ p.protocol }}/sign-in"
                 hx-target="#cloud-storage-section"
                 hx-swap="outerHTML">
             <input type="hidden" name="storage_id" value="{{ p.id }}">

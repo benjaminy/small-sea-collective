@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+from small_sea_hub.adapters import gdrive
 from small_sea_hub.cloud_errors import CloudSignInRequiredExn, CloudSignInUnavailableExn
 from small_sea_hub.waiting import send
 
@@ -10,6 +11,9 @@ _LOG = logging.getLogger(__name__)
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DROPBOX_TOKEN_URL = "https://api.dropbox.com/oauth2/token"
+
+#: The only thing we ask Google for: to use the files that our app makes.
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 
 def is_token_expired(token_expiry: str | None) -> bool:
@@ -74,15 +78,38 @@ def refresh_dropbox_token(client_id: str, client_secret: str | None, refresh_tok
     return _refresh(DROPBOX_TOKEN_URL, client_id, client_secret, refresh_token)
 
 
-def finish_dropbox_sign_in(client_id: str, code: str, code_verifier: str, redirect_uri: str) -> dict:
-    """Swap the code that Dropbox gave a signed-in person's browser for this device's credentials (RFC 7636)."""
-    body = _ask_for_tokens(DROPBOX_TOKEN_URL, {
+def _swap_code(url, client_id, client_secret, code, code_verifier, redirect_uri) -> dict:
+    """Swap the code that a provider gave a signed-in person's browser for tokens (RFC 7636)."""
+    form = {
         "grant_type": "authorization_code", "client_id": client_id, "code": code,
         "code_verifier": code_verifier, "redirect_uri": redirect_uri,
-    })
-    if not (body.get("refresh_token") and body.get("account_id")):
+    }
+    if client_secret:
+        form["client_secret"] = client_secret
+    body = _ask_for_tokens(url, form)
+    if not body.get("refresh_token"):
         raise CloudSignInUnavailableExn("malformed reply")
+    return body
+
+
+def _credentials(body: dict, account_id: str) -> dict:
     return {
         "access_token": body["access_token"], "token_expiry": body["expiry"],
-        "refresh_token": body["refresh_token"], "account_id": body["account_id"],
+        "refresh_token": body["refresh_token"], "account_id": account_id,
     }
+
+
+def finish_dropbox_sign_in(client_id, client_secret, code, code_verifier, redirect_uri) -> dict:
+    """This device's credentials for the Dropbox that the person signed in to."""
+    body = _swap_code(DROPBOX_TOKEN_URL, client_id, client_secret, code, code_verifier, redirect_uri)
+    if not body.get("account_id"):
+        raise CloudSignInUnavailableExn("malformed reply")
+    return _credentials(body, body["account_id"])
+
+
+def finish_google_sign_in(client_id, client_secret, code, code_verifier, redirect_uri) -> dict:
+    """This device's credentials for the Google Drive that the person signed in to."""
+    body = _swap_code(GOOGLE_TOKEN_URL, client_id, client_secret, code, code_verifier, redirect_uri)
+    if DRIVE_SCOPE not in str(body.get("scope")).split():
+        raise CloudSignInRequiredExn("the person didn't allow access to Drive")
+    return _credentials(body, gdrive.account_id(body["access_token"]))

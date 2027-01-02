@@ -30,7 +30,8 @@ What we want to learn:
 4. Connect Dropbox, and repeat on two laptops. The person doing this is our first real test.
 5. The friend.
 
-Drive waits until we know that the friend needs it.
+The two laptops use one Dropbox account and one Google Drive account.
+Two people on different services sharing a folder is the point of Small Sea, so it's the better demo.
 December's trials already showed Drive and Dropbox working together.
 
 ## What the first rehearsal found
@@ -274,7 +275,8 @@ Each was timed once. Bob's reads from Alice's Dropbox took 5 to 6 seconds.
   **Fixed for Dropbox.** While a request waits for Dropbox, the Hub answers others.
   Over real Dropbox, on January 1, 2027, we uploaded three small files and asked the Hub a small question every 0.1 seconds, twice with each version.
   The old Hub took up to 8.6 seconds to answer, and the new one at most 0.07. The uploads took 6 to 9 seconds each either way.
-  We haven't repeated the whole demo. Drive, S3 and R2 can still hold up the Hub.
+  We haven't repeated the whole demo. S3 and R2 can still hold up the Hub.
+  Google Drive's requests now go the same way: see [the run with both](#dropbox-and-google-drive-together).
 - **A successful push shows a warning.** Until Bob had published something, Alice saw "Couldn't fetch the list of folders from Bob: latest-link.yaml: No peer found…".
   Nothing was wrong: a teammate's storage for Files is unknown until they turn Files on and the news arrives.
   **Fixed.** The page now says so calmly, by name, and keeps the red warning for real failures.
@@ -287,15 +289,17 @@ Each was timed once. Bob's reads from Alice's Dropbox took 5 to 6 seconds.
 What we set out to build:
 
 In the Manager, a person chooses **Dropbox**, signs in with their browser, and comes back connected.
-**Google Drive** follows the same way if the friend needs it.
+**Google Drive** works the same way.
 The storage adapters existed, but the Manager couldn't sign anyone in to either ([#10](https://github.com/benjaminy/small-sea-collective/issues/10)).
-We start with Dropbox because it needs no review to begin.
+We started with Dropbox because it needs no review to begin.
 
 - **One Small Sea app per provider,** which a person on the project registers.
   Nobody else should need a developer account. The app's public ID ships with the code.
 - **No shipped secret does any protecting.** Anyone could extract it.
   Use PKCE, which is made for programs like ours.
   Google still has a secret for desktop programs, and says it "is obviously not treated as a secret".
+  For now ours stays in `~/.config/small-sea/providers.toml`, so each computer that connects Google Drive needs it there.
+  Decide whether to put it in the repository before the friend needs it. GitHub may flag it, and somebody could pretend to be our app.
 - **Ask for the least.** On Dropbox, only our app's own folder. On Drive, only files that our app made (`drive.file`).
 - **Who does what?** The Manager decides which accounts are connected and stores the credentials.
   The exchange with Dropbox is internet traffic, so it goes through the Hub.
@@ -321,11 +325,22 @@ Speeding it up is separate work, unless it spoils the demo.
   An afternoon of probes, like those for Dropbox and Drive, would tell us.
 - **iCloud Drive:** we found no way for a program like ours to use it.
 
+### Dropbox and Google Drive together
+
+On January 1, 2027, a script went through a whole demo on one Mac, with Alice on a real Dropbox and Bob on a real Google Drive.
+A person did the Google sign-in, and the script did the rest with the screens' own buttons.
+They made a team, shared a folder, sent a change each way, and settled a clash in one line of a file.
+
+- A push from Files took 17 to 27 seconds on Google Drive, and 22 to 50 on Dropbox. The first was the slowest on each.
+  December's 7 and 16 seconds were for one publication, and a push makes more than one. The screens now say about 20 for both.
+- While Bob pushed to Google Drive, we asked his Hub a small question every 0.1 seconds. The slowest answer took 0.06 seconds, while the push took 17.
+- Google says the sign-in lasts 7 days, so our app is still in testing.
+
 ## 4. The guide
 
 **Written on January 1, 2027**, as [`Documentation/first-demo.md`](../Documentation/first-demo.md), one link from the README.
 A script followed its steps with two new people on local storage, using the words on the screens.
-Nobody has followed it by hand, or on two computers, or with Dropbox on both sides.
+Nobody has followed it by hand, or on two computers.
 
 Three things got in the way, and are fixed:
 
@@ -347,7 +362,7 @@ Every command in the guide should be one that a test runs.
 
 ## 5. One person, as two people
 
-One person on the project sets up two laptops as two different people, each with their own Dropbox account, using only the guide.
+One person on the project sets up two laptops as two different people, one with a Dropbox account and the other with a Google Drive account, using only the guide.
 Claude watches the logs and doesn't help until asked.
 
 Our guesses, to check afterward:
@@ -379,10 +394,11 @@ We're done when they have shared a folder and we know the three things most wort
 
 ## What we need from a person
 
-- **Register an app with Google,** only if we need Drive.
+- **Publish our app with Google.** On January 1, 2027, Google took our app's ID and accepted any address on this computer, as it does for desktop programs.
+  A new sign-in lasts only 7 days, so the app is still in testing.
 - **Choose a license.** The repository has none, and a developer may ask what they're allowed to do.
 - **Ask the friend** what computer they have, and which storage.
-- **Two laptops and two Dropbox accounts** for the rehearsal, and an hour or two.
+- **Two laptops, a Dropbox account and a Google Drive account** for the rehearsal, and an hour or two.
   Two people sharing one account wouldn't be a fair test.
 
 ## Leave for later

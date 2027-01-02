@@ -35,6 +35,7 @@ from small_sea_hub.adapters.indexed import (INDEX_READ_HOSTS, IndexedStorageAdap
                                             IndexConflict, IndexProviderError, IndexReader,
                                             IndexTransportError, read_route_kind)
 from small_sea_hub.adapters.oauth import (finish_dropbox_sign_in,
+                                          finish_google_sign_in,
                                           is_token_expired,
                                           refresh_dropbox_token,
                                           refresh_google_token)
@@ -1635,27 +1636,33 @@ class SmallSeaBackend:
         It works in a new folder, and deletes that afterward. Returns
         {"failed": None}, or the step that failed ("write", "read" or
         "teammate_read") and what went wrong, in the provider's words if it
-        gave any. Only Dropbox so far.
+        gave any. Only Dropbox and Google Drive so far.
         """
         ss_session = self._lookup_session(session_hex)
         account = self._cloud_account(ss_session, cloud_storage_id_hex)
-        if account.protocol != "dropbox":
+        if account.protocol not in ("dropbox", "gdrive"):
             raise SmallSeaBackendExn(f"Checking {account.protocol} storage isn't supported yet")
         if self._cloud_credentials_missing(account):
             raise CloudCredentialsMissingExn()
         name = secrets.token_hex(8)
-        raw = SmallSeaDropboxAdapter(
-            self._refresh_token_if_needed(ss_session, account), folder_prefix=f"connection-check-{name}")
+        access_token = self._refresh_token_if_needed(ss_session, account)
+        if account.protocol == "dropbox":
+            raw = SmallSeaDropboxAdapter(access_token, folder_prefix=f"connection-check-{name}")
+        else:
+            try:
+                raw = SmallSeaGDriveAdapter(access_token, *generate_drive_ids(access_token))
+            except CloudMaterializationFailedExn as exn:
+                return {"failed": "write", "detail": str(exn.details["provider_code"])}
         adapter = IndexedStorageAdapter(raw, {})
         sent = f"Small Sea connection check {name}".encode()
 
         def teammate_reads():
-            return IndexReader(index_url, INDEX_READ_HOSTS["dropbox"], evidence_wait=30).download(
+            return IndexReader(index_url, INDEX_READ_HOSTS[account.protocol], evidence_wait=30).download(
                 "check.txt", expect_present=True)
 
         try:
             try:
-                raw.overwrite("first.txt", sent)
+                raw.try_writing()
             except (IndexConflict, IndexProviderError, IndexTransportError) as exn:
                 return {"failed": "write", "detail": str(exn)}
             try:
@@ -1679,15 +1686,16 @@ class SmallSeaBackend:
             except (IndexProviderError, IndexTransportError) as exn:
                 logging.getLogger(__name__).warning("A connection check left a small folder behind: %s", exn)
 
-    def finish_sign_in(self, session_hex, protocol, client_id, code, code_verifier, redirect_uri):
+    def finish_sign_in(self, session_hex, protocol, client_id, client_secret, code, code_verifier, redirect_uri):
         """Finish a sign-in that the Manager began, and return credentials for the Manager to store.
 
         The Hub keeps and logs none of them.
         """
         self._lookup_session(session_hex)
-        if protocol != "dropbox":
+        finish = {"dropbox": finish_dropbox_sign_in, "gdrive": finish_google_sign_in}.get(protocol)
+        if finish is None:
             raise SmallSeaBackendExn(f"Signing in to {protocol} isn't supported yet")
-        return finish_dropbox_sign_in(client_id, code, code_verifier, redirect_uri)
+        return finish(client_id, client_secret, code, code_verifier, redirect_uri)
 
     def materialize_berth_for_manager(self, session_hex, berth_id_hex):
         """Materialize another berth of the Manager session's own team.

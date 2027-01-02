@@ -79,7 +79,6 @@ NOTE_TO_SELF_SESSION_MODE = "encrypted"
 #: provider behind it does.
 _HUB_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
 _LOG = logging.getLogger(__name__)
-_DROPBOX_URL = "https://api.dropboxapi.com"
 
 #: Hub `cloud_storage_required` reasons, mapped to the route reasons the
 #: Manager speaks. Every one of them is retryable, but they do not share a
@@ -794,62 +793,69 @@ class TeamManager:
             access_token=access_token, token_expiry=token_expiry,
         )
 
-    def begin_dropbox_sign_in(self, port: int, storage_id_hex: str | None = None) -> str:
-        """The address where the person's browser signs in to Dropbox, before coming back to this port.
+    def begin_sign_in(self, protocol: str, port: int, storage_id_hex: str | None = None) -> str:
+        """The address where the person's browser signs in to a provider, before coming back to this port.
 
         storage_id_hex names an account that is already registered, such as
         one from another of this person's devices. Without it, the sign-in
-        registers an account, unless that Dropbox is registered already.
+        registers an account, unless that one is registered already.
         """
+        provider = storage_sign_in.PROVIDERS[protocol]
         # Finishing needs the Hub, so find out now, not after the person has signed in.
         if self.note_to_self_token_if_active() is None:
             raise ValueError("Connect to the Hub first, with the button at the top left.")
-        client_id = storage_sign_in.dropbox_app_key()
+        app = provider.app()
         if storage_id_hex is not None:
-            account = self._dropbox_account(storage_id_hex)
+            account = self._account(provider, storage_id_hex)
             if account["account_id"] is None:
                 raise ValueError(
-                    "Small Sea doesn't know which Dropbox this account was. "
-                    "Use Connect Dropbox to add it as a new one.")
-            client_id = account["client_id"] or client_id
-        if not client_id:
-            raise ValueError("This copy of Small Sea has no Dropbox app to sign in with.")
+                    f"Small Sea doesn't know which {provider.name} this account was. "
+                    f"Use Connect {provider.name} to add it as a new one.")
+            if account["client_id"] and (app is None or account["client_id"] != app.client_id):
+                # A secret belongs to one app, so an app that needs one can't be used without its own.
+                app = None if app is None or app.client_secret else storage_sign_in.App(account["client_id"])
+        if app is None:
+            raise ValueError(f"This copy of Small Sea can't sign in to {provider.name}, because it lacks the app's ID.")
         return self._sign_ins.begin(storage_sign_in.SignIn(
-            client_id, f"http://localhost:{port}{storage_sign_in.DROPBOX_RETURN_PATH}", storage_id_hex))
+            provider, app, f"http://localhost:{port}{provider.return_path}", storage_id_hex))
 
-    async def finish_dropbox_sign_in(self, state: str, code: str) -> str:
+    async def finish_sign_in(self, protocol: str, state: str, code: str) -> str:
         """Store the credentials for a sign-in that the browser has come back from. Returns the account's ID.
 
         Raises ValueError, and stores nothing, if this Manager didn't begin it
-        or if the person signed in to a different Dropbox than the account's.
+        or if the person signed in to a different account than the one it was for.
         """
         sign_in = self._sign_ins.take(state)
+        provider, app = sign_in.provider, sign_in.app
+        if provider.protocol != protocol:
+            raise ValueError("That sign-in was for another provider. Start it again.")
         async with self._hub_http() as http:
             session = await self._hub_session(http, "NoteToSelf", mode=NOTE_TO_SELF_SESSION_MODE)
             got = await session.finish_sign_in(
-                "dropbox", sign_in.client_id, code, sign_in.verifier, sign_in.redirect_uri)
+                protocol, app.client_id, app.client_secret, code, sign_in.verifier, sign_in.redirect_uri)
         account_id = got.pop("account_id")
+        got["client_secret"] = app.client_secret
         if sign_in.storage_id is not None:
-            account = self._dropbox_account(sign_in.storage_id)
+            account = self._account(provider, sign_in.storage_id)
             if account["account_id"] != account_id:
                 raise ValueError(
-                    "You signed in to a different Dropbox account than the one that holds your files. "
-                    "Nothing was changed. Sign out at dropbox.com, then try again.")
+                    f"You signed in to a different {provider.name} account than the one that holds your files. "
+                    f"Nothing was changed. {provider.use_another}")
         else:
             account = next((a for a in self.list_cloud_storage() if a["account_id"] == account_id
-                            and a["protocol"] == "dropbox" and a["client_id"] == sign_in.client_id), None)
+                            and a["protocol"] == protocol and a["client_id"] == app.client_id), None)
         if account is not None:
             self.connect_cloud_storage_credentials(account["id"], **got)
             return account["id"]
         return provisioning.add_cloud_storage(
-            self.root_dir, self.participant_hex, protocol="dropbox", url=_DROPBOX_URL,
-            client_id=sign_in.client_id, account_id=account_id, **got)
+            self.root_dir, self.participant_hex, protocol=protocol, url=provider.url,
+            client_id=app.client_id, account_id=account_id, **got)
 
-    def _dropbox_account(self, storage_id_hex: str) -> dict:
+    def _account(self, provider, storage_id_hex: str) -> dict:
         for account in self.list_cloud_storage():
-            if account["id"] == storage_id_hex and account["protocol"] == "dropbox":
+            if account["id"] == storage_id_hex and account["protocol"] == provider.protocol:
                 return account
-        raise ValueError("That Dropbox account isn't registered any more.")
+        raise ValueError(f"That {provider.name} account isn't registered any more.")
 
     async def check_cloud_storage(self, storage_id_hex: str) -> dict:
         """Have the Hub try writing and reading on an account, as its owner and as a teammate.

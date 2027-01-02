@@ -477,10 +477,10 @@ This is used by Cod Sync to detect concurrent writes to the bundle-chain head.
 
 ### Waiting for a Slow Service
 
-Dropbox can take many seconds over one upload, and the Hub answers other requests meanwhile (`small_sea_hub/waiting.py`).
+Dropbox and Google Drive can take many seconds over one upload, and the Hub answers other requests meanwhile (`small_sea_hub/waiting.py`).
 So two uploads to one berth can overlap in one Hub, as they always could from two devices, and the same compare-and-swap writes keep them from losing each other's files.
 If a session closes while its upload waits, the Hub still finishes the upload and counts it.
-Requests to S3, R2 and Google Drive don't do this yet: while one of them waits for an own-storage upload or download, the Hub answers nobody.
+Requests to S3 and R2 don't do this yet: while one of them waits for an own-storage upload or download, the Hub answers nobody.
 
 ## Notifications
 
@@ -982,10 +982,10 @@ Errors:
 ---
 
 **`POST /manager/cloud_sign_in`** — Manager sessions only.
-Swaps the code from a browser sign-in for credentials that the Manager will store (OAuth 2 with PKCE). Only Dropbox so far.
+Swaps the code from a browser sign-in for credentials that the Manager will store (OAuth 2 with PKCE). Only Dropbox and Google Drive so far.
 
 ```json
-{ "protocol": "dropbox", "client_id": "<our app>", "code": "<code>",
+{ "protocol": "dropbox" | "gdrive", "client_id": "<our app>", "client_secret": "<only for Google>", "code": "<code>",
   "code_verifier": "<verifier>", "redirect_uri": "<the address the browser came back to>" }
 ```
 
@@ -994,12 +994,14 @@ Response:
 { "refresh_token": "<token>", "access_token": "<token>", "token_expiry": "<ISO 8601>", "account_id": "<the provider's ID>" }
 ```
 
-Errors: `400` for another provider; `409` with `cloud_sign_in_required` if the provider refuses the code, or `cloud_sign_in_unavailable` if it can't be asked.
+For Google Drive, the account's ID is the `permissionId` that Drive gives for its owner, so the Hub needn't ask for an email address.
+
+Errors: `400` for another provider; `409` with `cloud_sign_in_required` if the provider refuses the code or the person didn't allow access to Drive, or `cloud_sign_in_unavailable` if it can't be asked.
 
 ---
 
 **`POST /manager/cloud_storage/{cloud_storage_id}/check`** — Manager sessions only.
-Finds out whether an account works for sharing: in a new folder, the Hub writes a file, reads it back, and reads it without credentials as a teammate would, then deletes the folder. Only Dropbox so far.
+Finds out whether an account works for sharing: in a new folder, the Hub writes a file, reads it back, and reads it without credentials as a teammate would, then deletes the folder. Only Dropbox and Google Drive so far.
 
 ```json
 { "failed": null }

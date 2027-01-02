@@ -1637,6 +1637,7 @@ async def manager_drive_ids(
 class FinishSignInReq(pydantic.BaseModel):
     protocol: str
     client_id: str
+    client_secret: str | None = None
     code: str
     code_verifier: str
     redirect_uri: str
@@ -1650,7 +1651,7 @@ async def manager_finish_sign_in(
     try:
         return await _in_thread(
             app.state.backend.finish_sign_in, session_hex, req.protocol, req.client_id,
-            req.code, req.code_verifier, req.redirect_uri,
+            req.client_secret, req.code, req.code_verifier, req.redirect_uri,
         )
     except CloudStorageRequiredExn as exn:
         return _cloud_storage_required_response(exn)

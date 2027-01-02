@@ -289,14 +289,14 @@ class SmallSeaSession:
         """
         return await self._post(f"/manager/cloud_storage/{cloud_storage_id_hex}/drive_ids", {})
 
-    async def finish_sign_in(self, protocol: str, client_id: str, code: str,
+    async def finish_sign_in(self, protocol: str, client_id: str, client_secret: str | None, code: str,
                              code_verifier: str, redirect_uri: str) -> dict:
         """Manager sessions only: swap a provider's sign-in code for credentials to store.
 
         Returns {"refresh_token", "access_token", "token_expiry", "account_id"}.
         """
         return await self._post("/manager/cloud_sign_in", {
-            "protocol": protocol, "client_id": client_id, "code": code,
+            "protocol": protocol, "client_id": client_id, "client_secret": client_secret, "code": code,
             "code_verifier": code_verifier, "redirect_uri": redirect_uri,
         })
 

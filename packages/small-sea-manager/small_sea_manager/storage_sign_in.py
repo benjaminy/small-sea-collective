@@ -4,39 +4,110 @@ The Manager makes the address that the browser visits, and the provider sends
 the browser back to the Manager with a one-time code. The Hub swaps that code
 for credentials, since that is internet traffic, and the Manager stores them.
 
-Our app's ID ships with this code and is public. Nothing here is a secret that
-protects anyone: the one-time verifier, which never leaves this computer until
-the swap, is what stops somebody else from using a stolen code.
+Our Dropbox app's ID ships with this code and is public. The one-time verifier,
+which never leaves this computer until the swap, is what stops somebody else
+from using a stolen code. Google also wants a client secret, and says itself
+that a desktop program can't keep one. For now ours isn't in the repository, so
+Google Drive needs the ID and secret in PROVIDERS_FILE.
 """
 
 import base64
 import hashlib
+import logging
 import os
+import pathlib
 import secrets
 import time
+import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 #: The public ID of Small Sea's Dropbox app.
 DROPBOX_APP_KEY = "1r5oscg4exw5z1j"
 
-#: Where Dropbox sends the browser afterward. Dropbox accepts only addresses
-#: registered for the app, so this must stay the same as the ones there.
-DROPBOX_RETURN_PATH = "/cloud-storage/dropbox/done"
+#: A developer's own accounts and apps, outside the repository. Its [gdrive]
+#: section holds our Google app's client_id and client_secret.
+PROVIDERS_FILE = pathlib.Path.home() / ".config" / "small-sea" / "providers.toml"
 
 _MINUTES_TO_FINISH = 15
 
+_LOG = logging.getLogger(__name__)
 
-def dropbox_app_key() -> str:
-    """The app to sign in with. A developer can use their own through the environment."""
-    return os.environ.get("SMALL_SEA_DROPBOX_APP_KEY") or DROPBOX_APP_KEY
+
+@dataclass(frozen=True)
+class App:
+    """Small Sea, as one provider knows it."""
+
+    client_id: str
+    client_secret: str | None = field(default=None, repr=False)
+
+
+def _dropbox_app() -> App | None:
+    """A developer can use their own through the environment."""
+    client_id = os.environ.get("SMALL_SEA_DROPBOX_APP_KEY") or DROPBOX_APP_KEY
+    return App(client_id) if client_id else None
+
+
+def _google_app() -> App | None:
+    try:
+        section = tomllib.loads(PROVIDERS_FILE.read_text()).get("gdrive", {})
+        return App(section["client_id"], section["client_secret"])
+    except (FileNotFoundError, KeyError):
+        return None
+    except (OSError, ValueError) as exn:
+        _LOG.warning("Couldn't read %s: %s", PROVIDERS_FILE, type(exn).__name__)
+        return None
+
+
+@dataclass(frozen=True)
+class Provider:
+    """What differs between the providers that a person can sign in to."""
+
+    protocol: str
+    name: str
+    url: str  # for the account's row
+    app: Callable[[], App | None]
+    sign_in_page: str
+    asks: dict  # what its sign-in page needs beyond the standard parameters
+    about: str  # for the person, before they sign in
+    use_another: str  # how to sign in to a different account
+
+    @property
+    def return_path(self) -> str:
+        """Where the provider sends the browser afterward.
+
+        Dropbox accepts only addresses registered for the app, so this must
+        stay the same as the ones there. Google accepts any on this computer.
+        """
+        return f"/cloud-storage/{self.protocol}/done"
+
+
+PROVIDERS = {p.protocol: p for p in (
+    Provider(
+        "dropbox", "Dropbox", "https://api.dropboxapi.com", _dropbox_app,
+        "https://www.dropbox.com/oauth2/authorize", {"token_access_type": "offline"},
+        "Small Sea can use only its own folder there. "
+        "Dropbox is slow for this: sending one change takes about 20 seconds.",
+        "Sign out at dropbox.com, then try again."),
+    Provider(
+        "gdrive", "Google Drive", "https://www.googleapis.com/drive/v3", _google_app,
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        # Without "consent", Google may leave out the refresh token after the first time.
+        {"scope": "https://www.googleapis.com/auth/drive.file", "access_type": "offline",
+         "prompt": "select_account consent"},
+        "Small Sea can use only the files that it makes there. "
+        "Google Drive is slow for this: sending one change takes about 20 seconds.",
+        "Try again, and choose the other account on Google's page."),
+)}
 
 
 @dataclass(frozen=True)
 class SignIn:
     """A sign-in that has begun. storage_id is the account it is for, if the Manager already has one."""
 
-    client_id: str
+    provider: Provider
+    app: App
     redirect_uri: str
     storage_id: str | None
     verifier: str = field(default_factory=lambda: secrets.token_urlsafe(48), repr=False)
@@ -44,14 +115,14 @@ class SignIn:
 
     def address(self, state: str) -> str:
         challenge = base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=")
-        return "https://www.dropbox.com/oauth2/authorize?" + urlencode({
-            "client_id": self.client_id,
+        return self.provider.sign_in_page + "?" + urlencode({
+            "client_id": self.app.client_id,
             "response_type": "code",
             "redirect_uri": self.redirect_uri,
             "code_challenge": challenge.decode(),
             "code_challenge_method": "S256",
-            "token_access_type": "offline",
             "state": state,
+            **self.provider.asks,
         })
 
 

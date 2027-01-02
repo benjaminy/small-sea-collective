@@ -1,34 +1,30 @@
 """A stateful fake of the Dropbox endpoints that the Hub uses, for respx."""
 
-import base64
-import hashlib
 import itertools
 import json
-from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
+from fake_sign_in import FakeSignIn
 from small_sea_hub.adapters.dropbox import DROPBOX_API, DROPBOX_CONTENT
 from small_sea_hub.adapters.indexed import INDEX_PATH, decode_index
 from small_sea_hub.adapters.oauth import DROPBOX_TOKEN_URL
 
 
-class FakeDropbox:
+class FakeDropbox(FakeSignIn):
     """Files by path, revisions, file IDs and shared links, as the adapter sees them."""
 
+    account_id = "dbid:alice"
+
     def __init__(self):
+        super().__init__()
         self.files = {}  # path -> {"id", "data", "rev"}
         self.links = {}  # path -> url
-        self.ids = itertools.count(1)
         self.revs = itertools.count(1)
         self.lose_reply_for = set()  # paths whose next upload lands but whose reply is lost
         self.anonymous_hosts = []
         self.refuse_links = False
         self.refuse_uploads = None  # an error summary, such as "path/insufficient_space/.."
-        self.account_id = "dbid:alice"  # whoever is signed in to the browser
-        self.sign_ins = {}  # refresh token -> account ID
-        self.token_requests = []
-        self.tokens_down = False
 
     def install(self, router):
         self.router = router
@@ -48,39 +44,11 @@ class FakeDropbox:
     def conflict(summary):
         return httpx.Response(409, json={"error_summary": summary, "error": {".tag": "path"}})
 
-    def approve(self, address):
-        """What the person's browser does with the Manager's address: sign in, allow, come back with a code."""
-        asked = dict(parse_qsl(urlsplit(address).query))
-        assert asked["response_type"] == "code" and asked["token_access_type"] == "offline"
-        assert asked["code_challenge_method"] == "S256" and "client_secret" not in asked
-        self.asked = asked
-        self.code = f"code{next(self.ids)}"
-        return asked["redirect_uri"], {"code": self.code, "state": asked["state"]}
+    def check_asked(self, asked):
+        assert asked["token_access_type"] == "offline"
 
-    def token(self, request):
-        """Dropbox's answers, as its real token service gave them on January 1, 2027."""
-        form = dict(parse_qsl(request.content.decode()))
-        self.token_requests.append(form)
-
-        def refuse(error):
-            return httpx.Response(400, json={"error": error, "error_description": "no"})
-
-        if self.tokens_down:
-            return httpx.Response(503, text="try later")
-        if "client_secret" in form:
-            return refuse("invalid_client")
-        reply = {"access_token": f"access{next(self.ids)}", "token_type": "bearer", "expires_in": 14400}
-        if form["grant_type"] == "refresh_token":
-            return httpx.Response(200, json=reply) if form["refresh_token"] in self.sign_ins else refuse("invalid_grant")
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=")
-        if form["code"] != self.code or any(
-            form[name] != self.asked[name] for name in ("client_id", "redirect_uri")
-        ) or challenge.decode() != self.asked["code_challenge"]:
-            return refuse("invalid_grant")
-        self.code = None
-        refresh = f"refresh{next(self.ids)}"
-        self.sign_ins[refresh] = self.account_id
-        return httpx.Response(200, json={**reply, "refresh_token": refresh, "account_id": self.account_id})
+    def signed_in(self):
+        return {"account_id": self.account_id}
 
     def delete(self, request):
         folder = json.loads(request.content)["path"]

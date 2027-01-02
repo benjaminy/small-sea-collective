@@ -12,6 +12,7 @@ import re
 
 import httpx
 
+from fake_sign_in import FakeSignIn
 from small_sea_hub.adapters.gdrive import (
     DRIVE_API,
     DRIVE_API_V2,
@@ -19,22 +20,39 @@ from small_sea_hub.adapters.gdrive import (
     DRIVE_UPLOAD_V2,
     FOLDER_MIME,
 )
+from small_sea_hub.adapters.oauth import GOOGLE_TOKEN_URL
 
 
-class FakeDrive:
+class FakeDrive(FakeSignIn):
+    account_id = "perm-alice"
+    client_secret = "not-so-secret"
+    expires_in = 3599
+    scope = "https://www.googleapis.com/auth/drive.file"  # what the person allowed
+
     def __init__(self):
+        super().__init__()
         self.files = {}  # id -> {"name", "mimeType", "parents", "data", "etag", "trashed"}
         self.shared = set()  # folder IDs shared with anyone
-        self.ids = itertools.count(1)
         self.etags = itertools.count(1)
         self.lose_reply_for = set()  # file IDs whose next PUT lands but whose reply is lost
         self.anonymous_hosts = []
         self.refused_ids = []  # IDs a create named that already existed
+        self.full = False
+        self.refuse_sharing = False
 
     def install(self, router):
+        self.router = router
+        router.post(GOOGLE_TOKEN_URL).mock(side_effect=self.token)
         router.route(host="www.googleapis.com").mock(side_effect=self.api)
         router.get(host="drive.google.com").mock(side_effect=self.anonymous)
         router.get(host="drive.usercontent.google.com").mock(side_effect=self.anonymous)
+
+    def check_asked(self, asked):
+        assert asked["scope"] == "https://www.googleapis.com/auth/drive.file"
+        assert asked["access_type"] == "offline" and "consent" in asked["prompt"]
+
+    def signed_in(self):
+        return {"scope": self.scope}
 
     # ---- Helpers for tests ----
 
@@ -56,6 +74,8 @@ class FakeDrive:
     def api(self, request):
         url, method = request.url, request.method
         path = url.path
+        if path == "/drive/v3/about":
+            return httpx.Response(200, json={"user": {"permissionId": self.account_id}})
         if path == "/drive/v3/files/generateIds":
             count = int(url.params["count"])
             return httpx.Response(200, json={"ids": [f"gen{next(self.ids)}" for _ in range(count)]})
@@ -63,6 +83,10 @@ class FakeDrive:
             meta = json.loads(request.content)
             return self._new(meta.get("id"), meta["name"], meta.get("mimeType"), meta.get("parents", []), b"")
         if method == "POST" and path == "/upload/drive/v3/files":
+            if self.full:
+                return httpx.Response(403, json={"error": {
+                    "code": 403, "message": "The user's Drive storage quota has been exceeded.",
+                    "errors": [{"domain": "global", "reason": "storageQuotaExceeded"}]}})
             meta, data = _parse_multipart(request)
             if not any(p in self.files for p in meta["parents"]):
                 return httpx.Response(404, json={"error": {"message": "parent not found"}})
@@ -71,6 +95,8 @@ class FakeDrive:
         if m and method == "POST":
             if m.group(1) not in self.files:
                 return httpx.Response(404)
+            if self.refuse_sharing:
+                return httpx.Response(403, json={"error": {"message": "sharing outside is off"}})
             self.shared.add(m.group(1))
             return httpx.Response(200, json={"id": "anyoneWithLink"})
         m = re.fullmatch(r"/(drive|upload/drive)/(v2|v3)/files/([^/]+)", path)
@@ -80,7 +106,8 @@ class FakeDrive:
         if f is None or f["trashed"]:
             return httpx.Response(404, json={"error": {"message": "File not found"}})
         if method == "DELETE":
-            del self.files[m.group(3)]
+            for file_id in [m.group(3), *self.files_in(m.group(3))]:
+                del self.files[file_id]
             return httpx.Response(204)
         if method == "GET" and m.group(2) == "v2":
             return httpx.Response(200, json={"etag": f["etag"]})

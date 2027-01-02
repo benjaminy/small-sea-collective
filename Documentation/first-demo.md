@@ -14,7 +14,9 @@ Decide now who is who.
 ## What you each need
 
 - A Mac or a Linux computer with [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [Git](https://git-scm.com/downloads)
-- A Dropbox account. A free one is enough, and you each need your own.
+- A Dropbox account or a Google Drive account. You each need your own, and a free one is enough.
+  One of you can use Dropbox and the other Google Drive.
+  For now, Google Drive also needs [two values from us](#to-use-google-drive).
 - A private way to send each other long pieces of text, such as an encrypted chat or email
 
 ## 1. Start Small Sea (both)
@@ -46,14 +48,26 @@ It lasts five minutes. If it expires, click **Resend PIN**.
 In the Manager:
 
 1. At the top left, click **Connect** and type the PIN.
-2. Under "Cloud storage", click **Connect Dropbox**.
-   Sign in on Dropbox's page, and allow Small Sea to use its own folder there.
+2. Under "Cloud storage", click **Connect Dropbox** or **Connect Google Drive**.
+   Sign in on that company's page, and allow what it asks.
+   Small Sea can use only its own folder on Dropbox, or only the files it makes on Google Drive.
    It can't see your other files.
 3. You come back to the Manager. Wait until it says "Connected. Writing, reading and a teammate's reading all worked."
 
-**Dropbox is slow for this.**
+**Both are slow for this.**
 Many of the steps below take half a minute, and some take a minute.
 While the page says "Working…", it is working.
+
+### To use Google Drive
+
+Small Sea's sign-in for Google isn't in this repository yet.
+Ask us for its two values, and put them in a file named `providers.toml`, in the folder `.config/small-sea` in your home folder:
+
+    [gdrive]
+    client_id = "..."
+    client_secret = "..."
+
+Then reload the Manager. Without the file, it doesn't show **Connect Google Drive**.
 
 ## 3. Make a team and invite your friend
 
@@ -150,6 +164,8 @@ Your friend keeps their own copies, whatever you delete.
    Look inside first, in case you put something there that you want to keep.
 4. In Dropbox, delete Small Sea's folder, which is inside `Apps`.
    In Dropbox's settings, under connected apps, disconnect Small Sea.
+   In Google Drive, delete the folders whose names start with `small-sea-`.
+   In your Google account's settings, under connections to other apps, remove Small Sea.
 
 ## Tell us
 
