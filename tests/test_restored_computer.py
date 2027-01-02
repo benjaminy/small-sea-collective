@@ -2,7 +2,8 @@
 
 Alice backs up her laptop, removes Bob, publishes more, and then gets some or
 all of the backup back. Her storage is current and reachable. Then she shares
-a new folder, and Bob looks for it the way Files does.
+a new folder. Bob looks for it the way Files does, and also asks for it by its
+ID, in case the folder got out and only the list of folders didn't.
 
 See Documentation/crypto/returning-computers.md.
 """
@@ -13,10 +14,13 @@ import shutil
 
 import anyio
 import pytest
-from cod_sync.protocol import PublicationFailedError
+from cod_sync.protocol import NoPublishedHeadError, PublicationFailedError
+from cod_sync.store import PublicationPendingError
+from fastapi.testclient import TestClient
 from small_sea_client.client import SmallSeaConflict
 from small_sea_manager import provisioning
 from small_sea_manager.manager import TeamManager
+from small_sea_manager.web import create_app
 from small_sea_note_to_self.db import device_local_db_path
 from ssc_files import files, sync
 from test_files_two_device_capstone import FILES_APP, TEAM, _Device
@@ -74,6 +78,25 @@ class _Person:
         """Open a shared folder as the button in Files does, and return what it says."""
         self.files(sync.open_shared_folder, self.hex, TEAM, name, teammate, str(self.device.root / name))
         return (self.device.root / name / "beds.txt").read_text()
+
+    def folder_id(self, name):
+        return files.resolve_niche(self.device.files_root, self.context, name)
+
+    def fetch_by_id(self, folder_id, teammate):
+        """Fetch a teammate's folder without looking for it in their list."""
+        async def fetch(files_root, participant_hex, *, _http_client):
+            signer = await sync.commit_signer(TEAM, 0, _http_client=_http_client)
+            async with sync.hub_http(0, _http_client) as http:
+                remote = sync.make_peer_niche_remote(
+                    folder_id, teammate, sync.SmallSeaSession(http, signer.session_token))
+                return await files.fetch_niche(
+                    files_root, participant_hex, self.context, folder_id, teammate, remote, signer=signer)
+        return self.files(fetch, self.hex)
+
+    def what_the_manager_says_to_push(self):
+        web = create_app(self.device.root, self.hex)
+        web.state.manager = self.manager
+        return TestClient(web).post(f"/teams/{TEAM}/push").text
 
 
 def _restore(alice, backup, what):
@@ -149,7 +172,16 @@ def test_bob_cannot_open_what_alice_shares_after_a_restore(tmp_path, monkeypatch
             run(alice.manager.push_team, TEAM)
         # If only the records came back, she can still open what's stored, and the two don't fit together.
         assert refused.value.store_reason == (None if what == "team records" else "history_forgotten")
+        assert "It may have forgotten that someone was removed" in alice.what_the_manager_says_to_push()
     hubs_look()
 
     found, _problems = bob.folders_waiting()
     assert "after" not in found
+    bob.fetch_by_id(alice.folder_id("before"), alice_id)  # he can still reach her storage
+    after = alice.folder_id("after")
+    if what == "nothing":
+        with pytest.raises(PublicationPendingError, match="Missing upload key"):
+            bob.fetch_by_id(after, alice_id)
+    else:
+        with pytest.raises(NoPublishedHeadError):
+            bob.fetch_by_id(after, alice_id)

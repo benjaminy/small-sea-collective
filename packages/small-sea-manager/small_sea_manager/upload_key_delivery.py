@@ -144,11 +144,26 @@ def _current_key(root_dir, participant_hex, team_id, removals, heard) -> OwnKey:
         # Take the write lock first, so two callers can't both make a key.
         conn.execute("BEGIN IMMEDIATE")
         in_use = upload_keys.key_in_use(conn, team_id)
-        if in_use is not None and not in_use.removals_known <= heard.keys():
+        if _lists_unheard_removal(in_use, heard):
             raise HistoryForgotten("its key lists a removal that its records don't mention")
         if upload_keys.needs_new_key(conn, team_id, removals):
             return upload_keys.start_new_key(conn, team_id, removals)
         return upload_keys.key_in_use(conn, team_id)
+
+
+def _lists_unheard_removal(in_use, heard) -> bool:
+    return in_use is not None and not in_use.removals_known <= heard.keys()
+
+
+def has_forgotten_a_removal(root_dir, participant_hex, team_name) -> bool:
+    """Whether this computer's key was made because of a removal that its records don't mention.
+
+    False doesn't mean that it remembers everything: only its storage can show the other sign.
+    """
+    team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    _computers, _removals, heard = _view(root_dir, participant_hex, team_name, team_id)
+    with closing(_local_db(root_dir, participant_hex)) as conn:
+        return _lists_unheard_removal(upload_keys.key_in_use(conn, team_id), heard)
 
 
 def _local_db(root_dir, participant_hex) -> sqlite3.Connection:

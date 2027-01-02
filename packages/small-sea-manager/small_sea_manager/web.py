@@ -26,10 +26,11 @@ from small_sea_manager.manager import (
     ROUTE_REASON_BY_CLOUD_REASON,
     TeamManager,
 )
-from small_sea_manager.upload_key_delivery import HistoryForgotten
+from small_sea_manager.upload_key_delivery import HistoryForgotten, has_forgotten_a_removal
 from small_sea_manager.provisioning import (
     AdmissionPackageRejectedError,
     AdmissionPackageTokenError,
+    self_teammate_with_other_devices,
 )
 
 _template_dir = pathlib.Path(__file__).parent / "templates"
@@ -896,15 +897,28 @@ def create_app(
                 f"({storage_reason}). {_ROUTE_HELP[storage_reason]}"
             )
         except PublicationIntegrationRequiredError:
-            # The background exchange combines what it can (#185, #48). The
-            # competing head is parked, so nothing is lost by waiting.
+            # The competing head is parked, so nothing is lost by waiting.
             notice = None
+            team = mgr.root_dir, mgr.participant_hex, team_name
             error = (
                 "Push refused: your cloud Core chain holds changes this installation "
                 "does not have. Both histories are kept locally, and the local commit "
-                "remains unpublished. While this team is connected, the Manager tries "
-                "to combine them every minute; push again after that."
+                "remains unpublished. "
             )
+            if has_forgotten_a_removal(*team):
+                error = f"Nothing was pushed. {HistoryForgotten.MEANING}"
+            elif self_teammate_with_other_devices(*team) is None:
+                error += (
+                    "This computer knows of no other computer of yours that could have "
+                    "made them, so it may have been restored from a backup, or a copy of "
+                    "it may be running. The Manager can't combine the two yet."
+                )
+            else:
+                # The background exchange combines what it can (#185, #48).
+                error += (
+                    "While this team is connected, the Manager tries "
+                    "to combine them every minute; push again after that."
+                )
         except PublicationOutcomeUnresolvedError:
             notice = None
             error = (

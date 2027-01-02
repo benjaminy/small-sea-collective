@@ -20,7 +20,8 @@ Nobody warned her.
 
 **Now her Hub notices, and shares nothing with that team until this is settled.**
 [Micro tests](../../tests/test_restored_computer.py) run this with real Hubs and local storage.
-Alice then shares a folder, and Bob looks for it in Files:
+Alice then shares a folder, and Bob looks for it in Files.
+He also asks for it by its ID, in case the folder got out and the list of folders didn't:
 
 | What came back from the backup | Could Bob open the new folder before? | Now |
 | --- | --- | --- |
@@ -129,6 +130,7 @@ Before the check existed, we saw that the restored laptop was stuck:
 
 So the check leaves her safer and still stuck.
 Without a removal, it doesn't stop her and she is as stuck as before.
+The Manager says so when she pushes, and says that a restore may be the reason.
 
 ## Getting Alice going again
 
@@ -159,12 +161,19 @@ Stopping early makes it less likely.
 
 | Source | For | Against |
 | --- | --- | --- |
-| **Alice's own storage.** The Hub leaves each new key there, locked with the key that protects her private notes, which the backup has. | Needs nobody else, and no new kind of encryption. | Anyone with an old backup of hers could open her later keys too. The key for private notes never changes today. |
+| **Alice's own storage.** The Hub leaves each new key there, locked with the key that protects her private notes, which the backup has. | Needs nobody else, and no new kind of encryption. | Anyone with an old backup of hers could open her later keys too, and so her later work. The key for private notes never changes today. |
 | **Carol.** Her computer holds Alice's key, since it opens Alice's uploads. | Works if Alice's storage has lost things too. | Carol must be reachable, must be sure that it's Alice asking, and needs a safe way to send it. |
 
-**We suggest Alice's own storage first, and Carol later if we need her.**
-Before building it, read how others keep encrypted copies of keys with a service, starting with Matrix's key backup.
-Once a person can drop one stolen computer, the key that locks these copies has to change too.
+**We haven't chosen.**
+Keeping keys in Alice's storage looks simplest to build, but it changes what a stolen backup can open.
+
+An old backup is already dangerous.
+It holds her laptop's signing keys and the sign-in for her storage, so a thief could probably pose as her laptop and have teammates send it their new keys. (Argued, from the code.)
+Stored keys would add a quieter way in: reading Alice's own later work without posing as anyone.
+
+**The bigger gap is that a team can't yet stop trusting one stolen computer.**
+Design that first, or together with this, because the key that locks the stored copies would have to change at the same time.
+Before choosing, read how others keep encrypted copies of keys with a service, starting with Matrix's key backup.
 
 None of this helps if her computer is gone and she has no backup.
 

@@ -471,10 +471,10 @@ def test_push_route_reports_already_published_on_second_push(env):
 
 
 def test_push_route_offers_no_integration_action_manager_does_not_have(env, monkeypatch):
-    """Divergence is reported without pointing at an operation that does not exist.
+    """Someone with one computer isn't told to wait for the Manager to combine anything.
 
-    Manager gains an integration operation in #185 and #48. Until then the
-    route says what happened and what is preserved, and names no action.
+    It only combines what a person's other computers stored. The route says
+    what happened and what is preserved, and names no action.
     """
     env.announce_storage()
     anyio.run(env.manager.push_team, _TEAM)
@@ -500,6 +500,8 @@ def test_push_route_offers_no_integration_action_manager_does_not_have(env, monk
     assert resp.status_code == 200, resp.text
     assert "holds changes this installation does not have" in resp.text
     assert "Both histories are kept locally" in resp.text
+    assert "knows of no other computer of yours" in resp.text
+    assert "every minute" not in resp.text
     for absent in ("merge", "Merge", "pull", "Pull", "attempted_head"):
         assert absent not in resp.text
     assert env.marker.read_bytes() == marker_before

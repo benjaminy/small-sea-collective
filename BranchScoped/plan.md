@@ -116,7 +116,11 @@ Decide while building:
 
 See `tests/test_restored_computer.py` and `packages/small-sea-hub/tests/test_forgotten_history.py`.
 
-- Restored, with and without a removal: it stops before anything reaches Bob.
+- Restored, and it forgot a removal: it stops before anything reaches Bob, when her storage or her own records show the sign.
+- Restored, and it forgot something else, such as an invitation: there may be no sign, and nothing new reaches Bob.
+  The question is whether Alice can recover and publish again. Today she can't, and the Manager now says so.
+- Restored, with no sign of it anywhere: we can't detect it, and we write that down.
+  We won't add a full record of uploads to catch more.
 - Offline for a long time while Alice's other computer worked: it doesn't stop.
 - Partly restored, such as a Hub that remembers every upload beside a Manager that has forgotten the removal, and the reverse.
   Look at this before choosing the check: what it compares may live in different files from the decision about Bob.
@@ -128,19 +132,14 @@ See `tests/test_restored_computer.py` and `packages/small-sea-hub/tests/test_for
 - A crash before, during and after an upload, and a reply that never arrives: no false alarm.
 - Storage that shows an old copy: the check finds nothing, as we said it would.
 
-### 6. Give Alice her way back
+### 6. Write up Alice's way back (not built on this branch)
 
-If only the team's records came back, the Manager now says that it combines the stored version with hers every minute, which isn't true here.
-It should say what the Hub says. Fix that as part of this step.
+Step 3 found a way that works once Alice has her lost key.
+Where that key should come from is a security decision of its own: keeping copies in her storage changes what someone with an old backup can open.
+It also depends on letting a team drop one stolen computer, which we can't do yet.
 
-The sketch makes this small enough to try here, after the check works:
-
-- The Hub leaves each of her new keys in her own storage, locked with the key for her private notes.
-  Read Matrix's key backup first, and say what someone with an old backup could open.
-- When the check stops her, the Manager fetches the lost key, takes in her lost records as if another of her computers had made them, and then publishes a new key for messages.
-- It tells her what came back, such as "You removed Bob on March 3", before she shares again.
-
-Recovering with Carol's help, and settling two different invitations (#319), wait.
+So an issue records what we tried, the choice, and what it depends on.
+Until then, a restored Alice is safe and stuck.
 
 ## Not on this branch
 
@@ -154,4 +153,4 @@ Recovering with Carol's help, and settling two different invitations (#319), wai
 - A restored laptop with honest, reachable storage that shows its later uploads doesn't share with someone Alice removed.
 - An ordinary laptop that was offline isn't stopped.
 - The written promise matches the tests, and says what we can't detect.
-- Alice has a way to carry on, or an issue says exactly what is missing.
+- An issue says exactly what Alice still needs to carry on.
