@@ -23,7 +23,7 @@ _CLIENT = "SmallSeaCollectiveFilesTest"
 
 def _backend(playground_dir, *, now_fn=None, sighting_stale_window=None):
     return SmallSea.SmallSeaBackend(
-        root_dir=playground_dir,
+        sandbox_mode=True, root_dir=playground_dir,
         now_fn=now_fn,
         sighting_stale_window=sighting_stale_window,
     )

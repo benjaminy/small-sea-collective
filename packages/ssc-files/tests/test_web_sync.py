@@ -231,7 +231,7 @@ def test_web_session_request_pin_flow(playground_dir, monkeypatch):
     config_file = root / "files.toml"
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(config_file))
 
-    backend = SmallSea.SmallSeaBackend(root_dir=str(root))
+    backend = SmallSea.SmallSeaBackend(root_dir=str(root), sandbox_mode=True)
     app.state.backend = backend
     http = TestClient(app)
 

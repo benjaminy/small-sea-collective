@@ -40,7 +40,7 @@ def _cloudflare(requests, domain="pub-abc.r2.dev"):
 
 @pytest.fixture()
 def r2_env(playground_dir, monkeypatch):
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     participant_hex = Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     client = TestClient(app)

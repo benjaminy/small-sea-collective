@@ -93,7 +93,7 @@ def team(tmp_path):
     p.complete_invitation_acceptance(tmp_path, alice, "ProjectX", acceptance)
     hand_over_upload_key(tmp_path, alice, tmp_path, bob, "ProjectX")
 
-    backend = SmallSeaBackend(root_dir=tmp_path)
+    backend = SmallSeaBackend(root_dir=tmp_path, sandbox_mode=True)
     team_id = bytes.fromhex(created["team_id_hex"])
     alice_db = alice_sync / "core.db"
     bob_device = p.key_id_from_public(p.get_current_team_device_key(tmp_path, bob, "ProjectX")[1])

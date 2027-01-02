@@ -225,7 +225,8 @@ async def test_app_bootstrap_required_allows_no_team():
 
 
 @pytest.mark.parametrize("status, error, said", [
-    (400, "wrong_pin", "isn't the right PIN"), (404, "pin_expired", "Ask for a new one")])
+    (400, "wrong_pin", "isn't the right PIN"), (404, "pin_expired", "Ask for a new one"),
+    (404, "pin_used_up", "last try"), (429, "too_many_wrong_pins", "Wait ten minutes")])
 async def test_a_refused_pin_says_what_to_do(status, error, said):
     http, _ = hub(lambda r: httpx.Response(status, json={"error": error, "detail": "no"}))
     with pytest.raises(SmallSeaPinRefused, match=said):

@@ -162,7 +162,7 @@ def _insert_teammate_linked_device_event(root: Path, observer_hex: str, teammate
 
 def test_watcher_reconciliation_uploads_runtime_artifact_once(playground_dir, monkeypatch):
     root = Path(playground_dir)
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = provisioning.create_new_participant(playground_dir, "alice")
     provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
@@ -193,7 +193,7 @@ def test_watcher_reconciliation_uploads_runtime_artifact_once(playground_dir, mo
 
 def test_watcher_retries_a_failed_runtime_artifact_upload(playground_dir, monkeypatch):
     root = Path(playground_dir)
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = provisioning.create_new_participant(playground_dir, "alice")
     provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
@@ -226,7 +226,7 @@ def test_watcher_retries_a_failed_runtime_artifact_upload(playground_dir, monkey
 
 def test_a_device_linked_during_an_upload_gets_a_later_reconciliation(playground_dir, monkeypatch):
     root = Path(playground_dir)
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = provisioning.create_new_participant(playground_dir, "alice")
     provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
@@ -262,7 +262,7 @@ def test_the_hub_notices_a_removal_and_sends_a_new_key_to_those_who_remain(playg
     root = Path(playground_dir)
     alice_hex, bob_hex = _create_shared_team_with_bob(root)
     linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     app.state.watched_sessions = {}
     app.state.watched_peers = {}
@@ -303,7 +303,7 @@ def test_a_key_from_our_other_device_is_passed_on(playground_dir, monkeypatch):
     root = Path(playground_dir)
     alice_hex, _bob_hex = _create_shared_team_with_bob(root)
     linked_device_key_id = _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     app.state.watched_sessions = {}
     app.state.watched_peers = {}
@@ -334,7 +334,7 @@ def test_a_key_from_our_other_device_is_passed_on(playground_dir, monkeypatch):
 
 def test_watcher_retries_linked_device_notification_after_missing_adapter(playground_dir, monkeypatch):
     root = Path(playground_dir)
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex, bob_hex = _create_shared_team_with_bob(root)
     alice_self_teammate_id = provisioning.get_self_in_team(root, alice_hex, "ProjectX")
 
@@ -394,7 +394,7 @@ def test_watcher_retries_linked_device_notification_after_missing_adapter(playgr
 
 def test_watcher_does_not_notify_for_self_linked_device_events(playground_dir, monkeypatch):
     root = Path(playground_dir)
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = provisioning.create_new_participant(playground_dir, "alice")
     provisioning.create_team(playground_dir, alice_hex, "ProjectX")
 
@@ -428,7 +428,7 @@ def test_watcher_does_not_notify_for_self_linked_device_events(playground_dir, m
 
 
 def test_a_held_peer_signal_read_does_not_stall_other_requests(playground_dir, monkeypatch):
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     app.state.watched_sessions = {}
     app.state.watched_peers = {("session", "teammate"): {"etag": None, "signals": {}, "berth_id_hex": "berth"}}
@@ -471,7 +471,7 @@ def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_di
     root = Path(playground_dir)
     cloud = root / "cloud"
     cloud.mkdir()
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = provisioning.create_new_participant(playground_dir, "alice")
     provisioning.add_cloud_storage(root, alice_hex, protocol="localfolder", url=str(cloud))
     provisioning.create_team(playground_dir, alice_hex, "ProjectX")
@@ -543,7 +543,7 @@ def _bob_watches_only(app_name, playground_dir, monkeypatch, inbox_results, noti
         provisioning.activate_app_for_team(root, bob_hex, "ProjectX", "OtherApp")
     alice_teammate_hex = provisioning._team_row(root, alice_hex, "ProjectX")[1].hex()
 
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     app.state.watched_sessions = {}
     app.state.watched_peers = {}
@@ -665,7 +665,7 @@ def test_an_inbox_scan_with_a_failed_read_reports_that_it_did_not_finish(playgro
     provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     _add_same_teammate_linked_device_bundle(root, alice_hex, "ProjectX")
     alice_teammate_hex = provisioning._team_row(root, alice_hex, "ProjectX")[1].hex()
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     app.state.logger = backend.logger
     pending, pin = backend.request_session("alice", "SmallSeaCollectiveCore", "ProjectX", "Smoke Tests")
@@ -705,7 +705,7 @@ def test_an_app_only_watcher_checks_the_inbox_when_a_sibling_device_delivers_to_
     provisioning.activate_app_for_team(root, alice_hex, "ProjectX", "OtherApp")
     alice_teammate_hex = provisioning._team_row(root, alice_hex, "ProjectX")[1].hex()
 
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     app.state.watched_sessions = {}
     app.state.watched_peers = {}

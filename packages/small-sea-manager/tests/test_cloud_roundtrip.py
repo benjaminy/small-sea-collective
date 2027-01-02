@@ -60,7 +60,7 @@ def test_local_provision_then_hub_roundtrip(playground_dir, minio_server_gen):
     assert core_db.exists()
 
     # ---- 2. Start the hub (in-process via TestClient) ----
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     app.state.backend = backend
     client = TestClient(app)
 

@@ -39,7 +39,7 @@ def minio(minio_server_gen):
 @pytest.fixture()
 def test_env(playground_dir, minio):
     """Set up backend, participant, and test client."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
 
     app.state.backend = backend
@@ -93,7 +93,7 @@ def _register_cloud(backend, session_hex, minio):
 
 def _derive_bucket_name(playground_dir, session_hex):
     """Derive the bucket name using the same logic as the backend."""
-    ss = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    ss = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     ss_session = ss._lookup_session(session_hex)
     allocation = Provisioning.get_berth_cloud_allocation_for_berth(
         playground_dir,

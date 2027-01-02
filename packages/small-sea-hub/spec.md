@@ -25,6 +25,11 @@ If apps have a need for low-latency communication among teammates, they should o
 Sessions are how apps gain access to Hub services.
 A session is scoped to exactly one berth (one team + one app).
 
+**The PIN protects the use of a person's Small Sea resources outside this computer:** their cloud storage, their notifications, and their connections to teammates.
+No app uses those through the Hub until the person has agreed to that app, for that team.
+Protecting what is stored on this computer, such as files, keys and storage credentials, is a separate question, and the PIN doesn't answer it.
+The two meet in one place: a program that can read the stored credentials could use the storage without the Hub.
+
 Opening a session is a two-step flow that requires user approval:
 
 **Step 1 — Request.**
@@ -42,6 +47,15 @@ The app posts `POST /sessions/confirm` with the `pending_id` and `pin`.
 If the PIN matches and has not expired, the Hub creates a permanent session and returns
 a 32-byte Bearer token (hex-encoded). All subsequent API calls use this token in the
 `Authorization: Bearer <token>` header.
+
+**The Hub limits guessing,** since there are only 1,000 PINs.
+Five wrong tries use up a PIN, and the app has to ask for a new one, which the person sees.
+After 15 wrong tries in ten minutes for one berth, however many requests they were spread over, the Hub takes no more requests or PINs for that berth until fewer than 15 are that recent.
+Sessions that already exist keep working, and so do requests for other berths.
+So a misbehaving program can keep the person from connecting an app, one berth at a time, and they see its requests.
+The counts are in memory, and start again when the Hub does.
+
+The app says its own name, and the Hub can't check it, so the notification shows only what the app claims to be.
 
 Sessions do not expire. There is no revocation endpoint yet — killing the Hub process
 and clearing its local DB is the current escape hatch.
@@ -127,8 +141,9 @@ This means that after a Hub restart, an app that reconnects with its existing se
 and calls `POST /notifications/watch` will receive updated counts within the watcher's first
 polling pass (~seconds), not after the full 60-second interval.
 
-For automated tests, a client named `"Smoke Tests"` causes the Hub to echo the PIN
-back in the `/sessions/request` response rather than sending an OS notification.
+For automated tests, a Hub started with `SMALL_SEA_SANDBOX_MODE=1` returns the PIN to a client named `"Smoke Tests"`
+in the `/sessions/request` response rather than sending an OS notification.
+Any other Hub treats that name like any other. `small-sea` never turns sandbox mode on.
 
 ## Relationship with Small Sea Manager
 
@@ -799,7 +814,9 @@ Response:
 ```json
 { "pending_id": "<hex>" }
 ```
-(For `client = "Smoke Tests"`, also includes `"pin": "<4-digit string>"` for test automation.)
+(In sandbox mode, for `client = "Smoke Tests"`, also includes `"pin": "<3-digit string>"` for test automation.)
+
+After too many wrong PINs for this team and app, the Hub returns `429` `too_many_wrong_pins`.
 
 If the participant or team is unknown, the Hub returns `404`.
 
@@ -834,12 +851,12 @@ identity; ambiguity is preserved for Manager repair.
 **`POST /sessions/confirm`**
 
 ```json
-{ "pending_id": "<hex>", "pin": "<4-digit string>" }
+{ "pending_id": "<hex>", "pin": "<3-digit string>" }
 ```
 
 Response: `"<session_token_hex>"` (bare string).
 
-Errors: `400` `wrong_pin`, after which the request still waits for the right one; `404` `pin_expired` if the request expired, was already confirmed, or never existed, so the app needs a new one.
+Errors: `400` `wrong_pin`, after which the request still waits for the right one; `404` `pin_used_up` if that was the fifth wrong try, so the app needs a new one; `429` `too_many_wrong_pins` if this berth has had too many lately; `404` `pin_expired` if the request expired, was already confirmed, or never existed, so the app needs a new one.
 
 ---
 
@@ -1191,7 +1208,7 @@ Manager), not the Hub's local DB. See §Notifications above.
 | `id` | BLOB | UUID7, primary key |
 | `participant_hex` | TEXT | |
 | `team_name`, `app_name`, `client_name` | TEXT | |
-| `pin` | TEXT | 4-digit zero-padded string |
+| `pin` | TEXT | 3-digit zero-padded string |
 | `created_at`, `expires_at` | TEXT | ISO 8601; TTL is 5 minutes |
 
 **`unknown_app_sighting` table** — Hub-local app-bootstrap observations:

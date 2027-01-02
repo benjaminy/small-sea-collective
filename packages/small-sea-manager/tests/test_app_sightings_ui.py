@@ -56,7 +56,7 @@ def _assert_fragment_response(response):
 
 
 def _fresh_env(root):
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     participant_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.create_team(root, participant_hex, _TEAM)
     hub_app.state.backend = backend

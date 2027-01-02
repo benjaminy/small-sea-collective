@@ -33,7 +33,9 @@ from small_sea_hub.backend import (
     SmallSeaAppBootstrapRequiredExn,
     SmallSeaBackend,
     PinExpiredExn,
+    PinUsedUpExn,
     SmallSeaNotFoundExn,
+    TooManyWrongPinsExn,
     WrongPinExn,
     SmallSeaSessionNotFoundExn,
     SigningPurposeNotAllowedError,
@@ -846,6 +848,11 @@ async def not_found_handler(request: Request, exc: SmallSeaNotFoundExn):
     return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
+@app.exception_handler(TooManyWrongPinsExn)
+async def too_many_wrong_pins_handler(request: Request, exc: TooManyWrongPinsExn):
+    return JSONResponse(status_code=429, content={"error": "too_many_wrong_pins", "detail": str(exc)})
+
+
 @app.exception_handler(SmallSeaSessionNotFoundExn)
 async def session_not_found_handler(request: Request, exc: SmallSeaSessionNotFoundExn):
     return JSONResponse(status_code=401, content={"detail": str(exc)})
@@ -1021,7 +1028,7 @@ async def request_session(req: SessionRequestReq):
         await without_blocking(_register_session_peers, token_hex)
         return {"token": token_hex}
     result = {"pending_id": pending_id_hex}
-    if req.client == "Smoke Tests":
+    if small_sea.returns_pin_to(req.client):
         result["pin"] = pin
     return result
 
@@ -1038,6 +1045,8 @@ async def confirm_session(req: SessionConfirmReq):
         token = small_sea.confirm_session(req.pending_id, req.pin)
     except WrongPinExn as exn:
         return JSONResponse(status_code=400, content={"error": "wrong_pin", "detail": str(exn)})
+    except PinUsedUpExn as exn:
+        return JSONResponse(status_code=404, content={"error": "pin_used_up", "detail": str(exn)})
     except PinExpiredExn as exn:
         return JSONResponse(status_code=404, content={"error": "pin_expired", "detail": str(exn)})
     token_hex = token.hex()

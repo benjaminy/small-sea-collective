@@ -120,7 +120,7 @@ def test_pin_confirmed_core_session_sets_up_the_files_berth(
     playground_dir, minio_server_gen
 ):
     root = pathlib.Path(playground_dir)
-    hub = SmallSea.SmallSeaBackend(root_dir=str(root), auto_approve_sessions=False)
+    hub = SmallSea.SmallSeaBackend(root_dir=str(root), sandbox_mode=True)
     hub_app.state.backend = hub
     http = TestClient(hub_app)
     _alice_hex, manager = _alice_with_files(root, http, minio_server_gen())

@@ -162,6 +162,14 @@ class WrongPinExn(SmallSeaBackendExn):
     """The PIN isn't the one shown for this request, which is still waiting."""
 
 
+class PinUsedUpExn(SmallSeaNotFoundExn):
+    """This was the last wrong try that the request allows, so its PIN is no use."""
+
+
+class TooManyWrongPinsExn(SmallSeaBackendExn):
+    """Requests for this team and app have had so many wrong PINs that the Hub takes no more for a while."""
+
+
 class PinExpiredExn(SmallSeaNotFoundExn):
     """The request for a session has expired, or was already confirmed, so its PIN is no use."""
 
@@ -325,6 +333,13 @@ class NotificationServiceRecord:
     access_token: str | None
 
 
+#: A person who mistypes gets a few tries. A program that guesses gets few
+#: enough, out of 1,000 PINs, that the person sees many requests first.
+WRONG_TRIES_PER_PIN = 5
+WRONG_TRIES_PER_BERTH = 15
+WRONG_TRIES_WINDOW = timedelta(minutes=10)
+
+
 class SmallSeaBackend:
     """
     Hub backend — session management, cloud storage, sync.
@@ -358,6 +373,10 @@ class SmallSeaBackend:
         console_level = getattr(logging, log_level.upper(), logging.INFO)
         self.logger = setup_logging(log_file=log_path, console_level=console_level)
         self._initialize_small_sea_db()
+        #: Wrong PINs, in memory because only the person restarts the Hub:
+        #: how many for each waiting request, and when for each berth.
+        self._wrong_tries: dict[bytes, int] = {}
+        self._wrong_pins: dict[bytes, list[datetime]] = {}
         # After a restart the app must verify again before asking for acceptance.
         self.pending_commits: dict[bytes, set[str]] = {}
         #: Commits whose signature checked out: commit ID → (key fingerprint,
@@ -870,12 +889,12 @@ class SmallSeaBackend:
     def _mode_warning_marker(mode: str) -> str:
         return "[unsafe] " if mode == "passthrough" else ""
 
-    def request_session(self, nickname, app, team, client, mode: Optional[str] = None):
+    def request_session(self, nickname, app, team, client, mode: Optional[str] = None, *, notify: bool = True):
         """Step 1 of session approval: generate PIN, write pending row, send OS notification.
 
-        Returns (pending_id_hex, pin). For normal clients, pin should not be shown to
-        the requester — it arrives via OS notification. For 'Smoke Tests', the caller
-        may use the returned pin directly to call confirm_session.
+        Returns (pending_id_hex, pin). The PIN must not reach the requester,
+        except from a Hub started for tests: it arrives via OS notification.
+        Raises TooManyWrongPinsExn after too many wrong PINs for this berth.
         """
         matching = self._find_participant(nickname)
         if not matching:
@@ -885,16 +904,17 @@ class SmallSeaBackend:
         participant_dir = matching[0]
         participant_hex = participant_dir.absolute().name
         try:
-            self._resolve_berth(participant_dir, team, app)  # validate existence
+            _, _, berth_id = self._resolve_berth(participant_dir, team, app)
         except SmallSeaAppBootstrapRequiredExn as exc:
             self.record_unknown_app_sighting(
                 participant_hex, app, team, client, exc.reason
             )
             raise
+        self._refuse_after_too_many_wrong_pins(berth_id)
 
         pin = str(secrets.randbelow(1000)).zfill(3)
 
-        if client != "Smoke Tests":
+        if notify and not (self.auto_approve_sessions or self.returns_pin_to(client)):
             self._send_os_notification(client, pin, team, app, mode)
 
         now = datetime.now(timezone.utc)
@@ -919,11 +939,26 @@ class SmallSeaBackend:
 
         return pending_id.hex(), pin
 
+    def returns_pin_to(self, client: str) -> bool:
+        """Whether a client gets its PIN in the reply, with no notification.
+
+        Any program can call itself "Smoke Tests", so the name counts only
+        where whoever started the Hub chose sandbox mode.
+        """
+        return self.sandbox_mode and client == "Smoke Tests"
+
+    def _refuse_after_too_many_wrong_pins(self, berth_id: bytes) -> None:
+        recent = [at for at in self._wrong_pins.get(berth_id, ()) if self._now() - at < WRONG_TRIES_WINDOW]
+        self._wrong_pins[berth_id] = recent
+        if len(recent) >= WRONG_TRIES_PER_BERTH:
+            raise TooManyWrongPinsExn("Too many wrong PINs for this team and app")
+
     def confirm_session(self, pending_id_hex, pin) -> bytes:
         """Step 2 of session approval: validate PIN and TTL, create real session.
 
         Returns the session token (bytes) on success.
-        Raises WrongPinExn or PinExpiredExn if the PIN is refused.
+        Raises WrongPinExn, PinUsedUpExn, PinExpiredExn or TooManyWrongPinsExn
+        if the PIN is refused.
         """
         pending_id = bytes.fromhex(pending_id_hex)
         engine_local = create_engine(f"sqlite:///{self.path_local_db}")
@@ -942,10 +977,8 @@ class SmallSeaBackend:
             if now > expires_at:
                 sess.delete(pending)
                 sess.commit()
+                self._wrong_tries.pop(pending_id, None)
                 raise PinExpiredExn("PIN expired")
-
-            if pending.pin != pin:
-                raise WrongPinExn("Invalid PIN")
 
             participant_dir = (
                 self.root_dir / "Participants" / pending.participant_hex
@@ -953,6 +986,20 @@ class SmallSeaBackend:
             team_id, app_id, berth_id = self._resolve_berth(
                 participant_dir, pending.team_name, pending.app_name
             )
+
+            # Counted for the berth too, and checked before the PIN, so that
+            # many requests at once don't get a program more guesses.
+            self._refuse_after_too_many_wrong_pins(berth_id)
+            if pending.pin != pin:
+                self._wrong_pins[berth_id].append(self._now())
+                tries = self._wrong_tries[pending_id] = self._wrong_tries.get(pending_id, 0) + 1
+                if tries < WRONG_TRIES_PER_PIN:
+                    raise WrongPinExn("Invalid PIN")
+                sess.delete(pending)
+                sess.commit()
+                del self._wrong_tries[pending_id]
+                raise PinUsedUpExn("Too many wrong tries for this PIN")
+            self._wrong_tries.pop(pending_id, None)
 
             token = secrets.token_bytes(32)
             ss_session = SmallSeaSession(
@@ -1202,11 +1249,11 @@ class SmallSeaBackend:
     ) -> bytes:
         """Smoke-test shortcut: request + auto-confirm in one call.
 
-        Only for use with client='Smoke Tests'. Real clients use the
-        request_session / confirm_session two-step flow via the HTTP API.
+        Only for use with client='Smoke Tests', and never over HTTP. Real
+        clients use the request_session / confirm_session two-step flow.
         """
         assert client == "Smoke Tests", "open_session is only for smoke tests"
-        pending_id_hex, pin = self.request_session(nickname, app, team, client, mode=mode)
+        pending_id_hex, pin = self.request_session(nickname, app, team, client, mode=mode, notify=False)
         return self.confirm_session(pending_id_hex, pin)
 
     def _lookup_session(self, session_hex):

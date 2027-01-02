@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session as SASession
 
 @pytest.fixture()
 def test_env(playground_dir):
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     client = TestClient(app)
@@ -109,6 +109,82 @@ def test_the_api_tells_a_wrong_pin_from_one_that_is_no_use(test_env):
     assert confirm(pin) == (404, "pin_expired")
 
 
+PASSES_FOR = {"participant": "alice", "app": "SmallSeaCollectiveCore", "team": "NoteToSelf", "mode": "passthrough"}
+
+
+@pytest.fixture
+def ordinary_hub(playground_dir, monkeypatch):
+    """A Hub that nobody started for tests, and the PINs that it has shown the person."""
+    Provisioning.create_new_participant(playground_dir, "alice")
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    shown = []
+    monkeypatch.setattr(backend, "_send_os_notification", lambda client, pin, *_: shown.append(pin))
+    app.state.backend = backend
+    return backend, TestClient(app), shown
+
+
+def _asks(client, name="SomeApp"):
+    return client.post("/sessions/request", json={**PASSES_FOR, "client": name})
+
+
+def _tries(client, pending_id, pin):
+    reply = client.post("/sessions/confirm", json={"pending_id": pending_id, "pin": pin})
+    return reply.status_code, reply.json()["error"] if reply.is_error else None
+
+
+def _wrong(pin):
+    return f"{(int(pin) + 1) % 1000:03}"
+
+
+@pytest.mark.parametrize("name", ["SomeApp", "Smoke Tests"])
+def test_an_ordinary_hub_shows_the_person_every_pin_and_never_returns_it(ordinary_hub, name):
+    _, client, shown = ordinary_hub
+    reply = _asks(client, name)
+    assert reply.status_code == 200 and list(reply.json()) == ["pending_id"]
+    assert len(shown) == 1
+
+
+def test_a_pin_stops_working_after_five_wrong_tries(ordinary_hub):
+    _, client, shown = ordinary_hub
+    pending_id = _asks(client).json()["pending_id"]
+    for _ in range(4):
+        assert _tries(client, pending_id, _wrong(shown[0])) == (400, "wrong_pin")
+    assert _tries(client, pending_id, _wrong(shown[0])) == (404, "pin_used_up")
+    assert _tries(client, pending_id, shown[0]) == (404, "pin_expired")
+    assert client.post(f"/sessions/{pending_id}/resend-notification").status_code == 404
+
+    again = _asks(client).json()["pending_id"]
+    assert _tries(client, again, shown[1]) == (200, None)
+
+
+def test_asking_again_doesnt_get_a_program_more_guesses(ordinary_hub):
+    backend, client, shown = ordinary_hub
+    Provisioning.create_team(backend.root_dir, _participant(backend), "ProjectX")
+    # Many requests at once, each with too few wrong tries to use up its PIN.
+    waiting = [_asks(client).json()["pending_id"] for _ in range(6)]
+    for n in range(15):
+        assert _tries(client, waiting[n // 3], _wrong(shown[n // 3])) == (400, "wrong_pin")
+
+    # Even the right PIN waits, or else a program could go on guessing.
+    assert _tries(client, waiting[5], shown[5]) == (429, "too_many_wrong_pins")
+    refused = _asks(client)
+    assert refused.status_code == 429 and refused.json()["error"] == "too_many_wrong_pins"
+    assert len(shown) == 6
+
+    # It holds up only this team and app, and not for long.
+    other = client.post("/sessions/request", json={**PASSES_FOR, "team": "ProjectX", "client": "SomeApp"})
+    assert other.status_code == 200
+    now = backend._now()
+    backend._now_fn = lambda: now + timedelta(minutes=11)
+    again = _asks(client).json()["pending_id"]
+    assert _tries(client, again, shown[-1]) == (200, None)
+
+
+def _participant(backend):
+    [folder] = (backend.root_dir / "Participants").iterdir()
+    return folder.name
+
+
 def test_pending_row_deleted_after_confirm(test_env):
     """The pending_session row is cleaned up after successful confirmation."""
     backend = test_env["backend"]
@@ -130,7 +206,7 @@ def test_pending_row_deleted_after_confirm(test_env):
 
 def test_session_for_team_berth(playground_dir):
     """Sessions can be opened for non-NoteToSelf teams."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     app.state.backend = backend
@@ -159,7 +235,7 @@ def test_session_for_team_berth(playground_dir):
 
 def test_unknown_team_rejected(playground_dir):
     """Requesting a session for a team that doesn't exist raises 422 or 404."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     client = TestClient(app)
@@ -196,7 +272,7 @@ def test_invalid_bearer_rejected(test_env):
 
 def test_session_info(playground_dir):
     """GET /session/info returns identity fields without reading the DB directly."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     app.state.backend = backend
@@ -220,7 +296,7 @@ def test_session_info(playground_dir):
 
 
 def test_session_mode_defaults_to_encrypted_without_request_field(playground_dir):
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     app.state.backend = backend
@@ -250,7 +326,7 @@ def test_session_mode_defaults_to_encrypted_without_request_field(playground_dir
 
 
 def test_notetoself_has_no_special_default_mode(playground_dir):
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     client = TestClient(app)
@@ -317,9 +393,9 @@ def test_request_confirm_preserves_passthrough_mode(playground_dir):
     assert info["mode"] == "passthrough"
 
 
-def test_pending_sessions_requires_sandbox_mode(test_env):
+def test_pending_sessions_requires_sandbox_mode(ordinary_hub):
     """/sessions/pending returns 404 when not in sandbox mode."""
-    client = test_env["client"]
+    _, client, _ = ordinary_hub
     resp = client.get("/sessions/pending")
     assert resp.status_code == 404
 
@@ -362,7 +438,7 @@ def test_session_info_via_client(playground_dir):
     from small_sea_client.client import SmallSeaSession
     from test_support import async_hub_client
 
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     http = TestClient(app)
@@ -380,7 +456,7 @@ def test_session_info_via_client(playground_dir):
 
 def test_session_peers(playground_dir):
     """GET /session/peers returns peer metadata for a team session."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     bob_teammate_id = bytes.fromhex("11" * 16)
@@ -428,7 +504,7 @@ def test_session_peers(playground_dir):
 
 def test_list_confirmed_sessions_via_note_to_self(playground_dir):
     """A participant's NoteToSelf session can list their confirmed sessions, without tokens."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     client = TestClient(app)
@@ -452,7 +528,7 @@ def test_list_confirmed_sessions_via_note_to_self(playground_dir):
 
 def test_delete_confirmed_session_makes_token_unknown(playground_dir):
     """Deleting a confirmed session makes its token behave as unknown afterward."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     app.state.backend = backend
@@ -482,7 +558,7 @@ def test_delete_confirmed_session_makes_token_unknown(playground_dir):
 
 def test_confirmed_sessions_require_note_to_self_session(playground_dir):
     """A caller whose own session is not on NoteToSelf gets 403 on list and delete."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, alice_hex, "ProjectX")
     app.state.backend = backend
@@ -520,7 +596,7 @@ def test_delete_unknown_confirmed_session_is_404(test_env):
 
 def test_cannot_delete_another_participants_session(playground_dir):
     """A participant's NoteToSelf session cannot delete another participant's session."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_new_participant(playground_dir, "bob")
     app.state.backend = backend
@@ -548,7 +624,7 @@ def test_list_sessions_via_client(playground_dir):
     from small_sea_client.client import SmallSeaSession
     from test_support import async_hub_client
 
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
     app.state.backend = backend
     http = TestClient(app)

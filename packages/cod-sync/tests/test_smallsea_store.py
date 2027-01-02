@@ -30,7 +30,7 @@ def minio(minio_server_gen):
 @pytest.fixture()
 def hub_env(playground_dir, minio):
     """Backend, participant, TestClient, and session — ready to go."""
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     Provisioning.create_new_participant(playground_dir, "alice")
 
     app.state.backend = backend

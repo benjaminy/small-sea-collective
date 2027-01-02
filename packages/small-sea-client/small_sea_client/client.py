@@ -70,6 +70,8 @@ class SmallSeaAppBootstrapRequired(SmallSeaError):
 _PIN_MESSAGES = {
     "wrong_pin": "That isn't the right PIN. Check it and try again.",
     "pin_expired": "That PIN has expired. Ask for a new one.",
+    "pin_used_up": "That isn't the right PIN, and it was the last try for this one. Ask for a new one.",
+    "too_many_wrong_pins": "There have been too many wrong PINs for this team and app. Wait ten minutes, then ask for a new one.",
 }
 
 
@@ -206,7 +208,7 @@ async def open_session(
 async def confirm_session(http: httpx.AsyncClient, pending_id: str, pin: str) -> "SmallSeaSession":
     """Complete a PIN-mode session with the PIN the Hub showed the person.
 
-    Raises SmallSeaPinRefused if the PIN is wrong or has expired.
+    Raises SmallSeaPinRefused if the PIN is wrong, has expired or had too many wrong tries.
     """
     token = await _hub_post(http, "/sessions/confirm", {"pending_id": pending_id, "pin": pin})
     return SmallSeaSession(http, token)

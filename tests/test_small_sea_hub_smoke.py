@@ -61,11 +61,11 @@ def hub_env(playground_dir, minio, hub_server_gen):
     )
 
     # Start hub as a real subprocess
-    hub = hub_server_gen(root_dir=root_dir)
+    hub = hub_server_gen(root_dir=root_dir, extra_env={"SMALL_SEA_SANDBOX_MODE": "1"})
     hub_endpoint = hub["endpoint"]
 
     # Open session via two-step HTTP flow.
-    # client="Smoke Tests" causes the Hub to echo the PIN in the response.
+    # In sandbox mode, client="Smoke Tests" causes the Hub to echo the PIN in the response.
     resp = requests.post(f"{hub_endpoint}/sessions/request", json={
         "participant": "alice",
         "app": "SmallSeaCollectiveCore",

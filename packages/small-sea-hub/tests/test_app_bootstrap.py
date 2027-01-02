@@ -17,7 +17,7 @@ _CLIENT = "SmallSeaCollectiveFilesTest"
 
 
 def _fresh_env(playground_dir):
-    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir)
+    backend = SmallSea.SmallSeaBackend(root_dir=playground_dir, sandbox_mode=True)
     participant_hex = Provisioning.create_new_participant(playground_dir, "alice")
     Provisioning.create_team(playground_dir, participant_hex, _TEAM)
     app.state.backend = backend
@@ -215,7 +215,7 @@ def test_sighting_retry_upserts_across_hub_restart(playground_dir):
     assert resp.status_code == 409
     assert _sighting_rows(backend)[0]["seen_count"] == 1
 
-    restarted = SmallSea.SmallSeaBackend(root_dir=backend.root_dir)
+    restarted = SmallSea.SmallSeaBackend(root_dir=backend.root_dir, sandbox_mode=True)
     app.state.backend = restarted
     resp = _request_files_session(client)
 

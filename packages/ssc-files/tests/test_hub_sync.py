@@ -393,7 +393,7 @@ def test_login_team_pin_flow_persists_token(playground_dir, monkeypatch):
     config_file = root / "alice-files.toml"
     monkeypatch.setenv("SMALL_SEA_FILES_CONFIG", str(config_file))
 
-    backend = SmallSea.SmallSeaBackend(root_dir=str(root))
+    backend = SmallSea.SmallSeaBackend(root_dir=str(root), sandbox_mode=True)
     app.state.backend = backend
     http = TestClient(app)
 

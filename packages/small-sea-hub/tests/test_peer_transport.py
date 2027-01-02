@@ -149,7 +149,7 @@ def test_peer_download_uses_teammate_berth_storage_announcement(
 ):
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
@@ -200,7 +200,7 @@ def test_peer_download_falls_back_when_announcement_signature_is_invalid(
 ):
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
@@ -259,7 +259,7 @@ def test_peer_download_falls_back_when_announcement_signer_loses_trust(
 ):
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
@@ -338,7 +338,7 @@ def test_app_berth_peer_read_without_announcement_returns_missing(
 ):
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
@@ -369,7 +369,7 @@ def test_app_berth_peer_read_uses_announcement_location(
 ):
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
@@ -429,7 +429,7 @@ def test_peer_read_does_not_use_current_device_bootstrap_allowance(
 ):
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
@@ -490,7 +490,7 @@ def test_announcing_the_creators_allocation_enables_peer_download(
     """
     root = pathlib.Path(playground_dir)
     minio = minio_server_gen()
-    backend = SmallSea.SmallSeaBackend(root_dir=root)
+    backend = SmallSea.SmallSeaBackend(root_dir=root, sandbox_mode=True)
     alice_hex = Provisioning.create_new_participant(root, "alice")
     Provisioning.add_cloud_storage(
         root,
