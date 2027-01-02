@@ -298,8 +298,10 @@ We started with Dropbox because it needs no review to begin.
 - **No shipped secret does any protecting.** Anyone could extract it.
   Use PKCE, which is made for programs like ours.
   Google still has a secret for desktop programs, and says it "is obviously not treated as a secret".
-  For now ours stays in `~/.config/small-sea/providers.toml`, so each computer that connects Google Drive needs it there.
-  Decide whether to put it in the repository before the friend needs it. GitHub may flag it, and somebody could pretend to be our app.
+  But its [rules](https://developers.google.com/identity/protocols/oauth2/policies) say never to commit an app's credentials to a public repository, and make no exception for desktop programs.
+  So ours stays in `~/.config/small-sea/providers.toml`, and each computer that connects Google Drive needs it there.
+  Google's [page for desktop programs](https://developers.google.com/identity/protocols/oauth2/native-app) calls the secret "optional", both for signing in and for renewing.
+  We haven't tried leaving it out. If both work, nobody needs a secret from us. Trying takes one more sign-in by a person, and the two laptops needn't wait for it.
 - **Ask for the least.** On Dropbox, only our app's own folder. On Drive, only files that our app made (`drive.file`).
 - **Who does what?** The Manager decides which accounts are connected and stores the credentials.
   The exchange with Dropbox is internet traffic, so it goes through the Hub.
@@ -311,8 +313,9 @@ We started with Dropbox because it needs no review to begin.
 What we read on December 31, 2026:
 
 - Dropbox lets a new app have [up to 500 users](https://docs.dropboxapi.com/dropbox-api/docs/developer-resources/developer-guide). Once 50 have connected, it wants a review within two weeks.
-- Google's sign-ins [expire after 7 days](https://support.google.com/cloud/answer/15549945) while an app is in testing, so ours has to be published.
-  `drive.file` is ["non-sensitive"](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), so we expect only a light review. We haven't tried.
+- Google's sign-ins [expire after 7 days](https://support.google.com/cloud/answer/15549945) while an app is in testing, and only the 100 people or fewer that we list can sign in.
+  That's enough for the two laptops and the friend, so we leave it in testing.
+  `drive.file` is ["non-sensitive"](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), so we expect only a light review when we do publish. We haven't tried.
 - Our Drive adapter relies on an older version of Google's interface to notice two computers writing at once. We know of no plan to end it, and it's a risk.
 
 **It will be slow.** In December, publishing one change took about 16 seconds on Dropbox and 7 on Drive.
@@ -332,7 +335,7 @@ A person did the Google sign-in, and the script did the rest with the screens' o
 They made a team, shared a folder, sent a change each way, and settled a clash in one line of a file.
 
 - A push from Files took 17 to 27 seconds on Google Drive, and 22 to 50 on Dropbox. The first was the slowest on each.
-  December's 7 and 16 seconds were for one publication, and a push makes more than one. The screens now say about 20 for both.
+  December's 7 and 16 seconds were for one publication, and a push makes more than one. The screens now say usually 20 to 30 for both, and sometimes a minute.
 - While Bob pushed to Google Drive, we asked his Hub a small question every 0.1 seconds. The slowest answer took 0.06 seconds, while the push took 17.
 - Google says the sign-in lasts 7 days, so our app is still in testing.
 
@@ -365,6 +368,15 @@ Every command in the guide should be one that a test runs.
 One person on the project sets up two laptops as two different people, one with a Dropbox account and the other with a Google Drive account, using only the guide.
 Claude watches the logs and doesn't help until asked.
 
+Before they start:
+
+- Until this branch is merged, the guide's first command gets a version without this work.
+  Use `git clone -b ready-for-a-friend https://github.com/benjaminy/small-sea-collective.git` instead.
+- Another Small Sea on the same laptop can stay, because the guide's has its own folder and picks free ports the first time.
+  If the other one is running, its pages look the same, so check the address.
+- On the Google Drive laptop, put our app's two values in `providers.toml`. The account must be on the app's list of test users.
+- If either storage account also holds someone's real Small Sea data, don't delete anything there afterward.
+
 Our guesses, to check afterward:
 
 - The invitation is the worst part. Three codes go back and forth, and it's easy to lose track of whose turn it is.
@@ -394,8 +406,8 @@ We're done when they have shared a folder and we know the three things most wort
 
 ## What we need from a person
 
-- **Publish our app with Google.** On January 1, 2027, Google took our app's ID and accepted any address on this computer, as it does for desktop programs.
-  A new sign-in lasts only 7 days, so the app is still in testing.
+- **Put the friend on our Google app's list of test users,** if they use Google Drive, and send them its two values privately.
+  Publishing the app can wait until we offer Small Sea to people we don't know.
 - **Choose a license.** The repository has none, and a developer may ask what they're allowed to do.
 - **Ask the friend** what computer they have, and which storage.
 - **Two laptops, a Dropbox account and a Google Drive account** for the rehearsal, and an hour or two.

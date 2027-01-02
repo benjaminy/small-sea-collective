@@ -1165,7 +1165,7 @@ the provider accepts it.
 **Signing in to Dropbox or Google Drive** (`storage_sign_in.py`) uses OAuth 2 with PKCE, which is made for programs that can't keep a secret.
 Our Dropbox app's ID ships with the code; `SMALL_SEA_DROPBOX_APP_KEY` overrides it.
 Google also wants a client secret, though it says that a desktop program can't keep one.
-For now ours isn't in the repository: the Manager reads `client_id` and `client_secret` from the `[gdrive]` section of `~/.config/small-sea/providers.toml`, and offers Google Drive only if they are there.
+Its [rules](https://developers.google.com/identity/protocols/oauth2/policies) forbid putting one in a public repository, so the Manager reads `client_id` and `client_secret` from the `[gdrive]` section of `~/.config/small-sea/providers.toml`, and offers Google Drive only if both are there.
 On Google Drive it asks only for the files that Small Sea makes (`drive.file`).
 
 1. The person clicks Connect Dropbox or Connect Google Drive. The Manager needs its NoteToSelf session with the Hub first, and says so before the person leaves the page.

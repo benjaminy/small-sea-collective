@@ -7,8 +7,8 @@ for credentials, since that is internet traffic, and the Manager stores them.
 Our Dropbox app's ID ships with this code and is public. The one-time verifier,
 which never leaves this computer until the swap, is what stops somebody else
 from using a stolen code. Google also wants a client secret, and says itself
-that a desktop program can't keep one. For now ours isn't in the repository, so
-Google Drive needs the ID and secret in PROVIDERS_FILE.
+that a desktop program can't keep one, but its rules forbid putting one in a
+public repository. So Google Drive needs the ID and secret in PROVIDERS_FILE.
 """
 
 import base64
@@ -50,14 +50,21 @@ def _dropbox_app() -> App | None:
 
 
 def _google_app() -> App | None:
+    """None unless both values are there, so that a mistake in the file costs only Google Drive."""
     try:
-        section = tomllib.loads(PROVIDERS_FILE.read_text()).get("gdrive", {})
-        return App(section["client_id"], section["client_secret"])
-    except (FileNotFoundError, KeyError):
+        section = tomllib.loads(PROVIDERS_FILE.read_text()).get("gdrive")
+    except FileNotFoundError:
         return None
     except (OSError, ValueError) as exn:
         _LOG.warning("Couldn't read %s: %s", PROVIDERS_FILE, type(exn).__name__)
         return None
+    if section is None:
+        return None
+    values = [section.get(name) for name in ("client_id", "client_secret")] if isinstance(section, dict) else []
+    if not values or not all(isinstance(value, str) and value.strip() for value in values):
+        _LOG.warning("[gdrive] in %s needs a client_id and a client_secret, both text", PROVIDERS_FILE)
+        return None
+    return App(*(value.strip() for value in values))
 
 
 @dataclass(frozen=True)
@@ -88,7 +95,7 @@ PROVIDERS = {p.protocol: p for p in (
         "dropbox", "Dropbox", "https://api.dropboxapi.com", _dropbox_app,
         "https://www.dropbox.com/oauth2/authorize", {"token_access_type": "offline"},
         "Small Sea can use only its own folder there. "
-        "Dropbox is slow for this: sending one change takes about 20 seconds.",
+        "Dropbox is slow for this: sending one change usually takes 20 to 30 seconds, and sometimes a minute.",
         "Sign out at dropbox.com, then try again."),
     Provider(
         "gdrive", "Google Drive", "https://www.googleapis.com/drive/v3", _google_app,
@@ -97,7 +104,7 @@ PROVIDERS = {p.protocol: p for p in (
         {"scope": "https://www.googleapis.com/auth/drive.file", "access_type": "offline",
          "prompt": "select_account consent"},
         "Small Sea can use only the files that it makes there. "
-        "Google Drive is slow for this: sending one change takes about 20 seconds.",
+        "Google Drive is slow for this: sending one change usually takes 20 to 30 seconds, and sometimes a minute.",
         "Try again, and choose the other account on Google's page."),
 )}
 

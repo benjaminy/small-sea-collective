@@ -23,10 +23,11 @@ Decide now who is who.
 
     git clone https://github.com/benjaminy/small-sea-collective.git
     cd small-sea-collective
-    uv run small-sea
+    uv run small-sea --folder ~/SmallSeaDemo
 
 The first time, this downloads what it needs.
 Then a page opens in your browser and asks your name.
+Small Sea keeps everything about you in the folder `SmallSeaDemo`, in your home folder.
 
 Leave the terminal open, because Small Sea runs only while it does.
 Keep it running on both computers until the end of this guide.
@@ -55,19 +56,22 @@ In the Manager:
 3. You come back to the Manager. Wait until it says "Connected. Writing, reading and a teammate's reading all worked."
 
 **Both are slow for this.**
-Many of the steps below take half a minute, and some take a minute.
+Many of the steps below usually take 20 to 30 seconds, and sometimes a minute.
 While the page says "Working…", it is working.
 
 ### To use Google Drive
 
-Small Sea's sign-in for Google isn't in this repository yet.
-Ask us for its two values, and put them in a file named `providers.toml`, in the folder `.config/small-sea` in your home folder:
+Google lets only people on our list sign in for now, and its rules keep our sign-in values out of this public repository.
+So send us the address of your Google account first.
+We'll add you to the list and send you two values. Put them in a file named `providers.toml`, in the folder `.config/small-sea` in your home folder:
 
     [gdrive]
     client_id = "..."
     client_secret = "..."
 
-Then reload the Manager. Without the file, it doesn't show **Connect Google Drive**.
+Then reload the Manager. Without both values, it doesn't show **Connect Google Drive**.
+
+Google's permission lasts seven days. After that, sign in again the same way.
 
 ## 3. Make a team and invite your friend
 
@@ -148,10 +152,10 @@ Try this on purpose:
 - **Files says "This computer doesn't know yet who signed these changes".**
   This is normal the first time each of you pushes, until the other computer hears about the new signing key.
   Wait a minute or two, then click the same button again.
-- **You stopped Small Sea.** Run `uv run small-sea` again. Your teams and folders are still there.
+- **You stopped Small Sea.** Run `uv run small-sea --folder ~/SmallSeaDemo` again, in the folder `small-sea-collective`. Your teams and folders are still there.
   In the Manager, click **Connect** and type the PIN, then open the team's page and do the same there.
   Until then, neither of you hears the other's news about the team.
-- **Something else.** What each program printed is in `~/SmallSea/logs`.
+- **Something else.** What each program printed is in `~/SmallSeaDemo/logs`.
   Read it before you send it to anyone, since it names your teams and files.
 
 ## How to delete everything
@@ -159,13 +163,17 @@ Try this on purpose:
 Your friend keeps their own copies, whatever you delete.
 
 1. In the terminal, press Ctrl-C.
-2. Delete the `SmallSea` folder in your home folder. It holds your identity and keys, and you can't get them back.
+2. Delete the `SmallSeaDemo` folder in your home folder. It holds your identity and keys, and you can't get them back.
 3. Delete the folder you made for this demo, `small-sea-demo` in your home folder, and the copy of this repository.
    Look inside first, in case you put something there that you want to keep.
-4. In Dropbox, delete Small Sea's folder, which is inside `Apps`.
-   In Dropbox's settings, under connected apps, disconnect Small Sea.
-   In Google Drive, delete the folders whose names start with `small-sea-`.
-   In your Google account's settings, under connections to other apps, remove Small Sea.
+4. **If you have ever used Small Sea with this Dropbox or Google account for anything else, stop here.**
+   Everything that Small Sea stores there has similar names, so you could delete the wrong team's files.
+   Leave it all, and ask us.
+5. If you used the account only for this demo:
+   - In Dropbox, delete Small Sea's folder, which is inside `Apps`.
+     In Dropbox's settings, under connected apps, disconnect Small Sea.
+   - In Google Drive, delete the folders whose names start with `small-sea-`.
+     In your Google account's settings, under connections to other apps, remove Small Sea.
 
 ## Tell us
 

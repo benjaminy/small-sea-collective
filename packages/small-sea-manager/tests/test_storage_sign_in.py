@@ -191,6 +191,23 @@ def test_only_providers_that_we_have_an_app_for_are_offered(alice, our_apps, mon
     assert "HX-Redirect" not in alice.asks().headers
 
 
+@pytest.mark.parametrize("settings", [
+    'gdrive = "disabled"',
+    "gdrive = [1]",
+    "[gdrive]",
+    '[gdrive]\nclient_id = "an-id"',
+    '[gdrive]\nclient_id = ""\nclient_secret = ""',
+    '[gdrive]\nclient_id = "an-id"\nclient_secret = "  "',
+    "[gdrive]\nclient_id = 1\nclient_secret = 2",
+    "not toml",
+])
+def test_a_mistake_in_googles_settings_leaves_dropbox(alice, our_apps, settings):
+    our_apps.write_text(settings)
+    page = alice.page.get("/cloud-storage")
+    assert page.status_code == 200
+    assert "Connect Dropbox" in page.text and "Connect Google Drive" not in page.text
+
+
 @pytest.mark.parametrize("cloud", [FakeDrive], indirect=True)
 def test_drive_cant_use_another_apps_account(alice, our_apps):
     """A secret goes with one app, and teammates' other devices may have registered with another."""
