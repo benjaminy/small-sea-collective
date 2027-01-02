@@ -520,7 +520,8 @@ def test_runtime_artifacts_go_to_core_whichever_session_is_watched(playground_di
 
     anyio.run(_run_runtime_reconciliation_for_session, app, other_session)
 
-    [path] = [p for p in stores.get(core_berth, {}) if p.startswith("runtime/upload-keys/")]
+    [path] = [p for p in stores.get(core_berth, {})
+              if p.startswith("runtime/upload-keys/") and "/in-use/" not in p]
     assert linked_device_key_id.hex() in path
     assert not any(p.startswith("runtime/") for p in stores.get(other_berth, {}))
     assert backend.download_runtime_artifact_from_cloud(core_session, path)[0]

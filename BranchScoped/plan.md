@@ -80,7 +80,10 @@ Alice also has to look over whom she trusts, and publish again over uploads that
 - Would publishing her full history afresh be safe, and what would her teammates see?
 - What if the uploads she can't open hold work that nobody else took in?
 
-### 4. Build the check
+### 4. Build the check (done)
+
+The Hub keeps one signed note per computer in its owner's Core storage, naming the key it encrypts with, and also compares its key with Core.
+See [how the Hub notices](../Documentation/crypto/returning-computers.md#how-the-hub-notices).
 
 - Choose what shows that the laptop has forgotten something, using what steps 1 to 3 found.
   Prefer the simplest that stops the sharing with Bob.
@@ -109,7 +112,9 @@ Decide while building:
   Say what a restore does there before deciding whether that matters now.
 - **If we keep a record**, existing installations have none yet, and their first look must not stop everyone.
 
-### 5. Test it
+### 5. Test it (done, except a phone beside the laptop)
+
+See `tests/test_restored_computer.py` and `packages/small-sea-hub/tests/test_forgotten_history.py`.
 
 - Restored, with and without a removal: it stops before anything reaches Bob.
 - Offline for a long time while Alice's other computer worked: it doesn't stop.
@@ -124,6 +129,9 @@ Decide while building:
 - Storage that shows an old copy: the check finds nothing, as we said it would.
 
 ### 6. Give Alice her way back
+
+If only the team's records came back, the Manager now says that it combines the stored version with hers every minute, which isn't true here.
+It should say what the Hub says. Fix that as part of this step.
 
 The sketch makes this small enough to try here, after the check works:
 

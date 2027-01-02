@@ -313,22 +313,27 @@ async def _run_runtime_reconciliation_for_session(app: FastAPI, session_hex: str
     upload_failed = False
     if should_run_reconciliation:
         team = (app.state.backend.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
-        for delivery in upload_key_delivery.prepare_deliveries(*team):
-            ok, _etag, msg = await _in_thread(
-                app.state.backend.upload_runtime_artifact,
-                session_hex,
-                delivery.path,
-                delivery.payload,
-            )
-            if ok:
-                upload_key_delivery.mark_delivered(*team, delivery)
-            else:
-                upload_failed = True
-                app.state.logger.warning(
-                    "Could not leave our upload keys for %s: %s",
-                    delivery.target_device_key_id.hex()[:8],
-                    msg,
+        try:
+            for delivery in upload_key_delivery.prepare_deliveries(*team):
+                ok, _etag, msg = await _in_thread(
+                    app.state.backend.upload_runtime_artifact,
+                    session_hex,
+                    delivery.path,
+                    delivery.payload,
                 )
+                if ok:
+                    upload_key_delivery.mark_delivered(*team, delivery)
+                else:
+                    upload_failed = True
+                    app.state.logger.warning(
+                        "Could not leave our upload keys for %s: %s",
+                        delivery.target_device_key_id.hex()[:8],
+                        msg,
+                    )
+        except upload_key_delivery.HistoryForgotten as exc:
+            # Go on reading what others sent, which may be how this gets settled.
+            upload_failed = True
+            app.state.logger.warning("Left nobody our upload keys: %s", exc)
     if should_run_notifications:
         retry_needed = await _notify_linked_device_events_for_session(app, session_hex, ss_session)
         session_info["linked_device_notification_revision"] = revision
@@ -846,6 +851,11 @@ def _object_response(data: bytes, etag: Optional[str]):
 @app.exception_handler(SmallSeaNotFoundExn)
 async def not_found_handler(request: Request, exc: SmallSeaNotFoundExn):
     return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(upload_key_delivery.HistoryForgotten)
+async def history_forgotten_handler(request: Request, exc: upload_key_delivery.HistoryForgotten):
+    return JSONResponse(status_code=409, content={"error": "history_forgotten", "detail": str(exc)})
 
 
 @app.exception_handler(TooManyWrongPinsExn)

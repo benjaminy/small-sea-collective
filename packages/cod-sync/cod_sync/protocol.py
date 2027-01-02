@@ -250,6 +250,8 @@ class PublicationFailedError(CodSyncError):
             f"parked_ref={parked_ref}" if parked_ref else None,
         ]
         super().__init__(f"{message} ({', '.join(d for d in details if d)})")
+        # The store's name for what stopped this, if it gave one.
+        self.store_reason = getattr(cause or observation_failure, "reason", None)
         self.attempted_head = attempted_head
         self.attempted_link_uid = attempted_link_uid
         self.predecessor_head = predecessor_head

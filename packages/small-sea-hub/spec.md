@@ -696,6 +696,23 @@ Without an adopted anchor the Hub can't tell who has been removed, so it refuses
 
 A key that the device already holds is never deleted, including the keys of someone since removed.
 
+### Noticing that this device has forgotten something
+
+A device restored from a backup may have forgotten a removal, and would share new work with the person removed.
+[What can a returning computer safely do?](../../Documentation/crypto/returning-computers.md) explains what the Hub can and can't notice.
+
+Before a device first encrypts with a key, the Hub stores a signed note that names the key, at `runtime/upload-keys/in-use/<device>.json` in the team's own Core storage.
+It reads the note before it shares anything with a team, unless it has looked in the last five minutes.
+The Hub refuses with 409 `history_forgotten` if:
+
+- the note names a key that the device doesn't hold, or
+- the device's key lists a removal that Core doesn't mention.
+
+This covers uploads to any of the team's berths, deliveries of keys, invitation snapshots, and starting a live session, which ends with the reason `history_forgotten`, or `storage_not_checked` if this device's storage couldn't be read.
+Reading isn't refused, but a read of this device's own upload gives the same error if it signed the upload with a key that it doesn't hold.
+If storage can't be read, or the note isn't signed by this device, nothing is shared either.
+If there is no note, the Hub writes one.
+
 ### Leaving keys for other devices
 
 On each watcher round, the Hub leaves this device's list of keys for every accepted device that hasn't been sent that list, at `runtime/upload-keys/<target>/<sender>.json` in the team's Core storage.

@@ -12,60 +12,70 @@ A specialist should review it before real people depend on it.
 Alice has one laptop.
 She backs it up, removes Bob from the team, and publishes that.
 Then she restores the backup and shares a new folder.
-**Files offers Bob the new folder, and he can open it.**
+**Until January 1, 2027, Files offered Bob the new folder, and he could open it.**
 
 The removal lives in Alice's copy of the team's records, and restoring the backup replaced that copy.
-Her Hub encrypts for whoever her computer accepts, and it accepts Bob again.
-Nobody warns her.
+Her Hub encrypts for whoever her computer accepts, and it accepted Bob again.
+Nobody warned her.
 
+**Now her Hub notices, and shares nothing with that team until this is settled.**
 [Micro tests](../../tests/test_restored_computer.py) run this with real Hubs and local storage.
 Alice then shares a folder, and Bob looks for it in Files:
 
-| What came back from the backup | Can Bob open the new folder? |
-| --- | --- |
-| Nothing (her computer only restarted) | No |
-| Only her keys | No. Her computer still knows about the removal, and makes a new key. |
-| Only the team's records | **Yes** |
-| Everything | **Yes** |
+| What came back from the backup | Could Bob open the new folder before? | Now |
+| --- | --- | --- |
+| Nothing (her computer only restarted) | No | No |
+| Only her keys | No. Her computer still knew about the removal, and made a new key. | No. Alice's Hub refuses to share it. |
+| Only the team's records | **Yes** | No, likewise |
+| Everything | **Yes** | No, likewise |
 
-The last two are marked as expected failures until we fix them.
+Alice can't get going again by herself yet ([below](#getting-alice-going-again)).
 
-## What the computer could notice
+## How the Hub notices
 
-We tried two signs on January 1, 2027. The Hub uses neither yet.
-A teammate's computer may offer [a third](#can-carols-computer-remind-alice-about-bob).
+It looks for two signs before it shares anything with a team: an upload by any app, its keys, an invitation, or a live connection.
+The check doesn't stop reading, though a restored computer may lack the keys to read what teammates send.
 
-**Its own storage holds an upload that it signed with a key it doesn't have.**
-A Hub makes a new key before its first upload after a removal, and every upload names its key and its signer.
-An ordinary computer always has the keys that it signed with.
-After restoring everything, or only the keys, the newest upload of the team's records showed this sign.
-The computer could check the signature although it couldn't open the upload.
+**Its storage names a key that it used and doesn't have.**
+Each computer keeps one small signed note in its owner's storage, which names the key that it encrypts with.
+The Hub saves a new key on the computer first, then updates the note, and only then uses the key.
+So an ordinary computer always has the key that its note names, even if it stopped partway.
+One note serves all the team's apps, because a new folder has nothing of its own that could show what was forgotten.
+Alice's phone has its own note, so it can't hide the laptop's.
 
 **Its key lists a removal that its records don't mention.**
 Each key lists the removals that its computer knew about when it made the key.
-After restoring only the team's records, this showed on the laptop itself, without asking storage.
-The first sign didn't show in that case, so neither is enough alone.
+This shows on the laptop itself, without asking storage.
+If only the team's records came back, the first sign doesn't show, so neither is enough alone.
+
+**How often it looks.**
+The Hub reads the note before it first shares after starting, and again if five minutes have passed since it last looked.
+That costs one extra read each time.
+A new key costs one extra write.
 
 Neither sign shows when a restored computer forgot something that changed no key.
 An invitation is one example.
 That doesn't show Bob anything new, but it can still stop Alice from publishing ([below](#what-happens-to-alice)).
 
-## What we could promise
+A teammate's computer may offer [a third sign](#can-carols-computer-remind-alice-about-bob), which the Hub doesn't use yet.
 
-Each answer assumes that we build a check on both signs, and that Alice did remove Bob.
+## What we can promise
+
+Each answer assumes that Alice did remove Bob.
 "Argued" means that we reasoned it out and ran nothing.
+"Tested" means a micro test, [with real Hubs](../../tests/test_restored_computer.py) or [with pretend storage](../../packages/small-sea-hub/tests/test_forgotten_history.py).
 
 ### If storage is reachable and up to date
 
-| The computer | What it can find out | What it should do | Evidence |
+| The computer | What it can find out | What it does | Evidence |
 | --- | --- | --- | --- |
-| Was off for a long time | Anything new was signed by Alice's other computers, whose news it can take in | Carry on, after taking in that news | Argued |
-| Was restored | It signed an upload with a key that it lacks, if it uploaded anything after the removal | Stop sharing, and ask Alice | We saw the sign |
-| Was partly restored | One sign or the other, depending on what came back | The same | We saw the signs, for the two cases above |
-| Is one of two running copies | The same sign, once the other copy has made a new key and uploaded something | The same | Argued |
+| Was off for a long time | Anything new was signed by Alice's other computers, whose news it can take in | Carries on, and takes in that news as usual | Tested for one computer that was off for 200 days. Argued for the news. |
+| Was restored | Its note names a key that it lacks, if it shared anything after the removal | Shares nothing, and says why | Tested |
+| Was partly restored | One sign or the other, depending on what came back | The same | Tested, for the two cases above |
+| Is one of two running copies | The same sign, once the other copy has made a new key and shared something | The same, the next time it looks | Tested |
 
 Until two copies differ, there is nothing to notice.
-Both could also look before either uploads, so we promise nothing about how soon they notice each other.
+After that, a copy may share with Bob for up to five minutes before it looks again.
 
 ### If storage shows an old copy
 
@@ -79,30 +89,36 @@ Storage may show an old copy by mistake or on purpose, and the computer can't te
   Only Alice, or a teammate's computer, can tell her.
 - **A partly restored computer** can still notice that its keys and records disagree.
 
-All of this is argued.
+We tested that a restored computer finds nothing wrong there. The rest is argued.
 
 ### If storage can't be reached
 
 Nothing can be uploaded, so nothing new reaches Bob that way.
-A live connection doesn't need storage, and a restored computer would accept Bob's.
-Whether it should refuse until it has looked at storage is **not decided**.
-Refusing would also stop two people who are together without the internet. (Argued.)
+A live connection doesn't need storage once it's running, and a restored computer would accept Bob's.
+So the Hub doesn't accept one until it has looked at storage, unless it looked in the last five minutes.
+This costs little today, because offering a live connection already means writing to storage.
+If people can one day connect without the internet, this needs another look.
+
+The check happens when a live connection starts.
+One that is already running goes on.
 
 ## What nothing can promise
 
-- **If Alice never uploaded anything after removing Bob, no evidence exists anywhere but on the computer she lost.**
+- **If Alice never shared anything after removing Bob, no evidence exists anywhere but on the computer she lost.**
   Honest storage doesn't help.
 - **Finding no sign doesn't mean that she is up to date.**
-  The software should never say so.
+  The software never says so.
 - **A sign doesn't say what was forgotten.**
   It may be a removal, and the computer should ask Alice and not guess.
+- **A person who can write to Alice's storage can delete the note,** and then her Hub writes a new one.
+  They can't forge one. If the signature is wrong, the Hub stops sharing and says so.
 - **Only Alice's own Hub can apply this.**
   If hers doesn't, nobody else can stop it from sharing with Bob.
 - **What Bob opened before the check can't be taken back.**
 
 ## What happens to Alice
 
-On January 1 we also saw that the restored laptop was stuck:
+Before the check existed, we saw that the restored laptop was stuck:
 
 - It couldn't upload to an existing folder or to the team's records, because it couldn't open the newest uploads there.
 - It couldn't open Carol's news, though Carol had heard about Bob.
@@ -111,7 +127,8 @@ On January 1 we also saw that the restored laptop was stuck:
 - With no removal at all, it could open its own storage and still couldn't publish the team's records.
   The two had gone separate ways, and we found no way to settle that.
 
-So a check that only stops the sharing would leave her safer and still stuck.
+So the check leaves her safer and still stuck.
+Without a removal, it doesn't stop her and she is as stuck as before.
 
 ## Getting Alice going again
 
@@ -170,7 +187,8 @@ So it's a reason to ask Alice, and maybe to suggest that she call Carol.
 ## What we haven't looked at
 
 - Alice's private notes between her own computers.
-  They are encrypted but not signed by each computer, so the first sign can't appear there.
-- A phone and a laptop that share one storage account, where the phone's upload may hide the laptop's forgotten one.
+  The check doesn't cover them, and we haven't tried a restore there.
+  They aren't shared with teammates.
+- A phone and a laptop that share one storage account. Their notes are separate, but we haven't run it.
 - A restore that happens while the Hub is running.
 - Whether people would understand the question.

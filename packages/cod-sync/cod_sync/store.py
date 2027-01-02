@@ -166,6 +166,7 @@ _UPLOAD_PREREQUISITES = frozenset({
     "device_ownership_unavailable",
     "device_ownership_ambiguous",
     "expected_publisher_unknown",
+    "history_forgotten",
 })
 
 

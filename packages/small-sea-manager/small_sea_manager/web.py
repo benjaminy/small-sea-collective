@@ -26,6 +26,7 @@ from small_sea_manager.manager import (
     ROUTE_REASON_BY_CLOUD_REASON,
     TeamManager,
 )
+from small_sea_manager.upload_key_delivery import HistoryForgotten
 from small_sea_manager.provisioning import (
     AdmissionPackageRejectedError,
     AdmissionPackageTokenError,
@@ -911,12 +912,14 @@ def create_app(
                 "The local commit is preserved. A later push will observe the cloud "
                 "state afresh before attempting another write."
             )
-        except PublicationRetryableError:
+        except PublicationRetryableError as exc:
             notice = None
             error = (
                 "Push did not finish, but this attempt can no longer change the "
                 "cloud head. Push again."
             )
+            if exc.store_reason == "history_forgotten":
+                error = f"Nothing was pushed. {HistoryForgotten.MEANING}"
         except Exception as e:
             notice = None
             error = str(e)

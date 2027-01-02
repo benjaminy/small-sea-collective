@@ -40,6 +40,7 @@ from small_sea_hub.adapters.oauth import (finish_dropbox_sign_in,
                                           refresh_dropbox_token,
                                           refresh_google_token)
 from small_sea_hub.cloud_errors import (
+    never_applied,
     CloudAllocationConflictExn,
     CloudAnnouncementMissingExn,
     CloudBerthSourceAmbiguousExn,
@@ -56,6 +57,7 @@ from small_sea_hub.cloud_errors import (
 )
 from small_sea_hub.crypto import (ExpectedPublisherUnavailableExn,
                                   OwnershipProjectionAbsentExn,
+                                  UploadKeyUnavailableExn,
                                   decrypt_epoch_payload,
                                   encrypt_epoch_payload,
                                   open_upload,
@@ -74,7 +76,9 @@ from small_sea_manager.provisioning import (
     ensure_signing_is_set_up, get_current_team_device_key, get_uploader_owners,
     last_stored_core_file, list_teammates, needed_by_own_devices,
 )
-from small_sea_manager.upload_key_delivery import current_key
+from small_sea_manager.upload_key_delivery import (
+    HistoryForgotten, current_key, in_use_path, require_remembered, sign_in_use,
+)
 from cod_sync.work_context import (
     FRAMEWORK_PURPOSES, WorkContextError, context_from_commit_bytes, purpose_app,
 )
@@ -394,6 +398,9 @@ class SmallSeaBackend:
         #: state of the files it came from.
         self._keep_open: dict[tuple, tuple] = {}
         self._owners_of_keys: dict[tuple, tuple] = {}
+        #: For each (participant, team name), the key that our note in storage names
+        #: and when we last looked.
+        self._keys_noted: dict[tuple, tuple] = {}
         #: The last index this Hub read for each indexed berth it writes,
         #: keyed by allocation, account and location, so a replaced
         #: allocation never sees the old one's entries.
@@ -2115,8 +2122,9 @@ class SmallSeaBackend:
             )
         elif ss_session.mode == "encrypted":
             team = (self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
-            # This makes a new key first if we have heard that someone is out.
-            key = current_key(*team)
+            key, failure = self._key_to_share_with(ss_session)
+            if failure is not None:
+                return False, None, failure
             signing_private_key, _public_key = get_current_team_device_key(*team)
             data = uploads.seal(
                 key.secret, signing_private_key, team_id=ss_session.team_id,
@@ -2126,6 +2134,61 @@ class SmallSeaBackend:
         if expected_etag is not None:
             return adapter.upload_if_match(path, data, expected_etag)
         return adapter.upload_overwrite(path, data)
+
+    # How long one look in storage lasts. A second copy of this computer may
+    # start at any time, so one look at startup isn't enough.
+    _REMEMBERED_SECONDS = 300
+
+    def _key_to_share_with(self, ss_session):
+        """Return (key, None) if this computer may share with the team, or (None, failure) if storage can't say.
+
+        Everything that the Hub shares with a team comes through here first.
+        Makes a new key if we have heard that someone is out. Before a key is
+        first used, a signed note naming it goes into this person's own storage,
+        so a computer that finds a key there that it doesn't have knows that it
+        has forgotten something, and raises HistoryForgotten.
+
+        The note is the same one for all the team's apps, since a new folder has
+        nothing of its own that could show what was forgotten.
+        """
+        team = (self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
+        for _ in range(self._SIGNAL_MAX_RETRIES):
+            key = current_key(*team)
+            # Nothing waits between here and the caller's use of the key.
+            label, looked_at = self._keys_noted.get(team[1:], (None, 0))
+            if label == key.label and 0 <= time.time() - looked_at < self._REMEMBERED_SECONDS:
+                return key, None
+            _private_key, public_key = get_current_team_device_key(*team)
+            core_view = self._core_berth_view(ss_session)
+            adapter = self._make_materialized_storage_adapter(
+                core_view, self._resolve_berth_cloud_or_raise(core_view))
+            path = in_use_path(key_id_from_public(public_key))
+            ok, data, etag = adapter.download(path)
+            if not ok and not etag.absent:
+                return None, never_applied(f"could not check what this computer shared before: {etag}")
+            if ok:
+                try:
+                    noted = require_remembered(*team, data)
+                except ValueError as exn:
+                    return None, never_applied(str(exn))
+            if not ok or noted != key.label:
+                path, note = sign_in_use(*team, key.label)
+                stored, _etag, message = adapter.upload_if_match(path, note, etag if ok else "*")
+                if not stored:
+                    if getattr(message, "cas_conflict", False) or getattr(message, "outcome_unknown", False):
+                        continue  # look again: another request, or another copy of this computer, was first
+                    return None, never_applied(f"could not note which key this computer uses: {message}")
+            self._keys_noted[team[1:]] = key.label, time.time()
+        return None, never_applied("could not note which key this computer uses")
+
+    def require_may_share(self, ss_session):
+        """Return a failure if storage can't say whether this computer may share with its team, or None.
+
+        Raise HistoryForgotten if it may not.
+        """
+        if ss_session.team_name == "NoteToSelf" or ss_session.mode != "encrypted":
+            return None
+        return self._key_to_share_with(ss_session)[1]
 
     def download_from_cloud(self, session_hex, path):
         ss_session = self._lookup_session(session_hex)
@@ -2257,6 +2320,9 @@ class SmallSeaBackend:
     def upload_runtime_artifact(self, session_hex, path, data, expected_etag=None):
         """Upload a runtime-control artifact to Core without group-layer encryption."""
         core_view = self._core_berth_view(self._lookup_session(session_hex))
+        failure = self.require_may_share(core_view)
+        if failure is not None:
+            return False, None, failure
         adapter = self._make_storage_adapter(core_view)
         if expected_etag is not None:
             result = adapter.upload_if_match(path, data, expected_etag)
@@ -2273,6 +2339,9 @@ class SmallSeaBackend:
         No teammate is waiting for it, so it raises no signal.
         """
         core_view = self._core_berth_view(self._lookup_session(session_hex))
+        failure = self.require_may_share(core_view)
+        if failure is not None:
+            return False, None, failure
         return self._make_storage_adapter(core_view).upload_overwrite(path, data)
 
     def download_runtime_artifact_from_cloud(self, session_hex, path):
@@ -2687,17 +2756,23 @@ class SmallSeaBackend:
                 ),
             )
         team = (self.root_dir, ss_session.participant_id.hex(), ss_session.team_name)
-        with contextlib.closing(sqlite3.connect(self._device_local_db_path(ss_session))) as conn:
-            return open_upload(
-                data,
-                team_id=ss_session.team_id,
-                expected_context=publication_context(
-                    ss_session.team_id, ss_session.berth_id, path
-                ),
-                expected_publisher=expected_publisher,
-                owners_of=lambda key: self._uploader_owners(team, key),
-                find_secret=lambda label: upload_keys.find_secret(conn, ss_session.team_id, label),
-            )
+        try:
+            with contextlib.closing(sqlite3.connect(self._device_local_db_path(ss_session))) as conn:
+                return open_upload(
+                    data,
+                    team_id=ss_session.team_id,
+                    expected_context=publication_context(
+                        ss_session.team_id, ss_session.berth_id, path
+                    ),
+                    expected_publisher=expected_publisher,
+                    owners_of=lambda key: self._uploader_owners(team, key),
+                    find_secret=lambda label: upload_keys.find_secret(conn, ss_session.team_id, label),
+                )
+        except UploadKeyUnavailableExn as exn:
+            _private_key, public_key = get_current_team_device_key(*team)
+            if exn.writer_device_key_id == key_id_from_public(public_key):
+                raise HistoryForgotten("its storage holds an upload that it signed and can't open") from exn
+            raise
 
     def _uploader_owners(self, team, public_key) -> set[bytes]:
         """Whose computer signs with this key. Remembered until this team's records change here.

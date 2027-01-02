@@ -26,6 +26,7 @@ from small_sea_live import link, webrtc
 from small_sea_manager import live_offers
 from small_sea_manager.live_offers import Offer, Reply
 from small_sea_manager.provisioning import get_current_team_device_key
+from small_sea_manager.upload_key_delivery import HistoryForgotten
 
 CHECK_SECONDS = 5  # an ordinary timer may stop while a computer sleeps, so look at the clock this often
 
@@ -191,8 +192,11 @@ class LiveSessions:
                         and (s.ss_session.participant_id, s.ss_session.team_id) == team]
             path, payload, unsent = live_offers.seal(
                 *self._team(ss), [s.offer for s in going_on if s.outgoing], [s.reply for s in going_on if s.reply])
-            ok, _etag, message = await anyio.to_thread.run_sync(
-                self.backend.upload_runtime_artifact, session.session_hex, path, payload)
+            try:
+                ok, _etag, message = await anyio.to_thread.run_sync(
+                    self.backend.upload_runtime_artifact, session.session_hex, path, payload)
+            except HistoryForgotten:
+                raise LiveRefused("history_forgotten")
         if not ok:
             self.backend.logger.warning("Could not store our live offers and replies: %s", message)
             raise LiveRefused("offer_not_stored")
@@ -462,6 +466,14 @@ class LiveSessions:
                             for s in self.open):
             raise LiveRefused("no_such_offer")
         sender, offer = found[0]
+        try:
+            # Nothing else here needs our own storage, so without this we'd let in someone we forgot removing.
+            failure = await anyio.to_thread.run_sync(self.backend.require_may_share, ss)
+        except HistoryForgotten:
+            raise LiveRefused("history_forgotten")
+        if failure is not None:
+            self.backend.logger.warning("Could not accept a live session: %s", failure)
+            raise LiveRefused("storage_not_checked")
         endpoint = await self._open_endpoint(ss)
         # The offer's end time is by the sender's clock, which may not agree with
         # ours. We learn how much time is left when we connect.

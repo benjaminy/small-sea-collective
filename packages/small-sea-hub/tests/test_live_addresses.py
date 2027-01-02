@@ -28,7 +28,8 @@ def anyio_backend():
 def sessions(monkeypatch):
     person = types.SimpleNamespace(participant_id=b"p", team_id=b"t", team_name="Festival", berth_id=BERTH)
     backend = types.SimpleNamespace(
-        root_dir=None, _lookup_session=lambda _hex: person, team_facts=lambda _session: "unchanged")
+        root_dir=None, _lookup_session=lambda _hex: person, team_facts=lambda _session: "unchanged",
+        require_may_share=lambda _session: None)
     monkeypatch.setattr(live.live_offers, "trusted_devices", lambda *team: {ALICE: {ALICES_KEY}, BOB: {b"bob"}})
     monkeypatch.setattr(live, "get_current_team_device_key", lambda *team: (b"private", ALICES_KEY))
     monkeypatch.setattr(live, "RETRY_SECONDS", 0.01)

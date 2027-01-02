@@ -26,10 +26,29 @@ from small_sea_manager import provisioning as p
 from small_sea_manager.berth_authority import MissingAuthorityAnchor
 
 DELIVERY_PURPOSE = "small-sea/upload-key-delivery/1"
+IN_USE_PURPOSE = "small-sea/upload-key-in-use/1"
 
 
 class DeliveryRefused(ValueError):
     """This isn't a delivery that this computer should accept."""
+
+
+class HistoryForgotten(Exception):
+    """This computer once knew something about the team that it no longer does.
+
+    It may have been restored from a backup, or another copy of it may be
+    running. What it forgot may be that someone was removed, so it mustn't
+    share anything.
+    """
+
+    MEANING = (
+        "This computer has forgotten something it once knew about the team. "
+        "That happens when a computer is restored from a backup, or when a copy of it is running somewhere. "
+        "It may have forgotten that someone was removed, so it won't share anything with the team."
+    )
+
+    def __init__(self, sign: str):
+        super().__init__(f"{self.MEANING} How it can tell: {sign}.")
 
 
 @dataclass(frozen=True)
@@ -43,6 +62,45 @@ class Delivery:
 
 def delivery_path(target_device_key_id: bytes, sender_device_key_id: bytes) -> str:
     return f"runtime/upload-keys/{target_device_key_id.hex()}/{sender_device_key_id.hex()}.json"
+
+
+def in_use_path(device_key_id: bytes) -> str:
+    return f"runtime/upload-keys/in-use/{device_key_id.hex()}.json"
+
+
+def sign_in_use(root_dir, participant_hex, team_name, label: bytes) -> tuple[str, bytes]:
+    """The path and contents of this computer's note about which key it encrypts with.
+
+    It goes into this person's own storage before the key is first used, so that
+    the computer can find out later if it has forgotten that key.
+    """
+    team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    private_key, public_key = p.get_current_team_device_key(root_dir, participant_hex, team_name)
+    body = {"purpose": IN_USE_PURPOSE, "team_id": team_id.hex(), "label": label.hex()}
+    return in_use_path(p.key_id_from_public(public_key)), p._json_bytes(
+        {"body": body, "signature": p._sign_bytes(private_key, p._json_bytes(body)).hex()})
+
+
+def require_remembered(root_dir, participant_hex, team_name, payload: bytes) -> bytes:
+    """Return the key that this computer's own stored note names.
+
+    Raise HistoryForgotten if this computer doesn't hold that key, and
+    ValueError if it didn't write the note.
+    """
+    team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
+    _private_key, public_key = p.get_current_team_device_key(root_dir, participant_hex, team_name)
+    try:
+        signed = json.loads(payload)
+        body, signature = signed["body"], bytes.fromhex(signed["signature"])
+        label = bytes.fromhex(body["label"])
+        ours = (body["purpose"], body["team_id"]) == (IN_USE_PURPOSE, team_id.hex())
+    except (KeyError, TypeError, ValueError) as exn:
+        raise ValueError("The note about this computer's key is not readable") from exn
+    if not ours or not p._verify_signature(public_key, p._json_bytes(body), signature):
+        raise ValueError("This computer did not sign the note about its key")
+    if not holds_key(root_dir, participant_hex, team_name, label):
+        raise HistoryForgotten("its storage names a key that it used and no longer has")
+    return label
 
 
 def _contents_id(labels) -> bytes:
@@ -71,19 +129,23 @@ def current_key(root_dir, participant_hex, team_name) -> OwnKey:
     """Return the key to use for the next upload, making a new one if a removal calls for it.
 
     Without an adopted anchor this computer can't tell who has been removed, so
-    it refuses to choose a key.
+    it refuses to choose a key. It also refuses, with HistoryForgotten, if its
+    key was made because of a removal that its records no longer mention.
     """
     team_id, _self_in_team = p._team_row(root_dir, participant_hex, team_name)
-    _computers, removals, _heard = _view(root_dir, participant_hex, team_name, team_id)
+    _computers, removals, heard = _view(root_dir, participant_hex, team_name, team_id)
     if removals is None:
         raise MissingAuthorityAnchor("This computer has not adopted an anchor for the team")
-    return _current_key(root_dir, participant_hex, team_id, removals)
+    return _current_key(root_dir, participant_hex, team_id, removals, heard)
 
 
-def _current_key(root_dir, participant_hex, team_id, removals) -> OwnKey:
+def _current_key(root_dir, participant_hex, team_id, removals, heard) -> OwnKey:
     with closing(_local_db(root_dir, participant_hex)) as conn, conn:
         # Take the write lock first, so two callers can't both make a key.
         conn.execute("BEGIN IMMEDIATE")
+        in_use = upload_keys.key_in_use(conn, team_id)
+        if in_use is not None and not in_use.removals_known <= heard.keys():
+            raise HistoryForgotten("its key lists a removal that its records don't mention")
         if upload_keys.needs_new_key(conn, team_id, removals):
             return upload_keys.start_new_key(conn, team_id, removals)
         return upload_keys.key_in_use(conn, team_id)
@@ -103,7 +165,7 @@ def prepare_deliveries(root_dir, participant_hex, team_name) -> list[Delivery]:
     computers, removals, heard = _view(root_dir, participant_hex, team_name, team_id)
     if public_key not in computers.get(self_in_team, ()):
         return []
-    _current_key(root_dir, participant_hex, team_id, removals)
+    _current_key(root_dir, participant_hex, team_id, removals, heard)
     with closing(_local_db(root_dir, participant_hex)) as conn, conn:
         p._prune_retired_redistribution_signed_prekeys(conn, team_id)
         keys_for = {

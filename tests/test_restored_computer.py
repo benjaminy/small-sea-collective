@@ -13,6 +13,8 @@ import shutil
 
 import anyio
 import pytest
+from cod_sync.protocol import PublicationFailedError
+from small_sea_client.client import SmallSeaConflict
 from small_sea_manager import provisioning
 from small_sea_manager.manager import TeamManager
 from small_sea_note_to_self.db import device_local_db_path
@@ -93,21 +95,7 @@ def _restore(alice, backup, what):
     alice.open_manager()
 
 
-class BobCanOpenIt(Exception):
-    """Its own type, so that the expected failures below can't hide a broken setup."""
-
-
-_SHARES_WITH_BOB = pytest.mark.xfail(
-    strict=True, raises=BobCanOpenIt, reason="a computer doesn't notice that it has forgotten a removal"
-)
-
-
-@pytest.mark.parametrize("what", [
-    "nothing",
-    "keys",
-    pytest.param("team records", marks=_SHARES_WITH_BOB),
-    pytest.param("everything", marks=_SHARES_WITH_BOB),
-])
+@pytest.mark.parametrize("what", ["nothing", "keys", "team records", "everything"])
 def test_bob_cannot_open_what_alice_shares_after_a_restore(tmp_path, monkeypatch, minio_server_gen, what):
     alice = _Person("Alice", tmp_path, monkeypatch, minio_server_gen())
     alice.manager.create_team(TEAM)
@@ -147,13 +135,21 @@ def test_bob_cannot_open_what_alice_shares_after_a_restore(tmp_path, monkeypatch
 
     _restore(alice, backup, what)
     hubs_look()
-    try:
+    if what == "nothing":
         alice.share_folder("after")
-    except sync.FilesSyncError as refused:
-        print(f"Alice couldn't share: {refused}")
+    else:
+        with pytest.raises(sync.HistoryForgottenError):
+            alice.share_folder("after")
+        alice.manager.create_invitation(TEAM, invitee_label="Dana")
+        with pytest.raises(SmallSeaConflict, match="forgotten"):
+            run(alice.manager.push_team, TEAM)  # which sends the invitation first
+        (invitation,) = [i for i in alice.manager.list_invitations(TEAM) if i["invitee_label"] == "Dana"]
+        alice.manager.revoke_invitation(TEAM, invitation["id"])
+        with pytest.raises(PublicationFailedError) as refused:
+            run(alice.manager.push_team, TEAM)
+        # If only the records came back, she can still open what's stored, and the two don't fit together.
+        assert refused.value.store_reason == (None if what == "team records" else "history_forgotten")
     hubs_look()
 
-    found, problems = bob.folders_waiting()
-    print(f"{what}: Bob is offered {found}, problems {problems}")
-    if "after" in found:
-        raise BobCanOpenIt(bob.open_folder("after", alice_id))
+    found, _problems = bob.folders_waiting()
+    assert "after" not in found

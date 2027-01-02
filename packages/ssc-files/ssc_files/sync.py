@@ -127,6 +127,18 @@ class PushOutcomeUnresolvedError(PublicationError):
         )
 
 
+class HistoryForgottenError(FilesSyncError):
+    """The Hub shares nothing, because this computer has forgotten something about the team."""
+
+    def __init__(self):
+        super().__init__(
+            "Nothing was shared. This computer has forgotten something it once knew about the team. "
+            "Was it restored from a backup, or is a copy of it running somewhere? "
+            "It may have forgotten that someone was removed, so the Hub won't share anything with this team for now. "
+            "Your files are still here."
+        )
+
+
 class NothingToPushError(FilesSyncError):
     """A push was requested but there are no new commits."""
 
@@ -836,6 +848,8 @@ async def _publish(scope: str, merge_hint: str, publish: Awaitable):
     except PublicationOutcomeUnresolvedError as exc:
         raise PushOutcomeUnresolvedError(scope, exc) from exc
     except PublicationRetryableError as exc:
+        if exc.store_reason == "history_forgotten":
+            raise HistoryForgottenError() from exc
         raise PushRetryableError(scope, exc) from exc
 
 
